@@ -9,6 +9,7 @@ import type { QuestionRoundView } from '../../src/client/question-round-cache.js
 import type { QuestionDraftContent, QuestionRound } from '../../src/shared/types.js';
 import { QuestionDraftState } from '../../src/client/question-draft-state.js';
 import { createAnswerFileDelivery } from '../../src/client/answer-files.js';
+import { answeredRoundIdOf } from '../../src/shared/question-answer-request.js';
 
 /** The question-only bridge the composition root supplies, with no board state. */
 function bridge(): Parameters<typeof createQuestionDockServices>[0]['bridge'] {
@@ -69,9 +70,8 @@ function services(view: QuestionRoundView, retry = vi.fn(), overrides: Partial<Q
       live.set({ ...current, retirements: failuresOf(current).filter(entry => entry.roundId !== roundId) });
     },
     drafts: { read: () => undefined, update: () => {}, clear: () => {}, flush: () => {} },
-    send: async () => {},
     files: () => undefined,
-    submitWithFiles: async (_sessionId, text) => { void text; },
+    submitWithFiles: async (_sessionId, _roundId, text) => { void text; },
     discardFile: async () => {},
     focusComposer: () => {},
     ...overrides,
@@ -139,27 +139,46 @@ describe('question dock surfaces', () => {
     // The real delivery factory, a recording upload port, and a recording conversation:
     // a regression in the composition fails here, not only in a surface test.
     const uploads = { upload: vi.fn(async (_sessionId: never, _data: Blob, name?: string) => ({ ok: true, value: { receiptId: 'receipt-' + name } })) };
-    const prompts: Array<{ content: unknown[]; mode: string }> = [];
+    const prompts: Array<{ content: unknown[]; mode: string; requestId: string | undefined }> = [];
     const built = createQuestionDockServices({
       bridge: bridge(),
-      sessions: { scope: () => ({ get: () => ({ send: async () => {}, input: { for: () => ({ focus: () => {} }) } }) }) },
+      sessions: { scope: () => ({ get: () => ({ input: { for: () => ({ focus: () => {} }) } }) }) },
       fileDelivery: createAnswerFileDelivery({
         uploads: () => uploads,
-        conversation: () => ({ prompt: async (content, mode) => { prompts.push({ content, mode }); return { ok: true }; } }),
+        conversation: () => ({ prompt: async (content, mode, _signal, requestId) => { prompts.push({ content, mode, requestId }); return { ok: true }; } }),
       }),
     });
-    await built.submitWithFiles('session-1', 'Answered', [{ name: 'a.txt', data: 'YWJj' }, { name: 'b.txt', data: 'YWJj' }]);
+    await built.submitWithFiles('session-1', 'question-round:session-1:1', 'Answered', [{ name: 'a.txt', data: 'YWJj' }, { name: 'b.txt', data: 'YWJj' }]);
     expect(uploads.upload).toHaveBeenCalledTimes(2);
     expect(uploads.upload.mock.calls[0]![1]).toBeInstanceOf(File);
     expect(prompts).toHaveLength(1);
-    expect(prompts[0]).toEqual({
-      content: [
-        { type: 'file', receiptId: 'receipt-a.txt' },
-        { type: 'file', receiptId: 'receipt-b.txt' },
-        { type: 'text', text: 'Answered' },
-      ],
-      mode: 'queue',
+    expect(prompts[0]!.content).toEqual([
+      { type: 'file', receiptId: 'receipt-a.txt' },
+      { type: 'file', receiptId: 'receipt-b.txt' },
+      { type: 'text', text: 'Answered' },
+    ]);
+    expect(prompts[0]!.mode).toBe('queue');
+    // The reply must name the round it answers, or the receiving step cannot exclude it
+    // from the open-round notice while retirement is still pending.
+    expect(answeredRoundIdOf(prompts[0]!.requestId)).toBe('question-round:session-1:1');
+  });
+
+  it('sends a text-only answer as the same single identified prompt', async () => {
+    const uploads = { upload: vi.fn() };
+    const prompts: Array<{ content: unknown[]; mode: string; requestId: string | undefined }> = [];
+    const built = createQuestionDockServices({
+      bridge: bridge(),
+      sessions: { scope: () => ({ get: () => ({ input: { for: () => ({ focus: () => {} }) } }) }) },
+      fileDelivery: createAnswerFileDelivery({
+        uploads: () => uploads as never,
+        conversation: () => ({ prompt: async (content, mode, _signal, requestId) => { prompts.push({ content, mode, requestId }); return { ok: true }; } }),
+      }),
     });
+    await built.submitWithFiles('session-1', 'question-round:session-1:2', 'Answered', []);
+    expect(uploads.upload).not.toHaveBeenCalled();
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]!.content).toEqual([{ type: 'text', text: 'Answered' }]);
+    expect(answeredRoundIdOf(prompts[0]!.requestId)).toBe('question-round:session-1:2');
   });
 
   it('stacks every unresolved round, oldest expanded and newer ones collapsed', async () => {
@@ -229,6 +248,38 @@ describe('question dock surfaces', () => {
     expect(strips).toHaveLength(2);
     expect(strips[0]!.hasAttribute('hidden')).toBe(true);
     expect(strips[1]!.querySelector('.kq-panel')).not.toBeNull();
+  });
+
+  it('submits an answer on behalf of the round that owns the block', async () => {
+    const user = userEvent.setup();
+    const round = freeRound('question-round:session-1:2', 'Which storage should we use?');
+    const submitWithFiles = vi.fn(async (_sessionId: string, _roundId: string, _text: string, files: readonly { name: string; data: string }[]) => { void files; });
+    render(<QuestionDock sessionId="session-1" services={services({ rounds: [round], errors: new Map() }, vi.fn(), { submitWithFiles })} />);
+    await user.type(screen.getByRole('textbox', { name: 'Your answer' }), 'Local');
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.click(screen.getByRole('button', { name: 'Submit' }));
+    await waitFor(() => expect(submitWithFiles).toHaveBeenCalledTimes(1));
+    // The round identity travels with the submission, so the reply can name its round.
+    expect(submitWithFiles.mock.calls[0]!.slice(0, 2)).toEqual(['session-1', round.id]);
+    expect(submitWithFiles.mock.calls[0]![3]).toEqual([]);
+  });
+
+  it('restores the block and its answer when admission is refused', async () => {
+    const user = userEvent.setup();
+    const round = freeRound('question-round:session-1:3', 'Which storage should we use?');
+    const submit = vi.fn();
+    const rollback = vi.fn();
+    const submitWithFiles = vi.fn(async () => { throw new Error('The session is closed.'); });
+    render(<QuestionDock sessionId="session-1" services={services({ rounds: [round], errors: new Map() }, vi.fn(), { submit, rollback, submitWithFiles })} />);
+    await user.type(screen.getByRole('textbox', { name: 'Your answer' }), 'Local');
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.click(screen.getByRole('button', { name: 'Submit' }));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('The session is closed.'));
+    expect(submit).toHaveBeenCalledWith(round.id);
+    expect(rollback).toHaveBeenCalledWith(round.id);
+    // The round is still the person's work: its drafted answer survives the refusal.
+    await user.click(screen.getByRole('button', { name: 'Back' }));
+    expect((screen.getByRole('textbox', { name: 'Your answer' }) as HTMLTextAreaElement).value).toBe('Local');
   });
 
   it('reports a retirement that could not be recorded without un-answering the reply', async () => {

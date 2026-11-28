@@ -36,7 +36,6 @@ export interface QuestionDockBridge {
 }
 /** The native conversation operations the dock needs from the composition root. */
 export interface QuestionDockConversation {
-  send(text: string): Promise<void>;
   input: { for(scope: unknown): { focus(): void } };
 }
 export interface QuestionDockSessionScope {
@@ -46,15 +45,15 @@ export interface QuestionDockSessions {
   scope(sessionId: string): QuestionDockSessionScope | undefined;
 }
 /**
- * How one conversation receives an answer that carries files. The composition root
- * binds it to the native upload service and the session prompt; the dock never
- * learns how either works.
+ * How one conversation receives a submitted answer. The composition root binds it to
+ * the native upload service and the session prompt; the dock never learns how either
+ * works.
  */
 export interface QuestionFileDelivery {
   /** Upload one file for the conversation and return the receipt a prompt cites. */
   upload(sessionId: string, file: { name: string; data: string }): Promise<string>;
-  /** Send one text reply citing the uploaded receipts, as one prompt. */
-  submit(sessionId: string, text: string, receipts: readonly string[]): Promise<void>;
+  /** Send the whole answer as one prompt that names the round it answers. */
+  submit(sessionId: string, roundId: string, text: string, receipts: readonly string[]): Promise<void>;
 }
 
 /** Everything the extracted dock needs; no module-level plugin singleton leaks in. */
@@ -76,13 +75,16 @@ export interface QuestionDockServices {
   /** Drop a failed retirement once the same round retired. */
   clearRetirementFailure(roundId: string): void;
   drafts: QuestionDraftPort;
-  send(sessionId: string, text: string): Promise<void>;
   /** The draft answer-file port for one conversation, or undefined when unsupported. */
   files(sessionId: string, api: ClientApi): QuestionAttachmentPort | undefined;
   /** Delete one stored draft copy once its answer was delivered. */
   discardFile(sessionId: string, id: string, api: ClientApi | undefined): Promise<void>;
-  /** Submit one answer with its attached files, or throw and leave the draft intact. */
-  submitWithFiles(sessionId: string, text: string, files: readonly { name: string; data: string }[]): Promise<void>;
+  /**
+   * Submit one answer for a round as a single queued human prompt, carrying the round
+   * identity so the step that receives the reply can exclude it from the open-round
+   * notice. Throws and leaves the draft intact when the answer is not admitted.
+   */
+  submitWithFiles(sessionId: string, roundId: string, text: string, files: readonly { name: string; data: string }[]): Promise<void>;
   focusComposer(sessionId: string): void;
 }
 export interface QuestionDockProps { sessionId: string; services: QuestionDockServices; api?: ClientApi }
@@ -102,11 +104,10 @@ function errorMessage(error: unknown): string {
 export function createQuestionDockServices(input: {
   bridge: QuestionDockBridge;
   sessions: QuestionDockSessions;
-  /** Native file delivery for an answer; absent means answers carry text only. */
+  /** Native answer delivery through the session prompt; absent means this host cannot submit an answer. */
   fileDelivery?: QuestionFileDelivery;
 }): QuestionDockServices {
   const { bridge, sessions, fileDelivery } = input;
-  const conversationFor = (sessionId: string): QuestionDockConversation | undefined => sessions.scope(sessionId)?.get('conversation');
   return {
     view: bridge.questionsView,
     track: sessionId => bridge.trackQuestions(sessionId),
@@ -122,11 +123,6 @@ export function createQuestionDockServices(input: {
     noteRetirementFailure: (sessionId, roundId, message) => bridge.noteRetirementFailure(sessionId, roundId, message),
     clearRetirementFailure: roundId => bridge.clearRetirementFailure(roundId),
     drafts: bridge.questionDrafts,
-    send: async (sessionId, text) => {
-      const conversation = conversationFor(sessionId);
-      if (conversation === undefined) throw new Error('The native conversation scope is not available. Reopen this conversation and retry.');
-      await conversation.send(text);
-    },
     // Answer files are stored as draft copies so a reload can deliver them; the
     // submission then uploads each one for a fresh receipt, which is what a prompt
     // requires, and sends the whole answer as one prompt.
@@ -148,16 +144,13 @@ export function createQuestionDockServices(input: {
         await api.removeQuestionAttachment?.({ sessionId, id: attachment.id });
       },
     }),
-    submitWithFiles: async (sessionId, text, files) => {
-      const conversation = conversationFor(sessionId);
-      if (conversation === undefined) throw new Error('The native conversation scope is not available. Reopen this conversation and retry.');
-      if (files.length === 0) { await conversation.send(text); return; }
-      if (fileDelivery === undefined) {
-        throw new Error('This host cannot attach files to an answer yet. Remove the files and submit again.');
-      }
+    // Both the text-only and the file answer take the same queued human prompt, so a
+    // submitted round is always identified by the reply the step receives.
+    submitWithFiles: async (sessionId, roundId, text, files) => {
+      if (fileDelivery === undefined) throw new Error('This host cannot submit an answer yet. Reopen this conversation and retry.');
       const receipts: string[] = [];
       for (const file of files) receipts.push(await fileDelivery.upload(sessionId, { name: file.name, data: file.data }));
-      await fileDelivery.submit(sessionId, text, receipts);
+      await fileDelivery.submit(sessionId, roundId, text, receipts);
     },
     /** Delete a stored draft copy after its answer was delivered. */
     discardFile: async (sessionId: string, id: string, api: ClientApi | undefined) => {
@@ -244,7 +237,7 @@ export function QuestionDock({ sessionId, services, api }: QuestionDockProps) {
           // The dock hides the round before admission settles; a failure restores it with the draft.
           services.submit(round.id);
           try {
-            await services.submitWithFiles(sessionId, text, attached);
+            await services.submitWithFiles(sessionId, round.id, text, attached);
             services.settle(round.id);
             services.drafts.clear(sessionId, round.id);
             // The answer keeps its own copy inside the conversation, so the draft copies are

@@ -3,7 +3,8 @@ import { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm';
 import { SessionId } from '@deepseek-ai/dsh-session';
-import { openRoundNotice, registerQuestionNotice } from '../../src/host/question-notice.js';
+import { answeredRoundIdsInStep, openRoundNotice, registerQuestionNotice } from '../../src/host/question-notice.js';
+import { questionAnswerRequestId } from '../../src/shared/question-answer-request.js';
 import { QuestionIndex } from '../../src/questions/index.js';
 import type { QuestionRound } from '../../src/shared/types.js';
 import { call, end, result } from '../questions/fixtures.js';
@@ -18,7 +19,13 @@ function round(id: string, questions: readonly string[], overrides: Partial<Ques
 }
 
 const user = (text: string) => createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } });
+/** One admitted form reply, as the host records it: a human prompt carrying its request id. */
+const answer = (roundId: string, text = 'Answered ' + roundId) => createUserMessage({
+  content: [{ type: 'text', text }],
+  source: { kind: 'user', rpcId: questionAnswerRequestId(roundId, '0123456789abcdef') } as never,
+});
 const textOf = (message: { content: ReadonlyArray<unknown> }) => (message.content[0] as { text: string }).text;
+const noticeOf = (messages: readonly UserMessage[]) => messages.find(message => (message.source as { kind?: string }).kind === 'question-notice');
 
 function setup(roundsBySession: Record<string, readonly QuestionRound[]>) {
   const ctx = new Context();
@@ -90,6 +97,88 @@ describe('open round notice', () => {
     expect(long).toContain('...');
     expect(openRoundNotice([])).toBeUndefined();
     expect(openRoundNotice([round('q', [], { pages: [] })])).toBeUndefined();
+  });
+
+  it('names no round the entering step already answered', async () => {
+    const f = setup({ 'session-1': [round('q1', ['Which storage?'])] });
+    const messages = await f.step([answer('q1')]);
+    // The reply is the step's own message; nothing is injected beside it.
+    expect(messages).toHaveLength(1);
+    expect(messages[0]!.source).toMatchObject({ kind: 'user' });
+    f.dispose();
+  });
+
+  it('names only the rounds the step did not answer', async () => {
+    // Identical question text is not the identity: the answered round leaves the notice
+    // and the round that is genuinely still open keeps its own line.
+    const f = setup({ 'session-1': [round('q1', ['Ship or wait?']), round('q2', ['Ship or wait?'])] });
+    const messages = await f.step([answer('q1')]);
+    const notice = noticeOf(messages);
+    expect(notice).toBeDefined();
+    const text = textOf(notice!);
+    expect(text).toContain('Round 1 (1 page): Ship or wait?');
+    expect(text).not.toContain('Round 2');
+    expect((notice!.source as { roundIds: readonly string[] }).roundIds).toEqual(['q2']);
+    f.dispose();
+  });
+
+  it('excludes every round answered in one batch', async () => {
+    const f = setup({ 'session-1': [round('q1', ['First?']), round('q2', ['Second?']), round('q3', ['Third?'])] });
+    const messages = await f.step([answer('q1'), answer('q2')]);
+    const notice = noticeOf(messages);
+    expect(textOf(notice!)).toContain('Round 1 (1 page): Third?');
+    expect((notice!.source as { roundIds: readonly string[] }).roundIds).toEqual(['q3']);
+    f.dispose();
+  });
+
+  it('keeps an ordinary composer message from excluding a round', async () => {
+    const f = setup({ 'session-1': [round('q1', ['Which storage?'])] });
+    const messages = await f.step([user('Local, same as the other project.')]);
+    expect(textOf(noticeOf(messages)!)).toContain('Which storage?');
+    f.dispose();
+  });
+
+  it('ignores an identity naming another conversation\'s round', async () => {
+    // A malformed or foreign identity must not silence the reminder for a live round.
+    const f = setup({ 'session-1': [round('q1', ['Which storage?'])], 'session-2': [round('q1', ['Elsewhere?'])] });
+    const foreign = createUserMessage({
+      content: [{ type: 'text', text: 'Answered elsewhere' }],
+      source: { kind: 'user', rpcId: questionAnswerRequestId('question-round:session-2:1', '0123456789abcdef') } as never,
+    });
+    const messages = await f.step([foreign]);
+    expect(textOf(noticeOf(messages)!)).toContain('Which storage?');
+    f.dispose();
+  });
+
+  it('excludes an answered round before applying the notice bounds', async () => {
+    const rounds = Array.from({ length: 7 }, (_value, index) => round('q' + (index + 1), ['Question ' + (index + 1)]));
+    const f = setup({ 'session-1': rounds });
+    const messages = await f.step([answer('q1'), answer('q2')]);
+    const notice = noticeOf(messages)!;
+    const text = textOf(notice);
+    // Exactly five rounds remain eligible, so the notice fits them all: the answered
+    // rounds are removed before the five-round bound, not counted by it.
+    expect(text).toContain('Round 5 (1 page): Question 7');
+    expect(text).not.toContain('more unanswered rounds are open.');
+    expect((notice.source as { roundIds: readonly string[] }).roundIds).toEqual(['q3', 'q4', 'q5', 'q6', 'q7']);
+    f.dispose();
+  });
+
+  it('reads only recognized human prompt identities from the step', async () => {
+    const notice = createUserMessage({ content: [{ type: 'text', text: 'Open question rounds' }], source: { kind: 'question-notice' } as never });
+    const malformed = [
+      answer('q1'),
+      createUserMessage({ content: [{ type: 'text', text: 'x' }], source: { kind: 'user', rpcId: 'not-ours' } as never }),
+      createUserMessage({ content: [{ type: 'text', text: 'y' }], source: { kind: 'user', rpcId: questionAnswerRequestId('q9', 'not-a-nonce') } as never }),
+      notice,
+      { source: null },
+      null,
+      'text',
+    ];
+    expect([...answeredRoundIdsInStep(malformed)]).toEqual(['q1']);
+    // Reading the step never edits it: the batch the injector inspected is unchanged.
+    expect(malformed).toHaveLength(7);
+    expect((malformed[0] as { content: unknown }).content).toEqual(answer('q1').content);
   });
 
   it('is never counted as the person\'s reply by the question projection', () => {

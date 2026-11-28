@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { answerFile, createAnswerFileDelivery, decodeBase64, uploadAnswerFile, type AnswerFileUploadPort } from '../../src/client/answer-files.js';
+import { answeredRoundIdOf } from '../../src/shared/question-answer-request.js';
 
 const session = 'session-1' as never;
 
@@ -61,21 +62,21 @@ describe('answer file delivery', () => {
   });
 });
 
-describe('answer file delivery', () => {
+describe('answer delivery', () => {
   /** A delivery over a recording prompt; the prompt shape is what the conversation reads. */
   function delivery(outcome: { ok: boolean; error?: { message?: unknown } } = { ok: true }) {
-    const prompts: Array<{ content: unknown[]; mode: string }> = [];
+    const prompts: Array<{ content: unknown[]; mode: string; requestId: string | undefined }> = [];
     const uploads = port();
     const built = createAnswerFileDelivery({
       uploads: () => uploads.port,
-      conversation: () => ({ prompt: async (content, mode) => { prompts.push({ content, mode }); return outcome; } }),
+      conversation: () => ({ prompt: async (content, mode, _signal, requestId) => { prompts.push({ content, mode, requestId }); return outcome; } }),
     });
     return { built, prompts, uploads };
   }
 
   it('sends the whole answer as one prompt carrying every receipt, then the text', async () => {
     const { built, prompts } = delivery();
-    await built.submit('session-1', 'Answer text', ['receipt-1', 'receipt-2']);
+    await built.submit('session-1', 'round-1', 'Answer text', ['receipt-1', 'receipt-2']);
     expect(prompts).toHaveLength(1);
     expect(prompts[0]!.mode).toBe('queue');
     expect(prompts[0]!.content).toEqual([
@@ -87,8 +88,28 @@ describe('answer file delivery', () => {
 
   it('omits the text part for a reply that has none', async () => {
     const { built, prompts } = delivery();
-    await built.submit('session-1', '', ['receipt-1']);
+    await built.submit('session-1', 'round-1', '', ['receipt-1']);
     expect(prompts[0]!.content).toEqual([{ type: 'file', receiptId: 'receipt-1' }]);
+  });
+
+  it('names the answered round on the prompt identity', async () => {
+    const { built, prompts } = delivery();
+    await built.submit('session-1', 'question-round:session-1:1', 'Answer text', []);
+    expect(prompts).toHaveLength(1);
+    // A text-only answer is the same single prompt, and it still names its round.
+    expect(prompts[0]!.content).toEqual([{ type: 'text', text: 'Answer text' }]);
+    expect(answeredRoundIdOf(prompts[0]!.requestId)).toBe('question-round:session-1:1');
+  });
+
+  it('gives two submissions of the same round distinct identities', async () => {
+    const { built, prompts } = delivery();
+    await built.submit('session-1', 'round-1', 'First', []);
+    await built.submit('session-1', 'round-1', 'Second', []);
+    expect(prompts).toHaveLength(2);
+    // Native prompt deduplication must never coalesce a retry into the first attempt.
+    expect(prompts[0]!.requestId).not.toBe(prompts[1]!.requestId);
+    expect(answeredRoundIdOf(prompts[0]!.requestId)).toBe('round-1');
+    expect(answeredRoundIdOf(prompts[1]!.requestId)).toBe('round-1');
   });
 
   it('uploads through the port and returns the receipt the prompt cites', async () => {
@@ -100,11 +121,11 @@ describe('answer file delivery', () => {
 
   it('refuses an answer when the conversation is unavailable', async () => {
     const built = createAnswerFileDelivery({ uploads: () => port().port, conversation: () => undefined });
-    await expect(built.submit('session-1', 'text', [])).rejects.toThrow('The native conversation is not available. Reopen this conversation and retry.');
+    await expect(built.submit('session-1', 'round-1', 'text', [])).rejects.toThrow('The native conversation is not available. Reopen this conversation and retry.');
   });
 
   it('reports the refusal the conversation returned', async () => {
     const { built } = delivery({ ok: false, error: { message: 'The session is closed.' } });
-    await expect(built.submit('session-1', 'text', [])).rejects.toThrow('The answer could not be submitted: The session is closed.');
+    await expect(built.submit('session-1', 'round-1', 'text', [])).rejects.toThrow('The answer could not be submitted: The session is closed.');
   });
 });

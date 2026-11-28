@@ -194,7 +194,9 @@ function initializeClient(raw: Context, pageState: BoardPageState): () => Promis
       // identity; the brand is a compile-time marker, not a runtime check.
       conversation: sessionId => {
         const session = ctx.sessions.binding(sessionId as never)?.session;
-        return session === undefined ? undefined : { prompt: (content, mode) => session.prompt(content, mode) };
+        // The answer's own request identity travels into the prompt, because it is what
+        // the admitted reply records about the round it answered.
+        return session === undefined ? undefined : { prompt: (content, mode, signal, requestId) => session.prompt(content, mode, signal, requestId as never) };
       },
     }),
   });

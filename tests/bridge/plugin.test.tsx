@@ -9,6 +9,7 @@ import type { RemoteStreamHandle } from '@deepseek-ai/dsh-typert-protocol';
 import type { SessionReference } from '@deepseek-ai/dsh-api-session-controller/client';
 import type { StoredEntry } from '@deepseek-ai/dsh-client-ui-slots';
 import type { FullHostSnapshot, HostSnapshot, QuestionFeedFrame, QuestionRound, StoredQuestionDraft } from '../../src/shared/types.js';
+import { answeredRoundIdOf } from '../../src/shared/question-answer-request.js';
 import { apply, inject } from '../../src/client.js';
 import { TYPERT_REMOTE } from '../../src/remote.js';
 const disposers: Array<() => Promise<void>> = [];
@@ -62,7 +63,11 @@ function fixture(deferMount = false, rounds: QuestionRound[] = [question], draft
   const taskContextRegistrations: unknown[] = [];
   const taskContextDisposer = vi.fn();
   const focusComposer = vi.fn();
-  const send = vi.fn().mockResolvedValue(undefined); const scope = vi.fn(() => ({ get: vi.fn(() => ({ send, input: { for: vi.fn(() => ({ focus: focusComposer })) } })) }));
+  // An answer is the session prompt now, so the binding carries one; the scoped
+  // conversation still owns the composer focus the dock needs.
+  const prompt = vi.fn().mockResolvedValue({ ok: true });
+  const binding = vi.fn((sessionId: string) => ({ sessionId, session: { prompt }, eventSource, ctx: {} }));
+  const scope = vi.fn(() => ({ get: vi.fn(() => ({ input: { for: vi.fn(() => ({ focus: focusComposer })) } })) }));
   const references: SessionReference[] = [];
   const contextWindow = {
     entries: [{ type: 'event', event: { type: 'user/message', data: { source: { kind: 'kanban-task' }, content: [{ type: 'text', text: 'Task: Native task (task-1)' }] } } }],
@@ -149,7 +154,7 @@ function fixture(deferMount = false, rounds: QuestionRound[] = [question], draft
       entriesOfSlot: vi.fn((key: string) => nativeSlots.get(key) ?? (key === 'conversation.session.header.actions' ? nativeActions : [])),
       subscribe: vi.fn(() => () => {}),
     },
-    sessions: { refresh, retain, scope, list, subagentAddress },
+    sessions: { refresh, retain, scope, list, subagentAddress, binding },
     conversation,
     uiConversation,
     uiSession: { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {} } },
@@ -158,7 +163,7 @@ function fixture(deferMount = false, rounds: QuestionRound[] = [question], draft
     get mainView() { throw new Error('Global main session access is forbidden'); },
     get userQuestions() { throw new Error('Native question lifecycle access is forbidden'); },
   } as unknown as Context;
-  return { ctx, entries, nativeActions, nativeSlots, mount, unmount, openMount: () => openMount(), remote, questionFeeds, send, scope, retain, refresh, references, nativeSelect, requestDraftInitialization, focus, focusComposer, agentPresets, uiConversation, sessionState, list, subagentAddress, taskContextRegistrations, taskContextDisposer };
+  return { ctx, entries, nativeActions, nativeSlots, mount, unmount, openMount: () => openMount(), remote, questionFeeds, prompt, binding, scope, retain, refresh, references, nativeSelect, requestDraftInitialization, focus, focusComposer, agentPresets, uiConversation, sessionState, list, subagentAddress, taskContextRegistrations, taskContextDisposer };
 }
 async function installed(rounds?: QuestionRound[], drafts?: Record<string, StoredQuestionDraft>) {
   const f = fixture(false, rounds, drafts); const dispose = await apply(f.ctx); disposers.push(dispose); return f;
@@ -185,7 +190,7 @@ describe('public SDK plugin binding contracts', () => {
     const row = screen.getByText('CI → Manual review').closest('details');
     expect(row?.className).toContain('kb-handoff-context-fallback');
     expect(row?.textContent).toContain('Exit passed · Execution run · [REDACTED]');
-    expect(f.send).not.toHaveBeenCalled();
+    expect(f.prompt).not.toHaveBeenCalled();
     expect(f.requestDraftInitialization).not.toHaveBeenCalled();
     await dispose();
     expect(f.taskContextDisposer).toHaveBeenCalledTimes(5);
@@ -253,8 +258,13 @@ describe('public SDK plugin binding contracts', () => {
     fireEvent.change(screen.getByLabelText('Your answer'), { target: { value: 'Use the approved native implementation.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
-    await waitFor(() => expect(f.send).toHaveBeenCalledOnce());
-    expect(f.scope).toHaveBeenCalledWith('a'); expect(f.send.mock.calls[0]?.[0]).toContain('Use the approved native implementation.');
+    await waitFor(() => expect(f.prompt).toHaveBeenCalledOnce());
+    expect(f.scope).toHaveBeenCalledWith('a');
+    // One queued human prompt, whose identity names the round it answers.
+    expect(f.binding).toHaveBeenCalledWith('a');
+    expect(f.prompt.mock.calls[0]?.[0]).toEqual([{ type: 'text', text: expect.stringContaining('Use the approved native implementation.') }]);
+    expect(f.prompt.mock.calls[0]?.[1]).toBe('queue');
+    expect(answeredRoundIdOf(f.prompt.mock.calls[0]?.[3])).toBe('r');
     // The strip leaves the dock before admission settles while the draft stays mounted.
     const strip = document.querySelector('form.kq-strip');
     expect(strip?.hasAttribute('hidden')).toBe(true);
@@ -270,7 +280,7 @@ describe('public SDK plugin binding contracts', () => {
     fireEvent.change(screen.getByLabelText('Your answer'), { target: { value: 'Use the approved native implementation.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Additional Notes' }), { target: { value: 'Keep the notes.' } });
-    vi.mocked(f.send).mockRejectedValueOnce(new Error('Native message was not admitted.'));
+    vi.mocked(f.prompt).mockRejectedValueOnce(new Error('Native message was not admitted.'));
     fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
     expect(await screen.findByText('Native message was not admitted.')).toBeTruthy();
     const strip = document.querySelector('form.kq-strip');
@@ -287,7 +297,7 @@ describe('public SDK plugin binding contracts', () => {
     fireEvent.change(screen.getByLabelText('Your answer'), { target: { value: 'Use the approved native implementation.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
-    await waitFor(() => expect(f.send).toHaveBeenCalledOnce());
+    await waitFor(() => expect(f.prompt).toHaveBeenCalledOnce());
     f.questionFeeds[0]!.push({ kind: 'update', rounds: [question] });
     await new Promise(resolve => setTimeout(resolve, 10));
     expect(document.querySelector('form.kq-strip')?.hasAttribute('hidden')).toBe(true);
@@ -298,13 +308,13 @@ describe('public SDK plugin binding contracts', () => {
     const f = await installed();
     const Dock = f.entries.get('conversation.input.dock:kanban-decision-questions')!.Component;
     let reject!: (reason: Error) => void;
-    vi.mocked(f.send).mockImplementationOnce(() => new Promise<void>((_, no) => { reject = no; }));
+    vi.mocked(f.prompt).mockImplementationOnce(() => new Promise<void>((_, no) => { reject = no; }));
     render(<Dock sessionId="a" />);
     await screen.findByRole('form', { name: 'Questions from the agent' });
     fireEvent.change(screen.getByLabelText('Your answer'), { target: { value: 'Use the approved native implementation.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
-    await waitFor(() => expect(f.send).toHaveBeenCalledOnce());
+    await waitFor(() => expect(f.prompt).toHaveBeenCalledOnce());
     f.questionFeeds[0]!.push({ kind: 'update', rounds: [] });
     await new Promise(resolve => setTimeout(resolve, 10));
     expect(document.querySelector('form.kq-strip')?.hasAttribute('hidden')).toBe(true);
@@ -329,7 +339,7 @@ describe('public SDK plugin binding contracts', () => {
     fireEvent.change(screen.getByLabelText('Your answer'), { target: { value: 'Use the approved native implementation.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
-    await waitFor(() => expect(f.send).toHaveBeenCalledOnce());
+    await waitFor(() => expect(f.prompt).toHaveBeenCalledOnce());
     f.questionFeeds[0]!.push({ kind: 'update', rounds: [question, newer] });
     await new Promise(resolve => setTimeout(resolve, 10));
     expect(document.querySelector('form.kq-strip')?.hasAttribute('hidden')).toBe(true);
@@ -643,6 +653,6 @@ describe('public SDK plugin binding contracts', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
     await waitFor(() => expect(f.remote.dismissQuestions).toHaveBeenCalledWith({ sessionId: 'a', roundId: 'r' }));
     await waitFor(() => expect(screen.queryByRole('form', { name: 'Questions from the agent' })).toBeNull());
-    expect(f.send).not.toHaveBeenCalled();
+    expect(f.prompt).not.toHaveBeenCalled();
   });
 });
