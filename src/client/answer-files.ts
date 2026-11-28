@@ -1,4 +1,5 @@
 import type { SessionId } from '@deepseek-ai/dsh-session/types';
+import { questionAnswerNonce, questionAnswerRequestId } from '../shared/question-answer-request.js';
 
 /**
  * The browser upload outcome the composition root reads. Only the receipt matters
@@ -56,7 +57,16 @@ export interface AnswerPromptResult {
 
 /** The native conversation one answer is sent to. */
 export interface AnswerFileConversation {
-  prompt(content: AnswerPromptPart[], mode: 'queue'): Promise<AnswerPromptResult>;
+  /**
+   * Send one answer into the conversation.
+   *
+   * @param content - the answer's ordered file citations and its text.
+   * @param mode - the queued delivery every form answer uses.
+   * @param signal - optional cancellation for the admission round trip.
+   * @param requestId - the identity to record on the admitted reply, naming its round.
+   * @returns acceptance, or the refusal the conversation reported.
+   */
+  prompt(content: AnswerPromptPart[], mode: 'queue', signal?: AbortSignal, requestId?: string): Promise<AnswerPromptResult>;
 }
 
 /** Everything one conversation's answer delivery needs. */
@@ -71,10 +81,19 @@ export interface AnswerFileDeliveryDeps {
   conversation(sessionId: string): AnswerFileConversation | undefined;
 }
 
-/** How one conversation receives an answer that carries files. */
+/** How one conversation receives one submitted answer. */
 export interface AnswerFileDelivery {
+  /** Upload one answer file and return the receipt the reply cites. */
   upload(sessionId: string, file: { name: string; data: string }): Promise<string>;
-  submit(sessionId: string, text: string, receipts: readonly string[]): Promise<void>;
+  /**
+   * Send the whole answer as one queued human prompt.
+   *
+   * @param sessionId - the conversation the answer belongs to.
+   * @param roundId - the identity of the round the answer answers.
+   * @param text - the reply text; empty for an answer that is only files.
+   * @param receipts - the uploaded receipts, in the order the files were attached.
+   */
+  submit(sessionId: string, roundId: string, text: string, receipts: readonly string[]): Promise<void>;
 }
 
 /**
@@ -83,13 +102,17 @@ export interface AnswerFileDelivery {
  * receipts. The native session lookup stays with the caller, so this adapter never
  * depends on the host's session registry.
  *
+ * The prompt carries the submitted round's identity as its request ID. That identity is
+ * what the reply itself records, so the pre-step notice can exclude the round this step
+ * answers without waiting for durable retirement.
+ *
  * @param deps - the upload port and the conversation lookup.
  * @returns the delivery the dock uses.
  */
 export function createAnswerFileDelivery(deps: AnswerFileDeliveryDeps): AnswerFileDelivery {
   return {
     upload: (sessionId, file) => uploadAnswerFile(deps.uploads(), sessionId as never, file),
-    submit: async (sessionId, text, receipts) => {
+    submit: async (sessionId, roundId, text, receipts) => {
       const conversation = deps.conversation(sessionId);
       if (conversation === undefined) throw new Error('The native conversation is not available. Reopen this conversation and retry.');
       const result = await conversation.prompt(
@@ -99,6 +122,10 @@ export function createAnswerFileDelivery(deps: AnswerFileDeliveryDeps): AnswerFi
           ...(text === '' ? [] : [{ type: 'text' as const, text }]),
         ],
         'queue',
+        undefined,
+        // A fresh nonce per submission: two answers to the same round must never be
+        // deduplicated into one prompt.
+        questionAnswerRequestId(roundId, questionAnswerNonce()),
       );
       if (!result.ok) throw new Error('The answer could not be submitted: ' + String(result.error?.message ?? 'the conversation refused the reply'));
     },

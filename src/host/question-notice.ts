@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { boundContextSummary, createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm';
+import { answeredRoundIdOf } from '../shared/question-answer-request.js';
 import type { QuestionRound } from '../shared/types.js';
 import { registerPreStepInjection } from './pre-step-injection.js';
 
@@ -34,6 +35,42 @@ function clip(text: string, limit: number): string {
   return clean.length <= limit ? clean : clean.slice(0, limit - 3) + '...';
 }
 
+/** No round of the conversation is excluded from the notice. */
+const NOTHING_ANSWERED: ReadonlySet<string> = new Set();
+
+/**
+ * The rounds an open-round notice may name: every round of the conversation that is
+ * neither retired nor answered by the step that is entering.
+ *
+ * Exclusion happens before the notice is formatted or bounded, so an answered round
+ * neither occupies a line nor counts toward the overflow total.
+ */
+export function noticeRounds(rounds: readonly QuestionRound[], answeredInStep: ReadonlySet<string>): readonly QuestionRound[] {
+  return rounds.filter(round => !round.answered && round.pages.length > 0 && !answeredInStep.has(round.id));
+}
+
+/**
+ * The exact round identities the entering step's own human messages say a form answered.
+ *
+ * Only a recognized human prompt carries a submission identity. A notice, a runtime
+ * context message, or any other host injection never suppresses a reminder about a round
+ * it did not answer, and an identity naming another conversation's round can never match
+ * this conversation's projection.
+ */
+export function answeredRoundIdsInStep(messages: readonly unknown[]): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const message of messages) {
+    if (typeof message !== 'object' || message === null) continue;
+    const source = (message as { source?: unknown }).source;
+    if (typeof source !== 'object' || source === null) continue;
+    const { kind, rpcId } = source as { kind?: unknown; rpcId?: unknown };
+    if (kind !== 'user') continue;
+    const roundId = answeredRoundIdOf(rpcId);
+    if (roundId !== undefined) ids.add(roundId);
+  }
+  return ids;
+}
+
 /**
  * What the agent is told about the conversation's unanswered rounds.
  *
@@ -42,7 +79,7 @@ function clip(text: string, limit: number): string {
  * in rounds and characters, and it never states or invents an answer.
  */
 export function openRoundNotice(rounds: readonly QuestionRound[]): string | undefined {
-  const open = rounds.filter(round => !round.answered && round.pages.length > 0);
+  const open = noticeRounds(rounds, NOTHING_ANSWERED);
   if (open.length === 0) return undefined;
   const shown = open.slice(0, NOTICE_MAX_ROUNDS);
   const lines = shown.map((round, index) => {
@@ -71,12 +108,14 @@ export interface QuestionNoticeOptions {
  */
 export function registerQuestionNotice(ctx: Context, options: QuestionNoticeOptions): () => void {
   return registerPreStepInjection(ctx, {
-    async select({ agent, signal }) {
+    async select({ agent, messages, signal }) {
       if (signal.aborted) return undefined;
-      const rounds = options.rounds(agent.id);
+      // A reply the step already carries has answered its round, whether or not the
+      // durable retirement has been recorded yet.
+      const rounds = noticeRounds(options.rounds(agent.id), answeredRoundIdsInStep(messages));
       const text = openRoundNotice(rounds);
       if (text === undefined) return undefined;
-      const named = rounds.filter(round => !round.answered && round.pages.length > 0).slice(0, NOTICE_MAX_ROUNDS);
+      const named = rounds.slice(0, NOTICE_MAX_ROUNDS);
       const source: KanbanQuestionNoticeSource = {
         kind: QUESTION_NOTICE_SOURCE_KIND,
         form: 'notice',

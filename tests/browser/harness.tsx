@@ -567,9 +567,8 @@ function FeedStatusScenario() {
     noteRetirementFailure: () => {},
     clearRetirementFailure: () => {},
     drafts: { read: () => undefined, update: () => {}, clear: () => {}, flush: () => {} },
-    send: async () => {},
     files: () => undefined,
-    submitWithFiles: async (_sessionId, text) => { void text; },
+    submitWithFiles: async (_sessionId, _roundId, text) => { void text; },
     discardFile: async () => {},
     focusComposer: () => {},
   }), [view]);
