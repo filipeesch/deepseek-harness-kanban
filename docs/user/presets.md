@@ -8,7 +8,7 @@ The bundle registers four presets without changing your default preset. A board 
 
 It keeps its PTC execution and ordinary coding, filesystem, shell, skill, delegation, planning, and safety capabilities under the host's normal permissions, and it does not receive workflow-architect tools.
 
-Its guidance explains the three stage types — an agent instruction, a configured script with named exits, and a stage with neither — treats the current stage as its scope, and does not run another stage's instruction early. It reads the current allowed transitions before deciding, declares a route only when the stage instruction or the user asks, and otherwise finishes its work and waits for a manual move. That rule never disables an automatic mode enabled independently. An unconfigured route needs the user's explicit direct request and follows the exceptional transition contract in [Execution](execution.md).
+Its guidance explains the four kinds of stage — an agent instruction, a configured script with named exits, a decision gate that waits for a person, and a stage with none of these — treats the current stage as its scope, and does not run another stage's instruction early. Each stage's description is the work that stage owns: the operator does not perform in the current stage work another stage owns, performs work no description covers in the current stage, and asks you when two stages could own it. It reads the live workflow when it is unsure which stage is current, and it reads the current allowed transitions before deciding. When the owner is a destination the current stage configures it finishes the current stage's part and declares that stage, handing off in a reason of at most 200 characters. When the owner is further away or not configured, which includes every stage reached from a stage that authors no restriction, it shows you the configured path and the forced jump, waits for your choice, and then declares it. It never declares a route out of a decision gate, which only you answer, and a scripted stage keeps its own routing. Otherwise it declares a route only when the stage instruction or you ask, finishes its work, and waits for a manual move. That rule never disables an automatic mode enabled independently. An unconfigured route needs the user's explicit direct request and follows the exceptional transition contract in [Execution](execution.md).
 
 An explicit board preset wins, the host default stays selectable, and existing boards and conversations are not changed. When the host does not offer the operator, conversation creation falls back to the host default and the conversation is still created.
 
@@ -39,6 +39,10 @@ It still reads repositories and runs shell commands under a session pinned to th
 ## Kanban Project Manager
 
 **Kanban Project Manager** (`kanban-project-manager`) coordinates a project's cards. It has no file, shell, web, delegation, or MCP tool, and no product tool that creates, edits, deletes, or relates a card: it reads the board, writes shared notes, messages other cards, declares its own card's next transition, and pauses or resumes its own automatic advance. A change of scope or requirements goes to the planner, never to a card the manager edits itself.
+
+## Board agents
+
+A board's agents carry the preset and model each of its conversations starts on, as [Workflows](workflows.md) describes. The main agent is always present and cannot be removed, and it is the conversation every stage that names no agent uses. **Configuration → Boards → Edit → Defaults** edits the agents beside the board's default model and MCP allowlist, and the main agent's preset and model are the same controls described as the board defaults.
 
 ## How a role receives its tools
 

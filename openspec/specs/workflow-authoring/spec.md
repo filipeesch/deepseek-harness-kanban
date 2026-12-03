@@ -41,7 +41,7 @@ Lets an agent read one board's exact workflow document and the authored block of
 
 ### Requirement: Single-stage read
 
-`get_stage` SHALL return the authored block of one stage of a board's workflow exactly as written, covering its identifier, label, entry instruction, transition list, scripted configuration, placement, and size, together with the Hub revision the board reports. Script source SHALL be withheld by default and represented by its byte length and a stable digest of those bytes; an explicit request SHALL return the authored source instead. Everything outside the source SHALL stay character for character as authored. The tool SHALL reject a stage the workflow does not define, without changing the board.
+`get_stage` SHALL return the authored block of one stage of a board's workflow exactly as written, covering its identifier, label, entry instruction, transition list, scripted configuration, placement, size, and the agent it names when it names one, together with the Hub revision the board reports. Script source SHALL be withheld by default and represented by its byte length and a stable digest of those bytes; an explicit request SHALL return the authored source instead. Everything outside the source SHALL stay character for character as authored. The tool SHALL reject a stage the workflow does not define, without changing the board.
 
 #### Scenario: Withhold script source by default
 
@@ -317,19 +317,36 @@ The authorization state SHALL be reported once per scripted stage for the board 
 - **AND** the write still succeeds when nothing else is wrong
 - **AND** the observation is not reported as a routing defect
 
-### Requirement: Workflow descriptions remain concise authored context
+### Requirement: Descriptions carry the responsibility of the workflow and of each stage
 
-Workflow and stage descriptions SHALL be optional author-supplied context, distinct from stage entry instructions. The workflow architect's guidance SHALL direct it to provide and maintain a description of at most 150 characters for the workflow and for every stage when designing or editing them, within the scope of the user's explicit authorization. This length is an instruction to the architect, not a validation limit imposed on other authors. Missing descriptions SHALL remain missing, and unrelated edits SHALL preserve existing descriptions and authored YAML. The architect SHALL retain access to the exact document and Hub revision through its existing gated read tools. The architect-only document read SHALL also identify the effective board default preset and the source of that choice, including a default held outside the authored YAML, without altering the exact document or its digest.
+Workflow and stage descriptions SHALL be optional author-supplied context, distinct from stage entry instructions, written for the agent that reads them. The workflow architect's guidance SHALL direct it to provide and maintain, when designing or editing a workflow within the scope of the user's explicit authorization, a description of at most 300 characters for the workflow and for every stage. A stage description SHALL state the stage's responsibility: the work that the stage owns. The exit condition of a stage SHALL be authored as the `when` of the transition that leaves it and not in the description; the named exits of a scripted stage have no condition field, so their meaning MAY be stated in that stage's description. The guidance SHALL NOT direct the architect to add to each stage a rule against doing other stages' work, which belongs to the operator's own guidance. The ceiling is an instruction to the architect and an observation in the write report, not a validation limit imposed on any author. Missing descriptions SHALL remain missing, and unrelated edits SHALL preserve existing descriptions and authored YAML. The architect SHALL retain access to the exact document and Hub revision through its existing gated read tools. The architect-only document read SHALL also identify the effective board default preset and the source of that choice, including a default held outside the authored YAML, without altering the exact document or its digest.
 
 #### Scenario: Describe a workflow being designed
 
 - **WHEN** the architect is authorized to design a workflow and its stages
-- **THEN** its guidance directs it to write and maintain a concise description of at most 150 characters for each
+- **THEN** its guidance directs it to write and maintain a description of at most 300 characters for the workflow and for each stage
+- **AND** each stage description states the work that the stage owns
 - **AND** the description is not treated as an entry instruction
+
+#### Scenario: Place the exit condition in the transition
+
+- **WHEN** the architect designs a stage that leaves toward more than one destination
+- **THEN** its guidance directs it to write each exit condition as the condition of the transition
+- **AND** not to state the condition in the stage description
+
+#### Scenario: Describe the exits of a scripted stage
+
+- **WHEN** the architect designs a scripted stage whose named exits have no condition field
+- **THEN** its guidance permits stating the meaning of those exits in the stage description
+
+#### Scenario: Leave other stages' work to the operator's rule
+
+- **WHEN** the architect writes stage descriptions and entry instructions
+- **THEN** its guidance does not direct it to add a prohibition against doing other stages' work to each stage
 
 #### Scenario: Preserve an existing long description
 
-- **WHEN** another author supplies a description longer than 150 characters or a legacy workflow already contains one
+- **WHEN** another author supplies a description longer than 300 characters or a legacy workflow already contains one
 - **THEN** the length alone does not make the workflow invalid
 - **AND** an unrelated edit does not silently truncate or rewrite it
 
@@ -386,6 +403,259 @@ Option destinations SHALL be authored stage references. A stage rename SHALL rew
 - **WHEN** an agent removes a stage that is the only destination of a decision stage's options
 - **THEN** the removal is refused and nothing is stored
 - **AND** the refusal names the affected decision stage
+
+### Requirement: The write report observes stage contracts
+
+The write validation report SHALL also carry stage-contract observations: a workflow or stage description longer than 300 characters; a stage that authors two or more destinations of which at least one has no `when` condition; and a stage that is scripted or carries an entry instruction and has no description. Each observation SHALL name the stage, or the workflow for its own description, SHALL be grouped and bounded like the other warnings, SHALL NOT be a validation problem, SHALL NOT block a write, and SHALL NOT be counted as a routing defect. A decision stage, and a stage with neither a script nor an instruction, SHALL NOT be reported for a missing description, and the named exits of a scripted stage SHALL NOT be reported for lacking a condition.
+
+#### Scenario: Observe a description over the ceiling
+
+- **WHEN** a composed document carries a stage description of 301 characters
+- **THEN** the report observes that description and names the stage
+- **AND** the write still succeeds when nothing else is wrong
+
+#### Scenario: Observe a destination without a condition
+
+- **WHEN** a composed document has a stage with two destinations in which one transition has no `when`
+- **THEN** the report observes the stage and names the destination without a condition
+
+#### Scenario: Observe an executable stage without a description
+
+- **WHEN** a composed document has a scripted stage or a stage with an entry instruction and no description
+- **THEN** the report observes that stage
+
+#### Scenario: Do not observe stages that cannot lack one
+
+- **WHEN** a composed document has a decision stage without a description, or a stage with neither a script nor an instruction and no description
+- **THEN** the report carries no missing-description observation for them
+
+#### Scenario: Do not observe scripted exits for lacking a condition
+
+- **WHEN** a composed document has a scripted stage with several named exits
+- **THEN** the report carries no missing-condition observation for those exits
+
+#### Scenario: Keep the observations out of the routing defects
+
+- **WHEN** the report carries a stage-contract observation
+- **THEN** it is distinguishable from a routing defect and from a validation problem
+
+### Requirement: A stage-contract reference ships with the design skill
+
+The design skill SHALL ship a stage-contract reference that the architect loads on demand when it authors or reviews stage text, and the skill SHALL link to it instead of copying it. The reference SHALL define the role of each authored text: the description states the responsibility, the condition of a transition states the exit condition, and the entry instruction states how the work is done and what is handed over. It SHALL state that a declared transition reason is short and carries a handoff, SHALL tell the architect not to restate what the host's orientation block already supplies, and SHALL use neutral examples that do not encode a particular workflow. The reference SHALL stay within the ceiling that the preset maintenance rules set for a skill or reference.
+
+#### Scenario: Load the reference when authoring
+
+- **WHEN** the architect authors or reviews stage descriptions, conditions, or instructions
+- **THEN** the skill points it to the stage-contract reference
+
+#### Scenario: Define the three texts
+
+- **WHEN** the architect reads the reference
+- **THEN** it learns that the description states responsibility, the condition states the exit, and the instruction states how and what to hand over
+
+#### Scenario: Keep the reference within its ceiling
+
+- **WHEN** the bundle is validated
+- **THEN** the reference is within the character ceiling for a skill or reference
+
+### Requirement: Board agents in the workflow document
+
+The workflow document SHALL accept an optional root `agents` list. Each entry SHALL carry a nonempty `id` and `name`, MAY carry a `preset` and a `model` mapping with the same accepted shape as the board default model, and a `preset` it carries SHALL be nonempty. Agent identifiers SHALL be unique within the document, SHALL follow the workflow identifier rules, and SHALL NOT be reserved words. A stage SHALL reference an agent with an optional `agent` key holding an agent identifier; a stage that names no agent keeps the board's main conversation. An agent identifier that a stage names but the document does not declare SHALL be rejected as invalid and SHALL NOT replace the last valid workflow.
+
+The document SHALL always define a `main` agent. A document that authors no `agents.main` SHALL resolve the main agent from the legacy root `agent_preset` scalar and root `model` mapping, then from the board's default-preset metadata, then from the host default, so a document without the `agents` section keeps its current behavior. An authored `agents.main` without a `preset` SHALL be an explicit host default; an authored `agents.main` with a `preset` SHALL name that preset, and its declared name and model SHALL apply to the main conversation. `main` SHALL NOT be removable, and a document that declares other agents while omitting `main` SHALL keep the legacy resolution for the main conversation.
+
+Agents SHALL be part of the workflow's meaning and SHALL NOT be part of its layout. Unrelated edits SHALL preserve the authored `agents` section and every authored `agent` reference character for character. The stored parsed workflow and the authored YAML SHALL agree on the agents and on each stage's reference. A document whose agent entry has an empty identifier, name, or preset, or whose agent model mapping the board default model rejects, SHALL be rejected as invalid without replacing the last valid workflow.
+
+#### Scenario: Accept an agents list and a stage reference
+
+- **WHEN** a workflow declares an agent with an identifier, a name, a preset, and a model and a stage names that agent
+- **THEN** the configuration is accepted
+- **AND** the stored parsed workflow and the authored YAML agree on the agent and on the stage reference
+
+#### Scenario: Keep the legacy main resolution without an agents section
+
+- **WHEN** a workflow authors no `agents` section and authors a root `agent_preset` scalar
+- **THEN** the configuration is accepted
+- **AND** the main conversation resolves that scalar as its agent preset
+
+#### Scenario: Treat main without a preset as the host default
+
+- **WHEN** a workflow declares `main` with a name and no preset
+- **THEN** the main conversation starts on the host default preset
+- **AND** the declared name applies to the main conversation
+
+#### Scenario: Keep the legacy main resolution while declaring other agents
+
+- **WHEN** a workflow declares an agent other than `main` and authors no `agents.main`
+- **THEN** the main conversation keeps the resolution the legacy fields and board metadata define
+
+#### Scenario: Reject an unknown agent reference
+
+- **WHEN** a stage names an agent identifier the document does not declare
+- **THEN** the configuration is rejected as invalid
+- **AND** the last valid workflow remains in effect
+
+#### Scenario: Reject a repeated agent identifier
+
+- **WHEN** a workflow declares the same agent identifier twice
+- **THEN** the configuration is rejected as invalid
+- **AND** the last valid workflow remains in effect
+
+#### Scenario: Count an agent change as a workflow change
+
+- **WHEN** a board's workflow differs from another version of that workflow only in an agent or in a stage's agent reference
+- **THEN** that difference is a change to the workflow's meaning and not a layout difference
+
+#### Scenario: Preserve the agents section through an unrelated edit
+
+- **WHEN** a workflow that authors agents and comments inside that section is edited in another field
+- **THEN** the authored agents section and every stage reference remain character for character
+
+### Requirement: Agent authoring writes
+
+The workflow architect SHALL author the board's agents through `set_agent`, `remove_agent`, and `set_stage_agent`, gated like the other workflow-design tools. `set_agent` SHALL create or replace one agent with its identifier, name, preset, and optional model. `remove_agent` SHALL remove one agent that no stage names and SHALL refuse `main` and an agent a stage references. `set_stage_agent` SHALL set or clear one stage's agent reference and SHALL refuse an identifier the document does not declare. Each tool SHALL accept an optional expected Hub revision and SHALL reject a stale revision the current document cannot reapply. Each SHALL compose one document, SHALL validate it with the same workflow semantics the board editor enforces, SHALL preserve every authored character outside the `agents` section and the stage field it writes, and SHALL persist nothing on refusal.
+
+The write report SHALL name a changed agent declaration and a changed stage agent binding among the workflow-meaning differences. It SHALL observe a stage that names an agent and authors no entry instruction, and it SHALL observe a preset or a model the running host does not report as available without refusing the write, so a board stays portable between installations with different preset rosters.
+
+A document without an `agents` section SHALL receive one at the document root in authored key order when an agent is first written, and the write SHALL keep the legacy root fields it does not replace.
+
+#### Scenario: Create an agent
+
+- **WHEN** an agent calls `set_agent` with an identifier, a name, and a preset
+- **THEN** the document declares that agent
+- **AND** every other authored character is unchanged
+
+#### Scenario: Replace one agent and keep the others
+
+- **WHEN** an agent calls `set_agent` for an existing identifier with a new preset
+- **THEN** that entry carries the new preset
+- **AND** every other agent keeps its authored values
+
+#### Scenario: Refuse to remove main
+
+- **WHEN** an agent calls `remove_agent` naming `main`
+- **THEN** the write is refused and the document is unchanged
+
+#### Scenario: Refuse to remove an agent a stage names
+
+- **WHEN** an agent calls `remove_agent` for an agent some stage references
+- **THEN** the write is refused and the document is unchanged
+
+#### Scenario: Bind a stage to an agent
+
+- **WHEN** an agent calls `set_stage_agent` for a stage and a declared identifier
+- **THEN** that stage authors the reference
+- **AND** the rest of the document is unchanged
+
+#### Scenario: Clear a stage's agent
+
+- **WHEN** an agent calls `set_stage_agent` for a stage and no identifier
+- **THEN** that stage authors no agent reference
+- **AND** the stage returns to the main conversation
+
+#### Scenario: Refuse an undeclared agent
+
+- **WHEN** an agent calls `set_stage_agent` with an identifier the document does not declare
+- **THEN** the write is refused and the document is unchanged
+
+#### Scenario: Insert the section into a legacy document
+
+- **WHEN** an agent calls `set_agent` on a document that authors no `agents` section
+- **THEN** the document gains that section at the root
+- **AND** the legacy root fields the call does not replace and every other authored character are unchanged
+
+#### Scenario: Observe an unavailable preset without refusing
+
+- **WHEN** an agent calls `set_agent` with a preset the running host does not report
+- **THEN** the write succeeds when nothing else is wrong
+- **AND** the report observes that the preset is unavailable
+
+#### Scenario: Reject a stale revision
+
+- **WHEN** an agent writes an agent with a Hub revision the board no longer reports and the write cannot be reapplied
+- **THEN** the write is refused and the document is unchanged
+
+### Requirement: Preview an ordered structured workflow batch
+
+The workflow architect SHALL be able to preview a nonempty, bounded batch for one existing board at an explicitly expected Hub revision. The batch SHALL accept structured operations for setting and removing agents, setting or clearing stage bindings and instructions, editing stage routes, and editing layout. Operations SHALL compose in the supplied order and use the same authoring semantics as their focused counterparts. The focused tools, exact YAML read and search, and scoped literal edits SHALL remain available. Preview and apply SHALL be gated to the workflow architect and SHALL refuse task-owned conversations and their descendants.
+
+The preview SHALL return the exact candidate YAML, the textual diff from its exact base, the SHA-256 of the candidate UTF-8 bytes, the resolved Hub and board, the base revision, and the validation and impact report. When the candidate or diff does not fit in one response, the complete content SHALL be retrievable in order from the same preview without reading live data in its place. Preview SHALL save no workflow, board revision, task changes, or publication. A malformed operation or failed edit SHALL name the operation index when applicable and SHALL not issue an apply handle. The candidate SHALL preserve unrelated authored text, including unaffected entries in an edited agent list, and preserve unnamed layout values and authored dimensions. The candidate SHALL remain usable by the existing layout measurement with synthetic card counts.
+
+#### Scenario: Preview a coordinated specialist change
+
+- **WHEN** the architect adds a triage agent, binds an existing triage stage to it, and edits the instructions and routes in one ordered batch
+- **THEN** the preview shows the exact document with all changes, its diff and digest, and the reviewed Hub revision
+- **AND** the live board, tasks, revision history, and publication are unchanged
+- **AND** unrelated comments, agent entries, and stage dimensions are unchanged in the candidate
+
+#### Scenario: Reject an invalid operation without a partial result
+
+- **WHEN** a later operation names an agent or route target that is not defined at that point in the batch
+- **THEN** the preview reports the failing operation and offers no apply handle
+- **AND** none of the earlier operations are stored
+
+#### Scenario: Reconstruct and measure a large candidate
+
+- **WHEN** a preview's candidate YAML or textual diff exceeds one response
+- **THEN** successive reads reproduce the original candidate and diff exactly
+- **AND** the candidate can be measured with three synthetic cards per stage without changing the saved board
+
+### Requirement: Review final configuration and card impact
+
+The batch preview SHALL validate the complete composed workflow with the existing board-write semantics and report errors separately from warnings. Invalid references or configurations and violations of existing save guards SHALL make the preview inapplicable. Presets and models reported unavailable by the running host SHALL be advisory warnings; a roster that cannot be inspected SHALL not imply that a configured choice is available or unavailable. The preview SHALL NOT claim that it verified session-dependent callable tools or ran stages.
+
+The preview SHALL report identifiable impacts on cards at changed stages, cards affected by changed agent definitions or bindings, and declared and pending routes affected by the candidate, against the preview revision. It SHALL distinguish a declaration made stale from an admitted advance whose destination and instruction already follow the engine's existing capture rules. Reports SHALL carry identifiers, findings and counts, not private card text, conversation content, or parameter values. Bounded report lists SHALL indicate omissions.
+
+#### Scenario: Distinguish configuration findings from execution
+
+- **WHEN** a valid candidate assigns an agent with a preset or model the inspected host roster does not offer
+- **THEN** the preview contains an advisory warning and is still applicable if no error exists
+- **AND** it does not claim to verify future tool access or successful execution
+
+#### Scenario: Separate declarations from captured advances
+
+- **WHEN** a batch removes an allowed route that one card declared and another card already has as an admitted turn advance
+- **THEN** the preview identifies both by identifier and distinguishes stale declared intent from the existing captured advance
+- **AND** it does not alter either card or display its private content
+
+### Requirement: Apply the exact preview or refuse without saving
+
+The batch apply SHALL require a valid, unexpired preview handle bound to its creating conversation and resolved Hub and board, and the expected candidate digest. Apply SHALL accept no replacement operations or document. The architect SHALL obtain explicit human approval for the reviewed candidate before invoking apply; a preview handle is not approval. The tool SHALL commit the exact previewed document in one local workflow write, return its stored digest and resulting revision, and keep publication separate. The tool SHALL preserve the existing save and revision attribution rules.
+
+The tool SHALL reject an unknown, expired, unauthorized or mismatched preview, an invalid candidate, or a stale base revision, without persisting any part of that batch. The revision SHALL still match at commit, even when another change left the board YAML identical. The batch SHALL NOT rebase. A stale or changed candidate SHALL require a new preview and approval.
+
+#### Scenario: Store the exact reviewed bytes
+
+- **WHEN** the architect applies the approved preview with its matching digest and unchanged base revision
+- **THEN** the stored document exactly matches the previewed bytes, including unrelated comments and dimensions
+- **AND** the tool returns its digest and revision without publishing the board
+
+#### Scenario: Refuse a change concurrent with apply
+
+- **WHEN** another write changes the Hub revision after preview but before the batch commits, even if the board's YAML is unchanged
+- **THEN** the batch reports a stale preview and saves nothing
+- **AND** it preserves the concurrent change rather than rebasing or asking to retry the same handle
+
+#### Scenario: Refuse a mismatched digest or preview owner
+
+- **WHEN** apply names the wrong digest or a preview created by another conversation
+- **THEN** the apply is refused without any workflow, revision, task, or publishing changes from the batch
+
+### Requirement: Clarify material choices and review before workflow writes
+
+The bundled workflow architect guidance SHALL direct the architect to reuse known facts and ask short, adaptive `decision_request` questions before proposing when unresolved choices change the objective, stage ownership, or completion criteria. It SHALL NOT require a fixed questionnaire or repeat answered questions, and SHALL distinguish discovery answers from explicit approval to write. For coupled edits it SHALL prefer the structured batch, and before requesting approval to save a change that affects routing it SHALL review the exact candidate and explain its validation and identifiable impacts. It SHALL distinguish engine-enforced rules, card configuration, and agent instructions, and report separately what was inspected, validated, or actually exercised. Validation, layout metrics, and unavailable capability checks SHALL NOT be presented as proof of runtime behavior. The guidance SHALL preserve the existing exact-document, revision, scope, and approval boundaries and SHALL NOT instruct the architect to widen a preset's tools to compensate for a missing capability.
+
+#### Scenario: Clarify an ambiguous workflow goal
+
+- **WHEN** two materially different stage responsibilities or completion criteria remain possible after inspection
+- **THEN** the guidance directs the architect to ask about that choice before proposing a concrete edit
+- **AND** the answer is not treated as permission to save
+
+#### Scenario: Review a routing change without claiming execution
+
+- **WHEN** the architect reviews the exact candidate and impact report for a routing change without running the workflow
+- **THEN** the guidance calls for presenting the candidate change and impacts before asking for approval
+- **AND** it distinguishes runtime rules from card settings and prose instructions and labels execution as not exercised
 
 ### Requirement: Workflow Architect aligns stages and routes before saving
 

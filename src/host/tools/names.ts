@@ -5,6 +5,7 @@
  */
 export const PRODUCT_TOOL_NAMES: readonly string[] = [
   'add_stage',
+  'apply_workflow_batch',
   'create_board',
   'create_card',
   'create_note',
@@ -37,6 +38,7 @@ export const PRODUCT_TOOL_NAMES: readonly string[] = [
   'list_projects',
   'patch_plan',
   'pause_task',
+  'preview_workflow_batch',
   'read_team_file',
   'remove_stage',
   'render_workflow_diagram',
@@ -44,6 +46,9 @@ export const PRODUCT_TOOL_NAMES: readonly string[] = [
   'revert_board',
   'search_team_files',
   'send_task_message',
+  'set_agent',
+  'remove_agent',
+  'set_stage_agent',
   'set_layout',
   'set_next_transition',
   'set_stage_prompt',

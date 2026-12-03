@@ -17,7 +17,7 @@ import { TRANSFER_MAX_COMPRESSED_BYTES } from './domain/workflow-transfer/docume
 export const PACKAGE_NAME = 'dsh-kanban';
 const id=z.string().min(1).max(200);
 const revision=z.number().int().nonnegative().optional();
-const project=z.object({id:id.optional(),name:z.string().min(1),projectPath:z.string().min(1),gitRootPath:z.string().optional(),defaultBranch:z.string().optional(),projectKey:z.string().min(1).optional(),worktreePolicy:z.enum(['ask','always','never']).optional()}).strict();
+const project=z.object({id:id.optional(),name:z.string().min(1),projectPath:z.string().min(1),gitRootPath:z.string().optional(),defaultBranch:z.string().optional(),projectKey:z.string().min(1).optional(),publishedKey:z.string().optional(),worktreePolicy:z.enum(['ask','always','never']).optional()}).strict();
 const relocationProject=project.extend({id});
 const hubId=id.optional();
 const boardId=id.optional();
@@ -64,6 +64,7 @@ export const CommandSchema:z.ZodType<Command>=z.discriminatedUnion('type',[
  z.object({type:z.literal('project.relocationRetry'),hubId,projectId:id}).strict(),
  z.object({type:z.literal('project.relocationCancel'),hubId,projectId:id}).strict(),
  z.object({type:z.literal('project.delete'),hubId,projectId:id,confirmed:z.boolean(),expectedRevision:revision}).strict(),
+ z.object({type:z.literal('project.dismiss'),hubId,projectId:id,dismissed:z.boolean(),expectedRevision:revision}).strict(),
  z.object({type:z.literal('settings.save'),settings:boardSettings,expectedRevision:revision}).strict(),
  newTaskSchema.extend({type:z.literal('task.create'),hubId,attachmentUploads:z.array(z.object({name:z.string().min(1),origin:z.enum(['upload','clipboard']),data:z.string()}).strict()).optional()}).strict(),
  z.object({type:z.literal('task.edit'),hubId,taskId:id,title:z.string().optional(),description:z.string().optional(),attachmentPaths:z.array(z.string().min(1)).optional(),attachmentUploads:z.array(z.object({name:z.string().min(1),origin:z.enum(['upload','clipboard']),data:z.string()}).strict()).optional(),removeAttachmentIds:z.array(z.string().min(1)).optional(),confirmed:z.boolean().optional(),expectedRevision:revision}).strict(),
@@ -203,6 +204,7 @@ const contribution=createTypertContribution({package:PACKAGE_NAME,methods:{
  'kanban/sessionRepair':{...base,parameters:[parameter('request',z.object({sessionId:id}).strict(),'SessionLookup')],result:codec('SessionRepairOutcome',()=>outcome(SessionRepairResultSchema))},
  'kanban/localDrive':{...base,parameters:[parameter('request',LocalDriveRequestSchema,'LocalDriveRequest')],result:codec('LocalDriveOutcome',()=>outcome(LocalDriveResultSchema))},
  'kanban/dismissQuestions':{...base,parameters:[parameter('request',z.object({sessionId:id,roundId:id}).strict(),'QuestionDismissal')],result:codec('QuestionDismissalOutcome',()=>outcome(z.array(QuestionRoundSchema)))},
+ 'kanban/answerQuestionRound':{...base,parameters:[parameter('request',z.object({sessionId:id,roundId:id}).strict(),'QuestionRetirement')],result:codec('QuestionRetirementOutcome',()=>outcome(z.array(QuestionRoundSchema)))},
  'kanban/saveQuestionDraft':{...base,parameters:[parameter('request',z.object({sessionId:id,roundId:id,draft:QuestionDraftContentSchema.nullable()}).strict(),'QuestionDraftWrite')],result:codec('QuestionDraftOutcome',()=>outcome(StoredQuestionDraftSchema.nullable()))},
  'kanban/scriptedReview':{...base,parameters:[parameter('request',z.object({boardId:id.optional(),stageId:id.optional(),taskId:id.optional()}).strict(),'ScriptedReviewLookup')],result:codec('ScriptedReviewOutcome',()=>outcome(ScriptedStageReviewSchema))},
  'kanban/scriptedVariables':{...base,parameters:[parameter('request',z.object({taskId:id}).strict(),'TaskLookup')],result:codec('ScriptedVariablesOutcome',()=>outcome(ScriptedVariablesSchema))},
@@ -230,6 +232,7 @@ export interface KanbanRemote {
  sessionRepair(request:{sessionId:string}):Promise<RemoteResult<Outcome<SessionRepairResult>>>;
  localDrive(request:LocalDriveRequest):Promise<RemoteResult<Outcome<LocalDriveResult>>>;
  dismissQuestions(request:{sessionId:string;roundId:string}):Promise<RemoteResult<Outcome<QuestionRound[]>>>;
+ answerQuestionRound(request:{sessionId:string;roundId:string}):Promise<RemoteResult<Outcome<QuestionRound[]>>>;
  saveQuestionDraft(request:{sessionId:string;roundId:string;draft:QuestionDraftContent|null}):Promise<RemoteResult<Outcome<StoredQuestionDraft|null>>>;
  scriptedReview(request:{boardId?:string;stageId?:string;taskId?:string}):Promise<RemoteResult<Outcome<ScriptedStageReview>>>;
  scriptedVariables(request:{taskId:string}):Promise<RemoteResult<Outcome<ScriptedVariablesView>>>;

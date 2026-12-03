@@ -7,8 +7,10 @@ import { parseDocument } from 'yaml';
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools';
 import { defaultDestination } from '../../src/domain/transitions.js';
 import { parseWorkflow } from '../../src/domain/workflow.js';
-import { productToolDefinitions } from '../../src/host/tools.js';
 import { PRODUCT_TOOL_NAMES } from '../../src/host/tools/names.js';
+import { productToolDefinitions, WORKFLOW_DESIGN_TOOLS } from '../../src/host/tools.js';
+import { DESCRIPTION_CEILING } from '../../src/domain/workflow-warnings.js';
+import { AGENT_TRANSITION_REASON_LIMIT } from '../../src/domain/transition-reason.js';
 import { fixture } from './helpers.js';
 
 const root = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
@@ -145,14 +147,84 @@ describe('shipped agent presets', () => {
     expect(plugin(operator, 'planning')).toBeDefined();
   });
 
+  it('asks for self-contained question pages in the operator guidance', async () => {
+    const patch = await readFile(path.join(root, 'cordis.patch.yml'), 'utf8');
+    expect(patch).toContain('Ask each question as a self-contained page');
+    expect(patch).toContain('never announce, preview, or summarize the pages that follow');
+    expect(patch).toContain('the form already shows the round');
+    expect(patch).toContain('Never ask again what the conversation already settled');
+  });
+
   it('keeps workflow operation and authoring guidance within their roles', async () => {
     const operator = await readFile(path.join(skillRoot, 'kanban-workflow-operation/SKILL.md'), 'utf8');
-    for (const phrase of ['current stage', 'scripted stage', 'without a script or instruction', 'list_allowed_transitions', 'current stage instruction', 'user directly requests', 'automatic mode', 'explicit direct user request', 'not proof of user intent']) {
+    for (const phrase of [
+      'current stage', 'scripted stage', 'without a script or instruction', 'list_allowed_transitions', 'current stage instruction', 'user directly requests', 'automatic mode', 'explicit direct user request', 'not proof of user intent',
+      'Stage orientation (facts from the active workflow):', 'Stage notice:', 'get_workflow_summary', 'set_next_transition', 'every stage is a valid place', 'forced jump', 'exception flag',
+      'at most ' + AGENT_TRANSITION_REASON_LIMIT + ' characters',
+    ]) {
       expect(operator).toContain(phrase);
     }
     const architect = await readFile(path.join(skillRoot, 'kanban-workflow-design/SKILL.md'), 'utf8');
-    expect(architect).toContain('at most 150 characters');
+    expect(architect).toContain('at most ' + DESCRIPTION_CEILING + ' characters');
+    expect(architect).not.toContain('150 characters');
     expect(architect).toContain('not other authors');
+    expect(architect).toContain('(references/stage-contracts.md)');
+  });
+
+  it('states the operator standing rule in its persona and keeps both operator texts generic', async () => {
+    const { presets } = await composition();
+    const persona = plugin(presets[3]!, 'persona')!.config!.prefix as string;
+    expect(persona).toContain('kanban-workflow-operation');
+    expect(persona).toContain('The current stage is your scope');
+    expect(persona).toContain('Do not perform in the current stage work that another stage owns');
+    expect(persona).toContain('When no stage owns the work, do it in the current stage');
+    expect(persona).toContain("A stage's own instruction takes precedence");
+    expect(persona).toContain('latest stage orientation or stage notice');
+    expect(persona).toContain('get_workflow_summary');
+    const skill = await readFile(path.join(skillRoot, 'kanban-workflow-operation/SKILL.md'), 'utf8');
+    for (const text of [persona, skill]) expect(text).not.toMatch(/\b(deploy|merge|pull request|openspec|migration)s?\b/i);
+  });
+
+  it('ships the stage-contract reference the design skill links', async () => {
+    const reference = await readFile(path.join(skillRoot, 'kanban-workflow-design/references/stage-contracts.md'), 'utf8');
+    expect(reference.length).toBeLessThan(7000);
+    for (const phrase of ['Description (at most ' + DESCRIPTION_CEILING + ' characters)', 'Transition ', 'Entry instruction', 'at most ' + AGENT_TRANSITION_REASON_LIMIT + ' characters', 'operator\'s standing rule', 'exactly one owning stage']) {
+      expect(reference).toContain(phrase);
+    }
+    expect(reference).not.toMatch(/\b(deploy|merge|pull request|openspec|migration)s?\b/i);
+  });
+
+  it('teaches the architect to review a coupled change and to report configuration apart from execution', async () => {
+    const { presets } = await composition();
+    const persona = plugin(presets[0]!, 'persona')!.config!.prefix as string;
+    for (const phrase of [
+      'an interview answer is not approval to write',
+      'review the exact candidate and its identifiable impacts',
+      'what you inspected, what you validated, and what you exercised',
+      'engine-enforced rules, card configuration, and agent instructions',
+      'not proof that a stage runs',
+    ]) expect(persona, phrase).toContain(phrase);
+
+    const skill = await readFile(path.join(skillRoot, 'kanban-workflow-design/SKILL.md'), 'utf8');
+    for (const phrase of [
+      'preview_workflow_batch', 'apply_workflow_batch', '(references/batch-authoring.md)',
+      'discovery, never approval to write', 'what you inspected, validated, or exercised',
+      'A validation pass or a measurement never proves',
+    ]) expect(skill, phrase).toContain(phrase);
+
+    const reference = await readFile(path.join(skillRoot, 'kanban-workflow-design/references/batch-authoring.md'), 'utf8');
+    expect(reference.length).toBeLessThan(7000);
+    for (const phrase of [
+      'route-stale', 'admitted-advance', 'Engine-enforced', 'Card configuration', 'Agent instructions',
+      'A preview handle is not approval', 'verified: true', 'Publishing stays a separate manual action',
+      'stale preview', 'Do not widen a preset',
+    ]) expect(reference, phrase).toContain(phrase);
+
+    // The batch tools stay behind the architect gate; a role mask never grows to hold them.
+    for (const name of ['preview_workflow_batch', 'apply_workflow_batch']) {
+      expect(WORKFLOW_DESIGN_TOOLS).toContain(name);
+      for (const preset of [presets[1]!, presets[2]!]) expect(allowed(preset), name).not.toContain(name);
+    }
   });
 
   it('keeps the architect able to inspect and validate a workflow', async () => {
@@ -344,7 +416,8 @@ describe('shipped agent presets', () => {
 
 /**
  * Instruction coverage, not live-model behavior: these checks prove the shipped
- * persona, skill, and reference state the authoring rules the change agreed.
+ * persona, skill, and references state the authoring rules this change agreed,
+ * on top of the stage-contract and batch-authoring model from main.
  */
 describe('workflow architect authoring guidance', () => {
   async function guidance() {
@@ -353,6 +426,7 @@ describe('workflow architect authoring guidance', () => {
       persona: plugin(presets[0]!, 'persona')!.config!.prefix as string,
       skill: await readFile(path.join(skillRoot, 'kanban-workflow-design/SKILL.md'), 'utf8'),
       operations: await readFile(path.join(skillRoot, 'kanban-workflow-design/references/operations.md'), 'utf8'),
+      batch: await readFile(path.join(skillRoot, 'kanban-workflow-design/references/batch-authoring.md'), 'utf8'),
     };
   }
 
@@ -362,7 +436,7 @@ describe('workflow architect authoring guidance', () => {
     expect(persona).toContain('a suggestion is not agreement');
     expect(persona).toContain('not assent to save');
     expect(skill).toContain('Treat every alternate path, rework loop, and exit condition as a decision');
-    expect(skill).toContain('ask while one is unresolved');
+    expect(skill).toContain('when an unresolved answer would change the goal');
     expect(skill).toContain('`decision_request`');
   });
 
@@ -371,22 +445,22 @@ describe('workflow architect authoring guidance', () => {
     expect(persona).toContain('stage-and-route plan');
     expect(persona).toContain('origin, destination, and trigger or condition');
     expect(persona).toContain('Ask once whether that plan makes sense');
-    expect(skill).toContain('compact inventory');
+    expect(skill).toContain('concrete stage-and-route plan');
     expect(skill).toContain('trigger or condition');
     expect(skill).toContain('clear assent in chat approves it');
     expect(skill).toContain('no per-route confirmation');
   });
 
   it('separates additions, changes, and removals from retained behavior', async () => {
-    const { persona, skill } = await guidance();
+    const { persona, skill, batch } = await guidance();
     for (const text of [persona, skill]) {
       expect(text).toContain('additions, changes, and removals');
       expect(text).toContain('retained behavior');
     }
-    expect(persona).toContain('changed exit, instruction, or default destination');
-    expect(skill).toContain('changed exit of an existing stage');
+    expect(persona).toContain('changed exit or default destination');
+    expect(skill).toContain('changed exit or default destination of an existing stage');
     expect(persona).toContain('Remove or realign any candidate behavior outside the plan');
-    expect(skill).toContain('remove the change or renew confirmation');
+    expect(batch).toContain('remove or renew approval');
   });
 
   it('reviews the whole diagram for a new workflow and previews only on request', async () => {
@@ -395,7 +469,7 @@ describe('workflow architect authoring guidance', () => {
     expect(persona).toContain('main path');
     expect(persona).toContain('diagram preview only when asked');
     expect(skill).toContain('without waiting for a layout request');
-    expect(skill).toContain('For a new workflow, review the whole unsaved drawing');
+    expect(skill).toContain('For a new workflow, organize the whole drawing');
     expect(skill).toContain('for a requested preview only');
   });
 
@@ -404,8 +478,8 @@ describe('workflow architect authoring guidance', () => {
     expect(persona).toContain('place only newly added stages and their connections');
     expect(persona).toContain('preserving existing authored positions, sizes, connection layouts');
     expect(skill).toContain('arrange only new stages and their connections');
-    expect(skill).toContain('Preserve existing authored layout');
-    expect(skill).toContain('An instruction-only edit writes no layout');
+    expect(skill).toContain('Preserve existing authored positions, sizes, connection layouts');
+    expect(skill).toContain('instruction-only edit writes no layout');
     expect(skill).toContain('never create a temporary board');
   });
 
@@ -418,22 +492,22 @@ describe('workflow architect authoring guidance', () => {
   });
 
   it('requires a plan comparison and the reviewed candidate digest, separate from structural review', async () => {
-    const { skill, operations } = await guidance();
-    expect(skill).toContain('Compare the actual candidate with the approved inventory');
-    expect(skill).toContain("A redirect to a valid stage, a changed default, or a new stage that shifts another stage's default is a difference");
-    expect(skill).toContain('`validate_workflow` checks structure only');
-    expect(skill).toContain('quote the reviewed candidate digest');
+    const { batch, operations } = await guidance();
+    expect(batch).toContain('Compare the candidate with the agreed plan');
+    expect(batch).toContain('treat a shifted default as a difference even when its YAML is unchanged');
+    expect(batch).toContain('`validate_workflow` checks structure only');
+    expect(batch).toContain('quote the reviewed digest');
     expect(operations).toContain('refuse unless the composed document matches that digest');
-    expect(operations).toContain('A dry review returns its candidate\'s digest');
+    expect(operations).toContain("A dry review returns its candidate's digest");
   });
 
-  it('requires deriving an implicit default that the dry-run report does not show', async () => {
-    const { skill } = await guidance();
-    expect(skill).toContain('an added stage appears only by id and an implicit default is not reported');
-    expect(skill).toContain("derive each stage's effective destination");
-    expect(skill).toContain('a default that follows stage order when no transition list is authored');
-    expect(skill).toContain("shifts another stage's default");
-    expect(skill).toContain('If they cannot be reconciled, do not save');
+  it('requires deriving an implicit default that the report does not show', async () => {
+    const { skill, batch } = await guidance();
+    expect(batch).toContain('an added stage appears only by id and an implicit default is not reported');
+    expect(batch).toContain("derive each stage's effective destination");
+    expect(batch).toContain('a default that follows stage order when no list is authored');
+    expect(batch).toContain('treat a shifted default as a difference');
+    expect(batch).toContain('If unreconciled, do not save');
     // The reviewed false claim about the report's capability must be gone.
     expect(skill).not.toContain('shows the routes, exits, and defaults that save would write');
   });

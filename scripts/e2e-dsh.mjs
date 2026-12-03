@@ -17,7 +17,7 @@ if (args.includes('--only') && only === undefined) {
   process.exit(2);
 }
 if (!checkoutArg) {
-  console.error('Usage: node scripts/e2e-dsh.mjs --checkout /path/to/deepseek-harness [--check] [--only background-delete|board|conversation|decision|deletion|hubs|schedules|override|native-drawer|sidebar|auto-run|auto-mode|declared|create-start|prepare|board-model|project|messages|history|workflow-architect|scripted|sharing|transit] [--skip-build]');
+  console.error('Usage: node scripts/e2e-dsh.mjs --checkout /path/to/deepseek-harness [--check] [--only background-delete|board|conversation|decision|question-notice|deletion|hubs|schedules|override|native-drawer|sidebar|auto-run|auto-mode|declared|create-start|prepare|board-model|project|messages|history|workflow-architect|scripted|sharing|transit] [--skip-build]');
   process.exit(2);
 }
 const checkout = resolve(checkoutArg);
@@ -42,6 +42,7 @@ function verify() {
   const tag = describeCheckout();
   for (const path of ['apps/web/dist/index.html', 'packages/bundle/web-app/lib']) if (!existsSync(join(checkout, path))) fail('missing built DSH artifact ' + path + '; install and run `pnpm run build` in the DSH checkout');
   if (!existsSync(join(root, 'tests/e2e-dsh/question-round.jsonl'))) fail('missing question fixture');
+  if (!existsSync(join(root, 'tests/e2e-dsh/question-rounds.jsonl'))) fail('missing two-round question fixture');
   if (!existsSync(join(root, 'tests/e2e-dsh/task-context.jsonl'))) fail('missing task-context fixture');
   if (!existsSync(join(root, 'tests/e2e-dsh/ordinary-chat.jsonl'))) fail('missing ordinary-chat fixture');
   if (!existsSync(join(root, 'tests/e2e-dsh/auto-run.replay.override.json'))) fail('missing auto-run replay override');
@@ -50,6 +51,8 @@ function verify() {
   if (!existsSync(join(root, 'tests/e2e-dsh/create-start.replay.override.json'))) fail('missing create-start replay override');
   if (!existsSync(join(root, 'tests/e2e-dsh/native-drawer.replay.override.json'))) fail('missing native-drawer replay override');
   if (!existsSync(join(root, 'tests/e2e-dsh/decision.replay.override.json'))) fail('missing decision replay override');
+  if (!existsSync(join(root, 'tests/e2e-dsh/question-notice.replay.override.json'))) fail('missing question-notice replay override');
+  if (!existsSync(join(root, 'tests/e2e-dsh/messages-stage-entry.replay.override.json'))) fail('missing messages stage-entry replay override');
   const pinned = pluginDshVersion();
   if (pinned !== undefined && version !== 'unknown' && !semver.satisfies(version, pinned, { includePrerelease: true })) {
     console.warn('e2e-dsh: the plugin expects DSH ' + pinned + ' but the checkout reports ' + version + '; continuing with the checkout as requested.');
@@ -86,6 +89,7 @@ const scenarioTemplates = new Map([
   ['scripted', ['kanban-scripted.e2e.template.ts', 'kanban-scripted.e2e.ts']],
   ['transit', ['kanban-transit.e2e.template.ts', 'kanban-transit.e2e.ts']],
   ['decision', ['kanban-decision.e2e.template.ts', 'kanban-decision.e2e.ts']],
+  ['question-notice', ['kanban-question-notice.e2e.template.ts', 'kanban-question-notice.e2e.ts']],
   ['planner', ['kanban-planner.e2e.template.ts', 'kanban-planner.e2e.ts']],
   ['sharing', ['kanban-sharing.e2e.template.ts', 'kanban-sharing.e2e.ts']],
 ]);
@@ -175,11 +179,13 @@ try {
   execFileSync(process.execPath, [join(checkout, 'node_modules/vitest/vitest.mjs'), 'run', '--config', config, ...testFiles], {
     cwd: stage, stdio: 'inherit',
     env: { ...environment, HOME: home, USERPROFILE: home, DSH_HOME: join(home, '.dsh'), PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH ?? join(root, '.verification/playwright-browsers'), DSH_SNAPSHOT: 'replay', KANBAN_ROOT: root,
-      KANBAN_QUESTION_FIXTURE: join(root, 'tests/e2e-dsh/question-round.jsonl'), KANBAN_TASK_CONTEXT_FIXTURE: join(root, 'tests/e2e-dsh/task-context.jsonl'),
+      KANBAN_QUESTION_FIXTURE: join(root, 'tests/e2e-dsh/question-round.jsonl'), KANBAN_QUESTION_ROUNDS_FIXTURE: join(root, 'tests/e2e-dsh/question-rounds.jsonl'), KANBAN_TASK_CONTEXT_FIXTURE: join(root, 'tests/e2e-dsh/task-context.jsonl'),
       KANBAN_ORDINARY_CHAT_FIXTURE: join(root, 'tests/e2e-dsh/ordinary-chat.jsonl'),
       KANBAN_AUTORUN_OVERRIDE: join(root, 'tests/e2e-dsh/auto-run.replay.override.json'), KANBAN_AUTOMODE_OVERRIDE: join(root, 'tests/e2e-dsh/auto-mode.replay.override.json'),
       KANBAN_DECLARED_OVERRIDE: join(root, 'tests/e2e-dsh/declared-transition.replay.override.json'), KANBAN_CREATESTART_OVERRIDE: join(root, 'tests/e2e-dsh/create-start.replay.override.json'),
-      KANBAN_NATIVE_OVERRIDE: join(root, 'tests/e2e-dsh/native-drawer.replay.override.json'), KANBAN_DECISION_OVERRIDE: join(root, 'tests/e2e-dsh/decision.replay.override.json') },
+      KANBAN_NATIVE_OVERRIDE: join(root, 'tests/e2e-dsh/native-drawer.replay.override.json'), KANBAN_DECISION_OVERRIDE: join(root, 'tests/e2e-dsh/decision.replay.override.json'),
+      KANBAN_QUESTION_NOTICE_OVERRIDE: join(root, 'tests/e2e-dsh/question-notice.replay.override.json'),
+      KANBAN_MESSAGES_OVERRIDE: join(root, 'tests/e2e-dsh/messages-stage-entry.replay.override.json') },
   });
 } finally {
   // stage is the verified, test-owned mkdtemp result, never a computed checkout path.

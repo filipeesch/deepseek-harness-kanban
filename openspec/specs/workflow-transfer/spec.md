@@ -169,23 +169,59 @@ Applying SHALL require a confirmation initiated by the person in the import surf
 - **THEN** the result lists each entry as created, replaced, skipped, or failed
 - **AND** the Boards section list reflects the boards that were created or replaced
 
-### Requirement: Align an imported project scope with the destination Hub
+### Requirement: Receive an imported project scope by its published identities
 
-An imported board's project scope SHALL be aligned with the active Hub. A scope entry naming a project key the destination Hub does not hold SHALL be dropped, and the result SHALL name the dropped entries. A scope left with no entries after dropping SHALL accept every project of the destination Hub, and that SHALL be reported. A board entry with no recorded scope SHALL continue to accept every project of the destination Hub.
+An imported board's project scope SHALL be received by its published identities. An identity the destination Hub does not hold SHALL become a published placeholder in the project registry, exactly as a received team board does, and the read of the document SHALL name each identity that will await adoption once, even when the document repeats it. An identity the destination Hub already holds SHALL keep the project it already names. An identity the destination installation ignored SHALL stay out of the presented adoption list while keeping its entry in the imported scope. A board entry with no recorded scope SHALL continue to accept every project of the destination Hub. Import SHALL NOT drop an identity from an imported scope, and SHALL NOT open a restricted scope.
 
-#### Scenario: Drop an unknown project key
+#### Scenario: Receive an unknown identity instead of dropping it
+- **WHEN** an imported board's scope names one identity the destination Hub holds and one it does not
+- **THEN** the board keeps both identities
+- **AND** the destination Hub holds a placeholder for the unknown identity
+- **AND** the read names that identity as awaiting adoption
 
-- **WHEN** an imported board's scope names one key the destination Hub holds and one it does not
-- **THEN** the board keeps only the known key
-- **AND** the result names the dropped key
+#### Scenario: Keep the identity the Hub already holds
+- **WHEN** an imported board's scope names an identity a project of the destination Hub carries
+- **THEN** the board keeps that identity
+- **AND** no placeholder is created for it
 
-#### Scenario: Open a scope emptied by filtering
+#### Scenario: Report the identities awaiting adoption
+- **WHEN** the person reads an import document whose boards name identities the Hub does not hold
+- **THEN** the surface names each identity awaiting adoption and the board that names it
+- **AND** the import stays available
 
-- **WHEN** every entry of an imported board's scope is dropped
-- **THEN** the board accepts every project of the destination Hub
-- **AND** the result states that its scope was opened
+#### Scenario: Keep an ignored identity out of the adoption list
+- **WHEN** an imported board's scope names an identity the destination installation ignored
+- **THEN** the identity stays in the imported scope
+- **AND** it is not presented for adoption
+- **AND** no second placeholder is created for it
 
 #### Scenario: Import a board with no recorded scope
-
 - **WHEN** an imported board carries no project scope
 - **THEN** the board accepts every project of the destination Hub
+
+### Requirement: Agent declarations in a transferred document
+
+The export document SHALL carry a board's authored workflow exactly, including any agents section and every stage agent reference, with no field dropped, normalized, or rewritten. Reading an import file SHALL validate each board's authored workflow with the same semantics the destination installation applies, so a document that declares agents is accepted only where the asking installation can read agents. An installation that cannot read the section SHALL report the affected board as blocked with its validation problem, SHALL NOT apply that board partially, SHALL NOT drop the section, and SHALL leave the outcome of every other board unchanged.
+
+#### Scenario: Export carries the agents section
+
+- **WHEN** a board whose workflow declares agents and stage references is exported
+- **THEN** the exported document carries that authored workflow character for character
+- **AND** the read of the document reports the board like any other board
+
+#### Scenario: Import preserves the agents section
+
+- **WHEN** a document that declares agents is applied on an installation that can read agents
+- **THEN** the stored workflow declares the same agents and the same stage references
+
+#### Scenario: Block a board on an installation that cannot read agents
+
+- **WHEN** a document carries a board that declares agents and the asking installation cannot read that section
+- **THEN** that board is reported as blocked with the validation problem
+- **AND** nothing of that board is applied and no field is dropped
+
+#### Scenario: Apply the readable boards around a blocked one
+
+- **WHEN** a document carries a blocked board beside boards without an agents section
+- **THEN** the other boards are applied as their entries state
+- **AND** the result names the blocked board as blocked
