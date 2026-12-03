@@ -87,11 +87,35 @@ describe('seat plan', () => {
   });
 
   it('keeps every header and shares the rest evenly between the expanded strips', () => {
-    const plan = seatPlan([GATE, LONG], { dockSpace: 100, crampedSpace: 100 });
+    const plan = seatPlan([GATE, LONG], { dockSpace: 200, crampedSpace: 200 });
     expect(plan.mode).toBe('dock');
     expect(plan.tight).toBe(true);
-    expect(plan.budgets).toEqual([50, 50]);
-    expect(plan.budgets.reduce((left, right) => left + right, 0)).toBe(100);
+    expect(plan.budgets).toEqual([100, 100]);
+    expect(plan.budgets.reduce((left, right) => left + right, 0)).toBe(200);
+  });
+
+  it('keeps a readable docked body instead of allocating one too shallow for it', () => {
+    // The leftover would give each body far less than one line beside the cue.
+    const plan = seatPlan([GATE, LONG], { dockSpace: 200, crampedSpace: 200, gap: 6 });
+    expect(plan.mode).toBe('dock');
+    expect(plan.tight).toBe(true);
+    // A shorter seat than the strip needs keeps the header and shares the remainder: the
+    // window is large enough to expose a footer action, so the tight strip is used.
+    expect(plan.budgets.every(budget => budget - 34 >= 36)).toBe(true);
+  });
+
+  it('sends a tight window too short for a footer action to the cramped fallback', () => {
+    const plan = seatPlan([GATE, LONG], { dockSpace: 100, crampedSpace: 400, gap: 6 });
+    expect(plan.mode).toBe('cramped');
+    expect(plan.launcher).toBe(false);
+    expect(plan.panelHeight).toBeGreaterThanOrEqual(96);
+  });
+
+  it('does not fall back for a strip whose whole content fits', () => {
+    const plan = seatPlan([strip(34, 45, 20)], { dockSpace: 150, crampedSpace: 150 });
+    expect(plan.mode).toBe('dock');
+    expect(plan.tight).toBe(false);
+    expect(plan.budgets).toEqual([99]);
   });
 
   it('gives a collapsed strip no share of the tight remainder', () => {
@@ -105,8 +129,8 @@ describe('seat plan', () => {
 
   it('never allocates more than a fractional space', () => {
     expect(distributeByNeed(161.25, [100, 100]).reduce((left, right) => left + right, 0)).toBe(161);
-    const plan = seatPlan([GATE, LONG], { dockSpace: 100.25, crampedSpace: 100.25 });
-    expect(plan.budgets.reduce((left, right) => left + right, 0)).toBeLessThanOrEqual(100);
+    const plan = seatPlan([GATE, LONG], { dockSpace: 400.75, crampedSpace: 400.75 });
+    expect(plan.budgets.reduce((left, right) => left + right, 0)).toBeLessThanOrEqual(400);
   });
 
   it('falls back to cramped panels when not even the headers fit', () => {

@@ -27,6 +27,18 @@ export const MIN_PANEL = 96;
 export const MAX_PANEL = 560;
 /** A readable fallback header height when a portaled strip is not measurable yet. */
 export const HEADER_FALLBACK = 34;
+/**
+ * The smallest docked body a scrolling strip may keep: one readable line beside the
+ * body's **More below** cue. A smaller allocation cannot show both, so the bounded
+ * fallback presentations are used instead of a body too shallow to read.
+ */
+export const MIN_BODY = 41;
+/**
+ * The smallest window a tight strip may keep below its pinned header for a footer action.
+ * Below this the pinned header covers the middle of the action, so the overlay/launcher
+ * fallback is used instead.
+ */
+export const MIN_WINDOW = 28;
 
 export interface SeatPlanInput {
   /** Height the strips may use beside the composer, after the composer and the gaps. */
@@ -147,26 +159,33 @@ export function seatPlan(strips: readonly StripMetrics[], input: SeatPlanInput):
   const fixedTotal = sum(fixed);
   if (dockSpace >= fixedTotal) {
     const bodies = distributeByNeed(dockSpace - fixedTotal, contents);
-    return { mode: 'dock', budgets: fixed.map((value, index) => value + bodies[index]!), tight: false, panelHeight: 0, launcher: false };
+    // A strip whose body would be too shallow to read keeps its whole content in the
+    // bounded fallbacks instead of scrolling one unreadable line at a time.
+    const readable = strips.every((metrics, index) => !metrics.expanded || bodies[index]! >= Math.min(metrics.content, MIN_BODY));
+    if (readable) return { mode: 'dock', budgets: fixed.map((value, index) => value + bodies[index]!), tight: false, panelHeight: 0, launcher: false };
   }
   const headerTotal = sum(headers);
   if (dockSpace >= headerTotal) {
     // No strip can show its full fixed controls here, so need cannot decide the split:
     // each expanded strip keeps its header and shares the remainder evenly, which is what
-    // gives each one enough of its own scrolling body to reach its actions. A collapsed
+    // gives each one enough of its own scrolling window to reach its actions. A collapsed
     // strip can use no extra height, so it keeps only its header.
     const expanded = strips.map((metrics, index) => (metrics.expanded ? index : -1)).filter(index => index >= 0);
     const extra = splitEvenly(dockSpace - headerTotal, expanded.length);
-    return {
-      mode: 'dock',
-      budgets: headers.map((value, index) => {
-        const slot = expanded.indexOf(index);
-        return slot < 0 ? value : value + extra[slot]!;
-      }),
-      tight: true,
-      panelHeight: 0,
-      launcher: false,
-    };
+    // A window shorter than the smallest exposed action would let the pinned header cover
+    // the footer, so the seat keeps the strips together in its bounded fallbacks instead.
+    if (expanded.length === 0 || extra[0]! >= MIN_WINDOW) {
+      return {
+        mode: 'dock',
+        budgets: headers.map((value, index) => {
+          const slot = expanded.indexOf(index);
+          return slot < 0 ? value : value + extra[slot]!;
+        }),
+        tight: true,
+        panelHeight: 0,
+        launcher: false,
+      };
+    }
   }
   const gap = Math.max(0, input.gap ?? 0);
   const share = Math.floor(Math.max(0, Math.max(0, input.crampedSpace) - gap * Math.max(0, count - 1)) / count);

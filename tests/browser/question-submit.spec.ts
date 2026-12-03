@@ -90,6 +90,25 @@ test('announces a page that arrives while the user is on Additional Notes', asyn
   }
 });
 
+test('an earlier-sequenced question arriving passively does not move focus from the composer', async ({ page }) => {
+  await page.goto(HARNESS + '?scenario=question&case=out-of-order-page');
+  const composer = page.getByRole('textbox', { name: 'Conversation composer' });
+  await expect(page.getByRole('heading', { name: 'Which theme should we use?' })).toBeVisible();
+  await composer.fill('Still typing.');
+  // Dispatch fixture delivery without moving focus to its test-only button.
+  await page.getByRole('button', { name: 'Deliver earlier page' }).dispatchEvent('click');
+  await expect(page.getByRole('heading', { name: 'Which storage should we use?' })).toBeVisible();
+  await page.evaluate(() => new Promise<void>(resolve => {
+    let frames = 8;
+    function step() { if (--frames === 0) resolve(); else requestAnimationFrame(step); }
+    requestAnimationFrame(step);
+  }));
+  await expect(composer).toBeFocused();
+  await page.keyboard.type(' Keep going.');
+  await expect(composer).toHaveValue('Still typing. Keep going.');
+  await page.screenshot({ path: path.join(OUT, 'decision-context-passive-arrival-focus.png') });
+});
+
 test('a submitted strip leaves the dock while its form stays mounted', async ({ page }) => {
   await page.goto(HARNESS + '?scenario=question&case=hidden');
   await expect(page.locator('form.kq-strip')).toBeHidden();
