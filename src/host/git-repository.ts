@@ -1,13 +1,13 @@
 import path from 'node:path';
 import { KanbanError } from '../shared/errors.js';
-import type { GitDeadline, GitExecutor, GitRepository, RegisteredWorktree } from '../shared/ports.js';
+import type { GitAccess, GitDeadline, GitExecutor, GitRepository, RegisteredWorktree } from '../shared/ports.js';
 import type { GitProject } from '../shared/types.js';
 import { resolveCanonicalPath, requireDirectory } from './path-resolution.js';
 import { containsPath } from './repository-layout.js';
 
 /** One bounded Git invocation bound to a project and its conversation policies. */
 export interface RepositoryCommands {
-  run(args: string[], options?: { signal?: AbortSignal; write?: boolean; deadline?: GitDeadline; admit?: () => void | Promise<void> }): Promise<string>;
+  run(args: string[], options?: { signal?: AbortSignal; access?: GitAccess; deadline?: GitDeadline; admit?: () => void | Promise<void> }): Promise<string>;
 }
 
 /** The executor, project, and conversation set one repository operation runs against. */
@@ -23,7 +23,7 @@ export function createRepositoryCommands(input: RepositoryCommandsInput): Reposi
     async run(args, options = {}) {
       const signal = options.signal;
       signal?.throwIfAborted();
-      const result = await executor.run(project, args, sessionIds, signal, options.write === true, options.deadline, options.admit);
+      const result = await executor.run(project, args, sessionIds, signal, options.access ?? 'read', options.deadline, options.admit);
       if (result.exitCode !== 0) throw new KanbanError('GIT_FAILED', 'Git operation failed: ' + (result.stderr.trim() || result.stdout.trim() || 'exit ' + result.exitCode), { args, exitCode: result.exitCode, stderr: result.stderr });
       return result.stdout;
     },
@@ -97,7 +97,7 @@ export async function resolveRepository(
   const root = await requireDirectory(project.gitRootPath);
   const projectPath = await requireDirectory(project.projectPath);
   if (!containsPath(root, projectPath)) throw new KanbanError('PROJECT_OUTSIDE_GIT_ROOT', 'The project must be inside its configured Git root.');
-  await executor.assertPolicy(project, [root, projectPath], sessionIds, false);
+  await executor.assertPolicy(project, [root, projectPath], sessionIds, 'read');
   const commands = createRepositoryCommands({ executor, project, sessionIds });
   // Both facts come from one invocation: a deletion resolves this context before
   // any cleanup runs, so a second process spawn is pure control-plane latency.
@@ -107,7 +107,7 @@ export async function resolveRepository(
   const reported = await requireDirectory(reportedLine);
   if (reported !== root) throw new KanbanError('INVALID_GIT_ROOT', 'The configured Git root must be the repository checkout root.', { configured: root, actual: reported });
   const commonDirectory = await requireDirectory(path.resolve(root, commonOutput));
-  await executor.assertPolicy(project, [commonDirectory], sessionIds, false);
+  await executor.assertPolicy(project, [commonDirectory], sessionIds, 'read');
   return new RepositoryFacts(project, root, projectPath, commonDirectory, commands);
 }
 

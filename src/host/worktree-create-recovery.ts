@@ -116,7 +116,7 @@ export class CreateRecovery {
     if (state.directory !== 'absent') {
       const info = await lstat(target);
       if (!info.isDirectory()) throw new KanbanError('CREATE_CHECKOUT_INCOMPLETE', 'The destination is not a directory; it will not be removed.', { path: target });
-      await this.dependencies.git.assertPolicy(project, [target], sessionIds, true);
+      await this.dependencies.git.assertPolicy(project, [target], sessionIds, 'worktree');
       // Re-read the registration immediately before the removal: a concurrent
       // external creation into the same path must win over our discard.
       repository.invalidate();
