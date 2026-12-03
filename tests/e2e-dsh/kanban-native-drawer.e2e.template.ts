@@ -311,3 +311,196 @@ it('renders the seeded task-context message as an inline native Chat row', async
   await mkdir(join(KANBAN_ROOT, '.verification'), { recursive: true });
   await page.screenshot({ path: join(KANBAN_ROOT, '.verification/native-task-context.png') });
 }, 90_000);
+
+
+const DRAWER_TABS_TITLE = 'Drawer tabs task';
+const DRAWER_TABS_WORKFLOW = [
+  'name: Drawer tabs flow',
+  'initial_column: plan',
+  'agents:',
+  '  - id: main',
+  '    name: Main',
+  '    preset: standard',
+  '  - id: reviewer',
+  '    name: Reviewer',
+  '    preset: standard',
+  'columns:',
+  '  - id: plan',
+  '    label: Plan',
+  '  - id: review',
+  '    label: Review',
+  '    agent: reviewer',
+  '    on_enter_prompt: |',
+  '      Review the drawer tab behavior while this turn streams.',
+  '  - id: done',
+  '    label: Done',
+  '',
+].join(String.fromCharCode(10));
+
+/** The selected tab's Session id, read from the tab button the drawer owns. */
+async function selectedSessionId(page: Awaited<ReturnType<typeof newEnglishPage>>): Promise<string> {
+  const id = await page.locator('.kb-agent-tabs [role="tab"][aria-selected="true"]').first().getAttribute('id');
+  const raw = id?.split('-tab-').at(-1);
+  if (raw === undefined) throw new Error('no conversation tab is selected');
+  return raw;
+}
+
+it('keeps the selection while the stage agent streams and its ring settles on its own', { timeout: 240_000 }, async () => {
+  const replayOverride = process.env.KANBAN_NATIVE_TABS_OVERRIDE;
+  if (replayOverride === undefined) throw new Error('KANBAN_NATIVE_TABS_OVERRIDE is required');
+  const replayDir = await mkdtemp(join(tmpdir(), 'dsh-kanban-native-drawer-tabs-'));
+  onTestFinished(async () => { await rm(replayDir, { recursive: true, force: true }); });
+  const scaffold = await launchWebScaffold({
+    profile: { packages: [{ dir: KANBAN_ROOT, enabled: true }] },
+    developerTools: true,
+    replayFixture: join(replayDir, 'override-only.jsonl'),
+    replayOverride,
+    // Pace the stage agent's single scripted turn so the browser sees it still streaming
+    // while the person switches tabs, reopens the drawer, and waits for it to settle.
+    paceMs: 250,
+  });
+  let browser: Browser | undefined;
+  onTestFinished(async () => { try { await browser?.close(); } finally { await scaffold.close(); } });
+  browser = await chromium.launch();
+  const page = await newEnglishPage(browser);
+  const pageErrors: string[] = [];
+  page.on('pageerror', error => { pageErrors.push(error.message); });
+  await page.addInitScript(() => { try { localStorage.setItem('dsh-kanban.drawer.width', '620'); } catch { /* storage is optional */ } });
+
+  await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' });
+  await page.getByRole('button', { name: 'Kanban', exact: true }).click();
+  // A folder project keeps the worktree question out of this lane.
+  await page.getByRole('button', { name: 'Configuration' }).click();
+  await page.getByRole('tab', { name: 'Projects' }).click();
+  await page.getByRole('button', { name: 'New project' }).click();
+  const projectDialog = page.getByRole('dialog', { name: 'New project' });
+  await projectDialog.getByRole('textbox', { name: 'Project name' }).fill('Drawer tabs');
+  await projectDialog.getByRole('textbox', { name: 'Project path' }).fill(scaffold.workspaceCwd);
+  await projectDialog.getByRole('textbox', { name: 'Project path' }).press('Tab');
+  await visible(projectDialog.getByText('No Git repository found'));
+  await projectDialog.getByRole('button', { name: 'Save project' }).click();
+  await visible(page.getByText('Project saved.'));
+
+  // One main stage, one stage that names another agent, and one plain stage after it.
+  await page.getByRole('tab', { name: 'Boards' }).click();
+  await page.getByRole('button', { name: /^Edit board / }).click();
+  await page.getByRole('tab', { name: 'Workflow' }).click();
+  const editor = page.locator('.cm-content');
+  await editor.click();
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+a' : 'Control+a');
+  await page.keyboard.insertText(DRAWER_TABS_WORKFLOW);
+  await expect.poll(async () => (await editor.innerText()).includes('Drawer tabs flow'), { timeout: 20_000 }).toBe(true);
+  await page.waitForTimeout(500);
+  const saveWorkflow = page.getByRole('button', { name: 'Save workflow' });
+  await expect.poll(() => saveWorkflow.isEnabled()).toBe(true);
+  await saveWorkflow.click();
+  await expect.poll(() => page.locator('[data-column-id="review"]').count(), { timeout: 20_000 }).toBe(1);
+  await page.getByRole('button', { name: /^Close Board configuration · / }).click();
+  await page.getByRole('button', { name: 'Close Kanban configuration' }).click();
+
+  await page.getByRole('button', { name: 'New task' }).first().click();
+  const newTask = page.getByRole('dialog', { name: 'New task' });
+  await newTask.getByRole('textbox', { name: 'Title' }).fill(DRAWER_TABS_TITLE);
+  await newTask.getByRole('combobox', { name: 'Project', exact: true }).selectOption({ label: 'Drawer tabs' });
+  const start = newTask.getByRole('checkbox', { name: 'Start execution now' });
+  if (await start.isVisible().catch(() => false)) await start.uncheck();
+  await newTask.getByRole('button', { name: 'Create task' }).click();
+  await page.getByRole('button', { name: 'Open task ' + DRAWER_TABS_TITLE }).click();
+
+  const drawer = page.locator('.kb-drawer');
+  await visible(drawer.locator('.kb-preset-cards'));
+  // The main conversation is created from a preset card; it makes no model call.
+  await drawer.getByRole('button', { name: /^Standard mode/ }).first().click();
+  await visible(drawer.locator('[data-kanban-conversation-window]'));
+  await expectCount(page.locator('.kb-agent-tabs [role="tab"]'), 1);
+  const mainSession = await selectedSessionId(page);
+
+  // DRAWER-V01: the draft lives in the composer before the committed move, so the late
+  // stage-agent tab can be observed arriving over a live drafted composer.
+  const composer = page.locator('.kb-drawer [data-composer-input][contenteditable="true"]').last();
+  await writeComposerDraft(page, composer, 'Keep this draft.');
+  await visible(composer);
+
+  // Moving to the agent's stage creates that agent's conversation and starts its turn.
+  await drawer.getByLabel('Move task to').selectOption({ label: 'Review' });
+  // Focus returns to the drafted composer while the countdown still owns the send, and
+  // the late tab must arrive without moving it.
+  await composer.click();
+  await page.evaluate(() => {
+    const target = window as unknown as { __kanbanComposer: Element | null; __kanbanFocus: Element | null };
+    target.__kanbanComposer = document.querySelector('.kb-drawer [data-composer-input][contenteditable="true"]');
+    target.__kanbanFocus = document.activeElement;
+  });
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __kanbanFocus?: Element | null }).__kanbanFocus !== null)).toBe(true);
+  await expect.poll(() => page.locator('.kb-agent-tabs [role="tab"]').count(), { timeout: 60_000 }).toBe(2);
+
+  // DRAWER-V01: the late stage-agent tab arrives with the same native composer node, the
+  // same focus, and the same unsent draft; the selected tab does not move with it.
+  const arrival = await page.evaluate(() => {
+    const target = window as unknown as { __kanbanComposer: Element | null; __kanbanFocus: Element | null };
+    const current = document.querySelector('.kb-drawer [data-composer-input][contenteditable="true"]');
+    return {
+      sameComposer: current !== null && current === target.__kanbanComposer,
+      sameFocus: document.activeElement === target.__kanbanFocus,
+      draft: current?.textContent ?? '',
+    };
+  });
+  expect(arrival.sameComposer).toBe(true);
+  expect(arrival.sameFocus).toBe(true);
+  expect(arrival.draft).toContain('Keep this draft.');
+  await expect.poll(() => page.locator('.kb-agent-tabs [role="tab"]').nth(0).getAttribute('aria-selected'), { timeout: 10_000 }).toBe('true');
+  await mkdir(join(KANBAN_ROOT, '.verification'), { recursive: true });
+  await page.screenshot({ path: join(KANBAN_ROOT, '.verification/native-drawer-tabs-late-arrival.png') });
+  const stageTab = page.locator('.kb-agent-tabs [role="tab"]').nth(1);
+  await expect.poll(() => stageTab.locator('.kb-tab-execution').count(), { timeout: 60_000 }).toBe(1);
+  await expectCount(page.locator('.kb-agent-tabs [role="tab"]').nth(0).locator('.kb-tab-execution'), 0);
+
+  // The reported journey: the drawer is reopened on the second, streaming stage conversation.
+  await stageTab.click();
+  await expect.poll(() => stageTab.getAttribute('aria-selected'), { timeout: 10_000 }).toBe('true');
+  const stageSession = await selectedSessionId(page);
+  expect(stageSession).not.toBe(mainSession);
+  await page.getByRole('button', { name: 'Close task details' }).click();
+  await expectCount(page.locator('.kb-drawer'), 0);
+  await page.getByRole('button', { name: 'Open task ' + DRAWER_TABS_TITLE }).click();
+  await visible(page.locator('.kb-drawer'));
+  await expectCount(page.locator('.kb-agent-tabs [role="tab"]'), 2);
+  await expect.poll(() => page.locator('.kb-agent-tabs [role="tab"]').nth(1).getAttribute('aria-selected'), { timeout: 10_000 }).toBe('true');
+
+  // One click on the first tab is enough: the stage agent's streaming tab must not take it back.
+  const mainTab = page.locator('.kb-agent-tabs [role="tab"]').nth(0);
+  await mainTab.click();
+  await expect.poll(() => mainTab.getAttribute('aria-selected'), { timeout: 10_000 }).toBe('true');
+  await expect.poll(() => page.locator('.kb-conversation-panel').getAttribute('aria-labelledby'), { timeout: 10_000 }).toBe(await mainTab.getAttribute('id'));
+  await expectCount(page.locator('.kb-agent-tabs [role="tab"]').nth(1).locator('.kb-tab-execution'), 1);
+
+  // The chosen conversation keeps the draft entered before the committed move through
+  // the reopened drawer and the still-running turn.
+  await expect.poll(() => mainTab.getAttribute('aria-selected')).toBe('true');
+  await expect.poll(async () => (await composer.textContent()) ?? '').toContain('Keep this draft.');
+  await mkdir(join(KANBAN_ROOT, '.verification'), { recursive: true });
+  await page.screenshot({ path: join(KANBAN_ROOT, '.verification/native-drawer-tabs-streaming.png') });
+
+  // The ring clears only when that conversation's turn settles; the selection stays.
+  await expect.poll(() => page.locator('.kb-agent-tabs [role="tab"]').nth(1).locator('.kb-tab-execution').count(), { timeout: 90_000 }).toBe(0);
+  await expect.poll(() => mainTab.getAttribute('aria-selected')).toBe('true');
+  await expect.poll(async () => (await composer.textContent()) ?? '').toContain('Keep this draft.');
+
+  // The second conversation did finish its turn while the first stayed presented.
+  await page.locator('.kb-agent-tabs [role="tab"]').nth(1).click();
+  await expect.poll(() => page.locator('.kb-agent-tabs [role="tab"]').nth(1).getAttribute('aria-selected'), { timeout: 10_000 }).toBe('true');
+  await expect.poll(async () => (await page.locator('.kb-conversation-panel').textContent()) ?? '', { timeout: 20_000 }).toContain('Review complete.');
+  await mainTab.click();
+  await expect.poll(() => mainTab.getAttribute('aria-selected'), { timeout: 10_000 }).toBe('true');
+
+  // A later stage change does not move the selected conversation either.
+  await page.locator('.kb-drawer').getByLabel('Move task to').selectOption({ label: 'Done' });
+  await expect.poll(() => page.locator('[data-column-id="review"] [data-task-id]').count(), { timeout: 20_000 }).toBe(0);
+  await expect.poll(() => page.locator('[data-column-id="done"] [data-task-id]').count(), { timeout: 20_000 }).toBe(1);
+  await expect.poll(() => page.getByText('Confirmed action: waiting').count(), { timeout: 20_000 }).toBe(0);
+  await expect.poll(() => mainTab.getAttribute('aria-selected')).toBe('true');
+  await expect.poll(() => page.locator('.kb-conversation-panel').getAttribute('aria-labelledby')).toBe(await mainTab.getAttribute('id'));
+  await mkdir(join(KANBAN_ROOT, '.verification'), { recursive: true });
+  await page.screenshot({ path: join(KANBAN_ROOT, '.verification/native-drawer-tabs-settled.png') });
+  expect(pageErrors).toEqual([]);
+}, 240_000);

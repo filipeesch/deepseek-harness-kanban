@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { BoardView } from '../../src/client/board.js';
-import { createBoardPageState, taskPageState } from '../../src/client/page-state.js';
+import { createBoardPageState, createTaskPageState, taskPageState } from '../../src/client/page-state.js';
 import type { DrawerView } from '../../src/client/drawer-view.js';
 import { fixture, fakeApi } from './helpers.js';
 
@@ -17,7 +17,7 @@ const peek: DrawerView = { kind: 'peek', conversationId: 's1', selectionRequired
 function mount() {
   const pageState = createBoardPageState();
   pageState.selectedTaskId = 't1';
-  pageState.drawers['t1'] = { section: 'Conversations', view: peek, claim: null };
+  pageState.drawers['t1'] = { ...createTaskPageState(), view: peek };
   const mock = fakeApi(fixture());
   const user = userEvent.setup();
   render(<BoardView api={mock.api} pageState={pageState} renderConversation={id => <div data-testid={'native-' + id} />} />);

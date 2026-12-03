@@ -35,7 +35,9 @@ export interface HarnessOptions { scripted?: import('../../src/shared/scripted.j
   /** Exposes the transfer reads and answers them with a fixed plan, for the export/import surfaces. */
   transfer?: { exportResult?: WorkflowExportResult; importPlan?: WorkflowImportPlan };
   /** Seeds attachments on the short task, so the Info file surface can be captured. */
-  taskFiles?: boolean; }
+  taskFiles?: boolean;
+  /** Gives one task several open conversations with their own execution and attention facts. */
+  drawerTabs?: boolean; }
 
 const now = '2026-10-21T00:00:00Z';
 
@@ -112,6 +114,20 @@ export function createHarnessApi(options: HarnessOptions = {}): HarnessApi {
   const conversationAttention: KanbanSnapshot['conversationAttention'] = options.attention ? {
     's-long-0': attention['long-0']!, 's-long-1': attention['long-1']!, 's-long-2': { running: true, background: [{ kind: 'schedule', label: 'Wake later' }], unread: false, awaitingReply: false, failed: false, pending: NO_PENDING_USER_WORK }, 's-long-3': attention['long-3']!,
   } : {};
+  // The drawer-tabs scenario needs several conversations on one task, each with its own
+  // execution and attention facts, plus one closed conversation behind the menu.
+  if (options.drawerTabs) {
+    const target = tasks.find(value => value.id === 'long-0')!;
+    target.sessionIds = ['s-long-0', 's-long-1', 's-long-2', 's-long-3', 's-long-closed'];
+    target.closedSessionIds = ['s-long-closed'];
+    const state = (overrides: Partial<KanbanSnapshot['attention'][string]>): KanbanSnapshot['attention'][string] => ({ running: false, background: [], unread: false, awaitingReply: false, failed: false, pending: NO_PENDING_USER_WORK, ...overrides });
+    conversationAttention['s-long-0'] = state({ unread: true });
+    conversationAttention['s-long-1'] = state({ running: true });
+    conversationAttention['s-long-2'] = state({ running: true, unread: true });
+    conversationAttention['s-long-3'] = state({ background: [{ kind: 'job', label: 'Run tests' }] });
+    conversationAttention['s-long-closed'] = state({ unread: true });
+    attention['long-0'] = state({ running: true, unread: true });
+  }
   // The auto-mode scenario also holds one task on pending user work, so the chip's
   // held state is exercised against the real components. The control reads the
   // task-level attention, which the host aggregates from every conversation.
