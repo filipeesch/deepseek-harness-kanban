@@ -1,4 +1,4 @@
-import type { GitExecutor, GitPort, GitRepository, GitTree } from '../shared/ports.js';
+import type { GitAccess, GitExecutor, GitPort, GitRepository, GitTree } from '../shared/ports.js';
 import type { CreateWorktree, GitProject } from '../shared/types.js';
 import { resolveCanonicalPath } from './path-resolution.js';
 import { entryExists } from './paths.js';
@@ -25,9 +25,9 @@ export class GitAdapter implements GitPort {
     this.writer = new WorktreeWriter(executor);
   }
 
-  async assertPolicy(project: GitProject, paths: string[], sessionIds: string[], write: boolean): Promise<void> {
+  async assertPolicy(project: GitProject, paths: string[], sessionIds: string[], access: GitAccess): Promise<void> {
     const canonical = await Promise.all(paths.map(value => resolveCanonicalPath(value, true)));
-    await this.executor.assertPolicy(project, [...new Set(canonical)], sessionIds, write);
+    await this.executor.assertPolicy(project, [...new Set(canonical)], sessionIds, access);
   }
 
   resolve(project: GitProject, sessionIds: string[], signal?: AbortSignal): Promise<GitRepository> {

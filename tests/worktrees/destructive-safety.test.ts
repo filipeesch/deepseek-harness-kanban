@@ -89,7 +89,7 @@ describe('every removal refusal is decided before archiving can start', () => {
   it('refuses a denied write policy without archiving a single conversation', async () => {
     const f = await setup();
     await f.coordinator.request('task', { kind: 'create', mode: 'new', path: f.tree, branchName: 'feature' });
-    f.executor.deny = (_paths, write) => write;
+    f.executor.deny = (_paths, access) => access !== 'read';
     await expect(f.coordinator.request('task', { kind: 'delete', discardChanges: true })).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' });
     expect(f.sessions.archiveCalls).toEqual([]);
     expect(f.store.snapshot().tasks).toHaveLength(1);
@@ -113,9 +113,15 @@ describe('one read per decision in the hot paths', () => {
     const f = await setup();
     await f.coordinator.request('task', { kind: 'create', mode: 'new', path: f.tree, branchName: 'feature' });
     f.executor.calls.length = 0;
+    f.executor.policies.length = 0; f.executor.accesses.length = 0;
     await f.coordinator.request('task', { kind: 'delete', discardChanges: false });
     expect(count(f, args => args.includes('status'))).toBe(1);
     expect(f.store.snapshot().tasks).toEqual([]);
+    // The removal preflight and the Git removal are worktree actions, never confined writes.
+    const removal = f.executor.calls.findIndex(args => args.includes('worktree') && args.includes('remove'));
+    expect(f.executor.accesses[removal]).toBe('worktree');
+    expect(f.executor.policies.filter(call => call.paths.includes(f.tree)).length).toBeGreaterThan(1);
+    expect(f.executor.policies.every(call => call.access !== 'write')).toBe(true);
   });
 
   it('resolves the repository once for a creation instead of per Git call', async () => {

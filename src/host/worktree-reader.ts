@@ -24,7 +24,7 @@ export class WorktreeReader {
     const commands = this.commands(repo, sessionIds);
     const target = await requireDirectory(value);
     assertWorktreeTarget(repo, target);
-    await this.executor.assertPolicy(repo.project, [target], sessionIds, false);
+    await this.executor.assertPolicy(repo.project, [target], sessionIds, 'read');
     const identity = await identifyCheckout(commands, target, signal);
     if (identity.root !== target) throw new KanbanError('WORKTREE_ROOT_REQUIRED', 'Select the worktree root, not one of its subdirectories.', { path: target, root: identity.root });
     if (identity.commonDirectory !== repo.commonDirectory) throw new KanbanError('REPOSITORY_MISMATCH', 'The selected worktree belongs to a different Git repository.', { path: target });
@@ -48,14 +48,14 @@ export class WorktreeReader {
   /** The one local-change read, used when the registration is already proven. */
   async localChanges(repo: GitRepository, target: string, sessionIds: string[], signal?: AbortSignal): Promise<boolean> {
     const commands = this.commands(repo, sessionIds);
-    await this.executor.assertPolicy(repo.project, [target], sessionIds, false);
+    await this.executor.assertPolicy(repo.project, [target], sessionIds, 'read');
     return this.isDirty(commands, target, signal);
   }
 
   /** The commit a creation will check out for the given source ref. */
   async sourceCommit(repo: GitRepository, sourceBranch: string, sessionIds: string[], signal?: AbortSignal): Promise<string> {
     const commands = this.commands(repo, sessionIds);
-    await this.executor.assertPolicy(repo.project, [repo.root], sessionIds, false);
+    await this.executor.assertPolicy(repo.project, [repo.root], sessionIds, 'read');
     return (await commands.run(['-C', repo.root, 'rev-parse', '--verify', '--end-of-options', sourceBranch + '^{commit}'], { signal })).trim();
   }
 

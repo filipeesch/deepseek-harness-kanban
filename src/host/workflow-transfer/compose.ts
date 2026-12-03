@@ -73,7 +73,7 @@ export function gitCommandWrites(args: readonly string[]): boolean {
 export function projectGitRunner(executor: GitExecutor, project: GitProject, sessionIds: string[]): GitRunner {
   return async (args: string[], options?: { signal?: AbortSignal }): Promise<CommandResult> => {
     const writes = gitCommandWrites(args);
-    return executor.run(project, [...args], sessionIds, options?.signal, writes, writes ? 'tree' : 'read');
+    return executor.run(project, [...args], sessionIds, options?.signal, writes ? 'write' : 'read', writes ? 'tree' : 'read');
   };
 }
 

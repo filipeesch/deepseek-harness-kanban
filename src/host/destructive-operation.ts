@@ -1,6 +1,6 @@
 import { KanbanError, problem } from '../shared/errors.js';
 import { isGitProject } from '../shared/project.js';
-import type { GitPort, GitRepository, SessionPort } from '../shared/ports.js';
+import type { GitAccess, GitPort, GitRepository, SessionPort } from '../shared/ports.js';
 import type { ContextOperation, GitProject, HubState, Project, RetainedCheckoutReason, Task } from '../shared/types.js';
 import { canonicalPath, containsPath } from './git.js';
 import { CheckoutPreflight, type DestructiveRequest } from './checkout-preflight.js';
@@ -38,7 +38,8 @@ export interface OperationPass {
   readonly probe: ConversationProbe;
   /** The pass's own signal: a cancel targets one operation, never the coordinator. */
   readonly signal: AbortSignal;
-  switchDirectories(taskId: string, operationId: string, target: string, write: boolean, project: GitProject): Promise<boolean>;
+  /** Move every task conversation to `target`; `worktree` access completes a create or attach. */
+  switchDirectories(taskId: string, operationId: string, target: string, access: GitAccess, project: GitProject): Promise<boolean>;
   repository(project: GitProject, sessionIds: string[]): Promise<GitRepository>;
 }
 
@@ -150,7 +151,7 @@ export class DestructiveExecution {
     this.host.sourceUnchanged(taskId, project);
     if (plan.directoryTarget !== undefined) {
       if (gitProject === undefined) throw new KanbanError('PROJECT_NOT_GIT', 'This project is not a Git repository; Git and worktree actions are unavailable.', { projectId: project.id });
-      if (!await pass.switchDirectories(taskId, operationId, plan.directoryTarget, false, gitProject)) return 'waiting';
+      if (!await pass.switchDirectories(taskId, operationId, plan.directoryTarget, 'read', gitProject)) return 'waiting';
       ({ task, project } = this.host.read(taskId));
     }
 
