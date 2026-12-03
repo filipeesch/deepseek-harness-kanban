@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseDocument } from 'yaml';
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools';
+import { defaultDestination } from '../../src/domain/transitions.js';
 import { parseWorkflow } from '../../src/domain/workflow.js';
 import { productToolDefinitions } from '../../src/host/tools.js';
 import { PRODUCT_TOOL_NAMES } from '../../src/host/tools/names.js';
@@ -385,7 +386,7 @@ describe('workflow architect authoring guidance', () => {
     expect(persona).toContain('changed exit, instruction, or default destination');
     expect(skill).toContain('changed exit of an existing stage');
     expect(persona).toContain('Remove or realign any candidate behavior outside the plan');
-    expect(skill).toContain('Remove an unexplained change or renew confirmation');
+    expect(skill).toContain('remove the change or renew confirmation');
   });
 
   it('reviews the whole diagram for a new workflow and previews only on request', async () => {
@@ -419,11 +420,22 @@ describe('workflow architect authoring guidance', () => {
   it('requires a plan comparison and the reviewed candidate digest, separate from structural review', async () => {
     const { skill, operations } = await guidance();
     expect(skill).toContain('Compare the actual candidate with the approved inventory');
-    expect(skill).toContain('a redirect to a valid existing stage or a changed default destination is still a difference');
+    expect(skill).toContain("A redirect to a valid stage, a changed default, or a new stage that shifts another stage's default is a difference");
     expect(skill).toContain('`validate_workflow` checks structure only');
     expect(skill).toContain('quote the reviewed candidate digest');
     expect(operations).toContain('refuse unless the composed document matches that digest');
     expect(operations).toContain('A dry review returns its candidate\'s digest');
+  });
+
+  it('requires deriving an implicit default that the dry-run report does not show', async () => {
+    const { skill } = await guidance();
+    expect(skill).toContain('an added stage appears only by id and an implicit default is not reported');
+    expect(skill).toContain("derive each stage's effective destination");
+    expect(skill).toContain('a default that follows stage order when no transition list is authored');
+    expect(skill).toContain("shifts another stage's default");
+    expect(skill).toContain('If they cannot be reconciled, do not save');
+    // The reviewed false claim about the report's capability must be gone.
+    expect(skill).not.toContain('shows the routes, exits, and defaults that save would write');
   });
 
   it('measures edits with the non-preview geometry tool and reserves rendering for requested previews', async () => {
@@ -483,6 +495,18 @@ connections:
     source: {side: left, at: 2}
     segments:
       - {axis: x, offset: 24}
+`;
+
+const SUBFLOW = `name: Subflow
+initial_column: intake
+columns:
+  - id: intake
+    label: Intake
+    position: {x: 0, y: 0}
+  - id: done
+    label: Done
+    allowed_transitions: []
+    position: {x: 400, y: 0}
 `;
 
 type ToolFixture = Awaited<ReturnType<typeof fixture>> & { tools: ToolDefinition[] };
@@ -647,5 +671,26 @@ describe('workflow architect authoring scenarios', () => {
     expect(verify?.size).toEqual({ width: 280, height: 180 });
     // The saved drawing measures exactly like the measured candidate.
     expect((await runTool(f, 'layout_metrics', { board_id: boardId, cards: 'empty' })).metrics).toEqual(correctedMetrics);
+  });
+
+  it('reports an added stage but not the implicit default that insertion shifts', async () => {
+    const f = await toolFixture();
+    const boardId = await boardWith(f, SUBFLOW);
+    const intakeBefore = (await runTool(f, 'get_stage', { board_id: boardId, stage_id: 'intake' })).yaml;
+    const before = parseWorkflow(await authoredBoard(f, boardId));
+    // An ordinary stage with no authored list defaults to the following stage.
+    expect(defaultDestination(before, 'intake')?.id).toBe('done');
+
+    const preview = await runTool(f, 'add_stage', { board_id: boardId, after: 'intake', stage_yaml: 'id: verify\nlabel: Verify\nallowed_transitions: []', dry_run: true });
+    expect(preview.saved).toBe(false);
+    // The report names the added stage only; intake's changed effective default is silent.
+    expect(preview.report.stages).toEqual([{ stage: 'verify', change: 'added' }]);
+
+    expect((await runTool(f, 'add_stage', { board_id: boardId, after: 'intake', stage_yaml: 'id: verify\nlabel: Verify\nallowed_transitions: []' })).saved).toBe(true);
+    const after = parseWorkflow(await authoredBoard(f, boardId));
+    expect(defaultDestination(after, 'intake')?.id).toBe('verify');
+    // Intake's authored block never changed; only its effective default did.
+    expect(after.columns.find(column => column.id === 'intake')?.allowedTransitions).toBeUndefined();
+    expect((await runTool(f, 'get_stage', { board_id: boardId, stage_id: 'intake' })).yaml).toBe(intakeBefore);
   });
 });
