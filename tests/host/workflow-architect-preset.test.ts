@@ -1,11 +1,14 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cp, mkdtemp, readFile, readdir, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseDocument } from 'yaml';
+import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools';
 import { parseWorkflow } from '../../src/domain/workflow.js';
+import { productToolDefinitions } from '../../src/host/tools.js';
 import { PRODUCT_TOOL_NAMES } from '../../src/host/tools/names.js';
+import { fixture } from './helpers.js';
 
 const root = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const skillRoot = path.join(root, 'presets/skills');
@@ -335,5 +338,230 @@ describe('shipped agent presets', () => {
       }
     }
     expect(examples).toBeGreaterThan(0);
+  });
+});
+
+/**
+ * Instruction coverage, not live-model behavior: these checks prove the shipped
+ * persona, skill, and reference state the authoring rules the change agreed.
+ */
+describe('workflow architect authoring guidance', () => {
+  async function guidance() {
+    const { presets } = await composition();
+    return {
+      persona: plugin(presets[0]!, 'persona')!.config!.prefix as string,
+      skill: await readFile(path.join(skillRoot, 'kanban-workflow-design/SKILL.md'), 'utf8'),
+      operations: await readFile(path.join(skillRoot, 'kanban-workflow-design/references/operations.md'), 'utf8'),
+    };
+  }
+
+  it('treats an unresolved route as a decision and never as agreement', async () => {
+    const { persona, skill } = await guidance();
+    expect(persona).toContain('decision_request');
+    expect(persona).toContain('a suggestion is not agreement');
+    expect(persona).toContain('not assent to save');
+    expect(skill).toContain('Treat every alternate path, rework loop, and exit condition as a decision');
+    expect(skill).toContain('ask while one is unresolved');
+    expect(skill).toContain('`decision_request`');
+  });
+
+  it('presents the stage-and-route plan once before saving', async () => {
+    const { persona, skill } = await guidance();
+    expect(persona).toContain('stage-and-route plan');
+    expect(persona).toContain('origin, destination, and trigger or condition');
+    expect(persona).toContain('Ask once whether that plan makes sense');
+    expect(skill).toContain('compact inventory');
+    expect(skill).toContain('trigger or condition');
+    expect(skill).toContain('clear assent in chat approves it');
+    expect(skill).toContain('no per-route confirmation');
+  });
+
+  it('separates additions, changes, and removals from retained behavior', async () => {
+    const { persona, skill } = await guidance();
+    for (const text of [persona, skill]) {
+      expect(text).toContain('additions, changes, and removals');
+      expect(text).toContain('retained behavior');
+    }
+    expect(persona).toContain('changed exit, instruction, or default destination');
+    expect(skill).toContain('changed exit of an existing stage');
+    expect(persona).toContain('Remove or realign any candidate behavior outside the plan');
+    expect(skill).toContain('material routing change outside it');
+  });
+
+  it('reviews the whole diagram for a new workflow and previews only on request', async () => {
+    const { persona, skill } = await guidance();
+    expect(persona).toContain('organize the whole drawing');
+    expect(persona).toContain('main path');
+    expect(persona).toContain('diagram preview only when asked');
+    expect(skill).toContain('without waiting for a layout request');
+    expect(skill).toContain('For a new workflow, review the whole unsaved drawing');
+    expect(skill).toContain('Show a preview only on request');
+  });
+
+  it('limits an edit to new stages and preserves existing authored layout', async () => {
+    const { persona, skill } = await guidance();
+    expect(persona).toContain('place only newly added stages and their connections');
+    expect(persona).toContain('preserving existing authored positions, sizes, connection layouts');
+    expect(skill).toContain('arrange only new stages and their connections');
+    expect(skill).toContain('Preserve existing authored layout');
+    expect(skill).toContain('An instruction-only edit writes no layout');
+    expect(skill).toContain('never create a temporary board');
+  });
+
+  it('states the real-board constraint of the geometry tools and the boardless fallback', async () => {
+    const { skill, operations } = await guidance();
+    expect(skill).toContain('`layout_metrics`');
+    expect(skill).toContain('Both need a real board id');
+    expect(skill).toContain('boardless candidate');
+    expect(operations).toContain('Both need a real board id');
+    expect(operations).toContain('boardless candidate');
+  });
+});
+
+/**
+ * Deterministic tool-fixture behavior for the agreed authoring scenarios. None of
+ * this exercises a live model or the owner's profile; it proves the shipped tools
+ * support the requested review and scoped-write path.
+ */
+const DELIVERY = `# Authored delivery flow
+name: Delivery
+initial_column: intake
+columns:
+  - id: intake
+    label: Intake
+    allowed_transitions: [build]
+    position: {x: 0, y: 0}
+    size: {width: 280, height: 180}
+  - id: build
+    label: Build
+    allowed_transitions: [review]
+    position: {x: 400, y: 0}
+    size: {width: 280, height: 180}
+  - id: review
+    label: Review
+    allowed_transitions:
+      - to: build
+        when: When changes are required
+      - to: done
+    position: {x: 800, y: 0}
+    size: {width: 280, height: 180}
+  - id: done
+    label: Done
+    allowed_transitions: []
+    position: {x: 1200, y: 0}
+    size: {width: 280, height: 180}
+`;
+
+type ToolFixture = Awaited<ReturnType<typeof fixture>> & { tools: ToolDefinition[] };
+const toolFixtures: ToolFixture[] = [];
+afterEach(async () => {
+  for (const value of toolFixtures.splice(0).reverse()) await value.close();
+});
+
+function execution(): ToolRunContext {
+  return { signal: new AbortController().signal, agent: { id: 'ordinary-session' }, deferContext: vi.fn(), concludeTurn: vi.fn() } as unknown as ToolRunContext;
+}
+
+async function toolFixture(): Promise<ToolFixture> {
+  const f = await fixture();
+  const value: ToolFixture = { ...f, tools: productToolDefinitions(f.app) };
+  toolFixtures.push(value);
+  return value;
+}
+
+async function runTool(f: ToolFixture, name: string, args: Record<string, unknown>): Promise<any> {
+  const definition = f.tools.find(candidate => candidate.name === name);
+  if (!definition) throw new Error('Missing tool ' + name);
+  return definition.execute(args, execution());
+}
+
+async function authoredBoard(f: ToolFixture, boardId: string): Promise<string> {
+  return (await runTool(f, 'get_board_yaml', { board_id: boardId })).yaml;
+}
+
+async function boardWith(f: ToolFixture, yaml: string): Promise<string> {
+  const created = await runTool(f, 'create_board', { hub_id: f.hub.id, name: 'Authored ' + Math.random().toString(36).slice(2, 8), workflow_yaml: yaml });
+  expect(created.saved).toBe(true);
+  return created.id;
+}
+
+function stageTransitionTargets(yaml: string, stageId: string): string[] {
+  return (parseWorkflow(yaml).columns.find(column => column.id === stageId)?.allowedTransitions ?? []).map(rule => rule.to);
+}
+
+describe('workflow architect authoring scenarios', () => {
+  it('validates a new workflow with a rework branch and measures its unsaved drawing', async () => {
+    const f = await toolFixture();
+    const reviewed = await runTool(f, 'validate_workflow', { yaml: DELIVERY });
+    expect(reviewed.valid).toBe(true);
+    expect(reviewed.sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(Array.isArray(reviewed.warnings)).toBe(true);
+    expect(stageTransitionTargets(DELIVERY, 'review')).toEqual(['build', 'done']);
+
+    const before = await authoredBoard(f, f.board.id);
+    const measured = await runTool(f, 'layout_metrics', { board_id: f.board.id, yaml: DELIVERY, cards: 'empty' });
+    expect(measured.metrics).toMatchObject({
+      crossings: expect.any(Number), segmentsThroughStages: expect.any(Number),
+      folds: expect.any(Number), totalLength: expect.any(Number),
+    });
+    expect(Array.isArray(measured.metrics.problems)).toBe(true);
+    // Measuring the candidate never writes it to the board.
+    expect(await authoredBoard(f, f.board.id)).toBe(before);
+
+    // A candidate route outside the plan fails review, so it must be removed or realigned.
+    const outsidePlan = await runTool(f, 'validate_workflow', { yaml: DELIVERY.replace('to: done', 'to: ghost') });
+    expect(outsidePlan.valid).toBe(false);
+    expect(outsidePlan.problems.length).toBeGreaterThan(0);
+  });
+
+  it('inserts a stage and changes one existing exit without touching unrelated authored content', async () => {
+    const f = await toolFixture();
+    const boardId = await boardWith(f, DELIVERY);
+    const untouched = ['intake', 'review', 'done'];
+    const blocks = new Map(await Promise.all(untouched.map(async id => [
+      id, (await runTool(f, 'get_stage', { board_id: boardId, stage_id: id })).yaml,
+    ] as const)));
+    const buildBefore = (await runTool(f, 'get_stage', { board_id: boardId, stage_id: 'build' })).yaml;
+
+    const added = await runTool(f, 'add_stage', { board_id: boardId, after: 'build', stage_yaml: 'id: verify\nlabel: Verify\nallowed_transitions: [done]' });
+    expect(added.saved).toBe(true);
+    expect(added.report.stages).toContainEqual({ stage: 'verify', change: 'added' });
+
+    const routed = await runTool(f, 'set_stage_routes', { board_id: boardId, stage_id: 'build', transitions: [{ to: 'verify', when: 'When the build passes' }] });
+    expect(routed.saved).toBe(true);
+    expect(routed.report.valid).toBe(true);
+
+    const text = await authoredBoard(f, boardId);
+    expect(text).toContain('# Authored delivery flow');
+    expect(parseWorkflow(text).columns.map(column => column.id)).toEqual(['intake', 'build', 'verify', 'review', 'done']);
+    expect(stageTransitionTargets(text, 'build')).toEqual(['verify']);
+    expect(stageTransitionTargets(text, 'verify')).toEqual(['done']);
+    // The rework branch and every unrelated stage keep their authored block.
+    expect(stageTransitionTargets(text, 'review')).toEqual(['build', 'done']);
+    for (const id of untouched) {
+      expect((await runTool(f, 'get_stage', { board_id: boardId, stage_id: id })).yaml, id).toBe(blocks.get(id));
+    }
+    const buildAfter = (await runTool(f, 'get_stage', { board_id: boardId, stage_id: 'build' })).yaml;
+    const withoutRoutes = (block: string) => block.split('\n')
+      .filter(line => !/^\s*allowed_transitions:/.test(line) && !/^\s*- to:/.test(line) && !/^\s*when:/.test(line))
+      .join('\n');
+    expect(withoutRoutes(buildAfter)).toBe(withoutRoutes(buildBefore));
+  });
+
+  it('writes an instruction without changing the authored layout', async () => {
+    const f = await toolFixture();
+    const boardId = await boardWith(f, DELIVERY);
+    const before = await authoredBoard(f, boardId);
+    const written = await runTool(f, 'set_stage_prompt', { board_id: boardId, stage_id: 'review', prompt: 'Confirm the change against the plan.' });
+    expect(written.saved).toBe(true);
+    const after = await authoredBoard(f, boardId);
+    expect(after).toContain('on_enter_prompt: Confirm the change against the plan.');
+    const layoutLines = (text: string) => text.split('\n').filter(line => /position:|size:|connections:/.test(line));
+    expect(layoutLines(after)).toEqual(layoutLines(before));
+    const parsedBefore = parseWorkflow(before);
+    const parsedAfter = parseWorkflow(after);
+    expect(parsedAfter.columns.map(column => column.position)).toEqual(parsedBefore.columns.map(column => column.position));
+    expect(parsedAfter.columns.map(column => column.size)).toEqual(parsedBefore.columns.map(column => column.size));
+    expect(parsedAfter.connections).toEqual(parsedBefore.connections);
   });
 });
