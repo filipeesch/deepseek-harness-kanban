@@ -130,6 +130,25 @@ function rowGapOf(element: Element): number {
   return Number.parseFloat(getComputedStyle(element).rowGap) || GAP_FALLBACK;
 }
 
+/**
+ * The children of a dock layer that create layout boxes.
+ *
+ * A host may render a dock slot through a wrapper that creates no box itself
+ * (`display: contents`): its entries are flex items of the layer, but they are not the
+ * layer's DOM children. Flattening those wrappers keeps the strip set, their order, and
+ * the gaps equal to what the person actually sees.
+ */
+function layoutChildren(layer: HTMLElement): HTMLElement[] {
+  const result: HTMLElement[] = [];
+  for (const child of Array.from(layer.children) as HTMLElement[]) {
+    // A strip's own box collapses to `display: contents` while the seat presents it in a
+    // portaled fallback; that box is the strip's identity, so it is never flattened away.
+    if (!child.hasAttribute(DOCK_STRIP_ATTRIBUTE) && getComputedStyle(child).display === 'contents') result.push(...layoutChildren(child));
+    else result.push(child);
+  }
+  return result;
+}
+
 /** The height of one strip's header bar: the part that stays as its entry point. */
 function headerHeightOf(strip: HTMLElement | undefined): number {
   const header = strip?.querySelector<HTMLElement>('.kq-header');
@@ -228,18 +247,21 @@ export function seatStripBudget(anchor: HTMLElement | null): SeatBudget | undefi
   const port = dockScrollport(anchor);
   const layer = stripLayer(anchor, port);
   if (anchor === null || port === undefined || layer === undefined || port.clientHeight <= 0) return undefined;
-  const boxes = Array.from(layer.children).filter(child => child.hasAttribute(DOCK_STRIP_ATTRIBUTE) && displays(child)) as HTMLElement[];
+  // The strips are the layer's layout children, whether or not a host slot wrapper sits
+  // between them and the layer in the DOM.
+  const children = layoutChildren(layer);
+  const boxes = children.filter(child => child.hasAttribute(DOCK_STRIP_ATTRIBUTE) && displays(child));
   const index = boxes.indexOf(anchor);
   if (index < 0) return undefined;
   const strips = boxes.map(stripOf);
 
   let reserved = 0;
   let gaps = 0;
-  for (const child of Array.from(layer.children)) {
+  for (const child of children) {
     if (isStripChild(child) || !reservesSpace(child)) continue;
     reserved += heightOf(child);
   }
-  const layerChildren = Array.from(layer.children).filter(displays);
+  const layerChildren = children.filter(displays);
   gaps += rowGapOf(layer) * Math.max(0, layerChildren.length - 1);
   let path: HTMLElement = layer;
   while (path.parentElement !== null && path.parentElement !== port) {

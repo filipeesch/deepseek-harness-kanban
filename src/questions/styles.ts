@@ -21,7 +21,22 @@ export const questionCss = String.raw`
 .kq-chevron{display:grid;place-items:center;flex:none;color:var(--dsw-alias-label-tertiary,currentColor);transition:transform .15s}
 .kq-chevron[data-open=true]{transform:rotate(180deg)}
 .kq-panel{display:flex;flex:1 1 auto;flex-direction:column;min-height:0;border-top:0.5px solid var(--dsw-alias-border-l1)}
+/* The body and its cue share one box. The cue occupies no flow height — it is pulled up
+   over the body's last 23 pixels — so showing it never reallocates the body or moves the
+   footer, and the body stays the only scroller: the cue is never a scroll region. */
+.kq-body{display:flex;flex:1 1 auto;flex-direction:column;min-height:0}
 .kq-scroll{display:flex;flex:1 1 auto;flex-direction:column;gap:10px;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:10px 12px}
+/* A focused scrolling body or strip reads as the active surface: the ring is inset so the
+   panel's own edges cannot clip it. */
+.kq-scroll:focus-visible,.kq-panel:focus-visible,.kq-strip:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,CanvasText));outline-offset:-3px}
+/* The cue is small text on the body's own surface, so it uses the secondary label color:
+   the tertiary tone measured 3.5:1 on the real light theme, below the 4.5:1 the small text
+   needs, while the approved light reference already paints it at the secondary tone. */
+.kq-cue{display:flex;align-items:center;justify-content:center;gap:4px;flex:none;min-height:23px;margin-top:-23px;padding:0 8px;border-top:0.5px solid var(--dsw-alias-border-l1);background:var(--dsw-specific-menu,Canvas);color:var(--dsw-alias-label-secondary,currentColor);font-size:11px;line-height:1.2;white-space:nowrap;pointer-events:none}
+.kq-cue[hidden]{display:none}
+/* The cue never covers the body's focus ring: a keyboard-focused body already announces
+   that there is more to read, and native keys scroll it. */
+.kq-scroll:focus-visible + .kq-cue{display:none}
 .kq-footer{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:8px 12px;border-top:0.5px solid var(--dsw-alias-border-l1);flex-shrink:0}.kq-footer-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;margin-left:auto}.kq-confirm-text{margin:0;flex:1 1 180px;font-size:12px;line-height:1.4;color:var(--dsw-alias-label-secondary,currentColor)}.kq-dismiss{flex:none}.kq-dismiss-confirm{color:var(--dsw-alias-state-error-primary,crimson);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary,crimson) 40%,transparent)}
 .kq-collapsed-status{display:flex;align-items:center;gap:8px;padding:8px 12px;border-top:1px solid var(--dsw-alias-border-l1);font-size:12px;color:var(--dsw-alias-label-secondary,currentColor)}.kq-collapsed-status p{margin:0;flex:1 1 auto}
 .kq-status{margin:0;font-size:12px;color:var(--dsw-alias-label-tertiary,currentColor)}
@@ -58,22 +73,27 @@ export const questionCss = String.raw`
 .kq-input[data-fill=true]{height:100%;min-height:88px;border:0;border-radius:0;resize:none}
 .kq-hint{margin:0;font-size:12px;color:var(--dsw-alias-label-tertiary,currentColor)}
 .kq-error{margin:0;font-size:12px;color:var(--dsw-alias-state-error-primary,crimson)}
-/* When the fixed controls cannot all fit, the strip scrolls as a whole from its pinned
-   header, so a running countdown can always be cancelled and no band ever covers the
-   controls it belongs to. */
-[data-kb-dock-tight] .kq-strip{overflow-y:auto;scroll-padding-top:40px}
-/* The whole header row stays pinned, so an action beside the toggle — the countdown
-   cancel — cannot scroll away. */
-[data-kb-dock-tight] .kq-header-row{position:sticky;top:0;z-index:2;background:var(--dsw-specific-menu,Canvas)}
-[data-kb-dock-tight] .kq-strip > .kq-header{position:sticky;top:0;z-index:2;background:var(--dsw-specific-menu,Canvas)}
-[data-kb-dock-tight] .kq-panel{flex:none}
+/* When the fixed controls cannot all fit, the panel below the header becomes the one
+   scrolling surface: the header stays in place, its actions cannot scroll away, and no
+   band ever covers the controls it belongs to. The panel sits after the header in forward
+   order, so it is the tab stop the keyboard reaches before the answer controls. */
+[data-kb-dock-tight] .kq-strip{overflow:hidden}
+[data-kb-dock-tight] .kq-panel{flex:1 1 auto;min-height:0;overflow-y:auto;scroll-padding-top:4px}
+[data-kb-dock-tight] .kq-body{flex:none}
 [data-kb-dock-tight] .kq-scroll{overflow:visible;max-height:none}
+[data-kb-dock-tight] .kq-cue{display:none}
 /* When the seat cannot hold the controls beside the composer at all, the strip is
    presented above the conversation instead: it stays answerable, scrolls as a whole,
    and leaves the composer reachable again when it is collapsed. */
-/* The cramped panel is portaled to the document body and carries its placement; the
-   strip fills it and scrolls as a whole. */
-[data-kb-dock-panel] .kq-strip{width:100%;max-width:100%;margin:0;max-height:var(--kb-dock-panel-height,60vh);overflow-y:auto;box-shadow:var(--dsw-elevation-panel,0 8px 24px #0003)}
+/* The cramped panel is portaled to the document body and carries its placement; the strip
+   fills it and the panel below its header scrolls as the one surface. */
+[data-kb-dock-panel] .kq-strip{width:100%;max-width:100%;margin:0;max-height:var(--kb-dock-panel-height,60vh);overflow:hidden;box-shadow:var(--dsw-elevation-panel,0 8px 24px #0003)}
+[data-kb-dock-panel] .kq-panel{flex:1 1 auto;min-height:0;overflow-y:auto;scroll-padding-top:4px}
+[data-kb-dock-panel] .kq-body{flex:none}
+[data-kb-dock-panel] .kq-scroll{overflow:visible;max-height:none}
+/* The overlay panel is a compact presentation too: its body scrolls, but the cue is the
+   ordinary dock's alone. */
+[data-kb-dock-panel] .kq-cue{display:none}
 [data-kb-dock-launcher][data-kb-dock-active=false] .kq-panel,
 [data-kb-dock-launcher][data-kb-dock-active=false] .kq-collapsed-status{display:none}
 /* A refusal in the footer wraps, so it scrolls inside its own band and never pushes the

@@ -1,0 +1,12 @@
+[
+  {
+    "kind": "chunks",
+    "chunks": [
+      { "type": "block-start", "index": 0, "blockType": "text" },
+      { "type": "text-delta", "index": 0, "text": "Answer received." },
+      { "type": "block-end", "index": 0, "block": { "type": "text", "text": "Answer received." } },
+      { "type": "usage", "usage": { "inputTokens": 96, "outputTokens": 3, "totalTokens": 99 } },
+      { "type": "finish", "reason": { "kind": "stop" } }
+    ]
+  }
+]
