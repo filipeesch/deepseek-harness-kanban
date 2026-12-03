@@ -1,0 +1,13 @@
+<Journey id="stage-change" start="drawer" breakpoint="desktop">
+  <ExpectVisible target="design-panel" visible={true} />
+  <Tap target="main-tab" />
+  <ExpectVisible target="main-panel" visible={true} />
+  <Type target="main-draft" value="Preserve this unsent draft." />
+  <Choose target="stage" value="review" />
+  <ExpectValue target="stage" value="review" />
+  <ExpectVisible target="main-panel" visible={true} />
+  <ExpectVisible target="review-panel" visible={false} />
+  <ExpectValue target="main-draft" value="Preserve this unsent draft." />
+  <Tap target="review-tab" />
+  <ExpectVisible target="review-panel" visible={true} />
+</Journey>

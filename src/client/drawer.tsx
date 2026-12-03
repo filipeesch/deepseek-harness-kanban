@@ -11,7 +11,7 @@ import { OperationStatus } from './operation-status.js';
 import { WorktreeNotice, showsWorktreeNotice } from './worktree-notice.js';
 import { useWorktreeDraft } from './worktree-draft.js';
 import { type RunCommand } from './ui.js';
-import { createTaskPageState, usePageField, type DrawerSection, type TaskPageState } from './page-state.js';
+import { createTaskPageState, noteDrawerOpen, usePageField, type DrawerSection, type TaskPageState } from './page-state.js';
 import { transitionAccess, transitionDestinations } from '../domain/transitions.js';
 import { resolveNextStageRoute } from '../domain/transition-route.js';
 import type { AutoRunController } from './auto-run.js';
@@ -65,6 +65,9 @@ export function TaskDrawer({ task, attention = EMPTY_ATTENTION, conversationAtte
   void useSyncExternalStore(navigationSource.subscribe, navigationSource.getSnapshot, navigationSource.getSnapshot);
   const script = ownedScript(task, useScriptSummary(task.id));
   const [localViewState] = useState(createTaskPageState); const preferences = viewState ?? localViewState;
+  // Opening this drawer replaces the selection intent of the drawer that owned this task
+  // before it, so a navigation or conversation action still in flight cannot retarget it.
+  useEffect(() => { noteDrawerOpen(preferences); }, [preferences]);
   const [section, setSection] = usePageField(preferences, 'section'); const id = useId(); const close = useRef<HTMLButtonElement>(null);
   const [, setPageView] = usePageField(preferences, 'view');
   // A peek is a view of the Conversations section; leaving it forgets the peek.
@@ -126,12 +129,6 @@ export function TaskDrawer({ task, attention = EMPTY_ATTENTION, conversationAtte
   useEffect(() => { setStageNotice(null); }, [task.id, task.columnId]);
   useEffect(() => () => { leases?.dispose(); }, [leases]);
   useEffect(() => { if (leases !== null) leases.retainOnly(openSessionIds(task)); }, [leases, openKey]);
-  // The conversation a stage starts is the one the person watches: when the current
-  // stage names an agent, its open conversation is presented instead of the main one.
-  const stageAgent = state.workflow.columns.find(column => column.id === task.columnId)?.agent;
-  const stageAgentSession = stageAgent === undefined || stageAgent === 'main'
-    ? undefined
-    : openSessionIds(task).find(sessionId => task.sessionRoles?.[sessionId]?.agent === stageAgent);
 
   async function moveTo(column: Column) {
     if (blocked || movingTo) return;
@@ -157,7 +154,7 @@ export function TaskDrawer({ task, attention = EMPTY_ATTENTION, conversationAtte
     <ScriptPanel task={task} column={state.workflow.columns.find(column => column.id === task.columnId)} projectName={projectName} api={api} run={run} {...(onEditStage === undefined ? {} : { onEditStage: () => onEditStage(task.columnId, 'execution') })} />
     {autoRun && !script && <DrawerAutoRunNotice task={task} controller={autoRun} columns={state.workflow.columns} sessionTitles={sessionTitles} />}
     <section className={'kb-drawer-panel ' + (section === 'Conversations' ? 'kb-chat-panel' : '')} role="tabpanel" id={id + '-panel-' + section} aria-labelledby={id + '-tab-' + section}>
-{section === 'Conversations' && <>{!gitBacked && task.worktree && <p className="kb-hint" role="note" aria-label="Plain checkout">This checkout is no longer Git-managed. Git actions are unavailable and the directory is kept when the task is deleted.</p>}{showsWorktreeNotice(task, project) && <WorktreeNotice task={task} project={project} draft={worktreeDraft} run={run} disabled={blocked} onReview={() => setSection('Git')} />}<DrawerConversations task={task} viewState={preferences} sessionTitles={sessionTitles} run={run} renderConversation={renderConversation} worktreeDecisionRequired={worktreeDecisionRequired} projectUnavailable={project === undefined} conversationAttention={conversationAttention} modelNoticeDismissed={modelNoticeDismissed} onDismissModelNotice={sessionId => setModelNoticeDismissed(current => current.includes(sessionId) ? current : [...current, sessionId])} boardDefaultPreset={state.effectiveDefaultPreset ?? state.workflow.agentPreset} presetNoticeDismissed={presetNoticeDismissed} onDismissPresetNotice={sessionId => setPresetNoticeDismissed(current => current.includes(sessionId) ? current : [...current, sessionId])} onOpenInMain={onOpenInMain} stageConversation={stageAgentSession} /></>}
+{section === 'Conversations' && <>{!gitBacked && task.worktree && <p className="kb-hint" role="note" aria-label="Plain checkout">This checkout is no longer Git-managed. Git actions are unavailable and the directory is kept when the task is deleted.</p>}{showsWorktreeNotice(task, project) && <WorktreeNotice task={task} project={project} draft={worktreeDraft} run={run} disabled={blocked} onReview={() => setSection('Git')} />}<DrawerConversations task={task} viewState={preferences} sessionTitles={sessionTitles} run={run} renderConversation={renderConversation} worktreeDecisionRequired={worktreeDecisionRequired} projectUnavailable={project === undefined} conversationAttention={conversationAttention} modelNoticeDismissed={modelNoticeDismissed} onDismissModelNotice={sessionId => setModelNoticeDismissed(current => current.includes(sessionId) ? current : [...current, sessionId])} boardDefaultPreset={state.effectiveDefaultPreset ?? state.workflow.agentPreset} presetNoticeDismissed={presetNoticeDismissed} onDismissPresetNotice={sessionId => setPresetNoticeDismissed(current => current.includes(sessionId) ? current : [...current, sessionId])} onOpenInMain={onOpenInMain} /></>}
       {section === 'Info' && <InfoPanel task={task} state={state} run={run} viewState={preferences} />}
       {section === 'Git' && gitBacked && <GitPanel task={task} project={project} api={api} run={run} worktreeBasePath={state.settings?.worktreeBasePath} draft={worktreeDraft} />}
       {section === 'Notes' && <NotesPanel task={task} state={state} run={run} viewState={preferences} />}

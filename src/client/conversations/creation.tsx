@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { Command, KanbanSnapshot, Problem, Task } from '../../shared/types.js';
 import { AgentPresetCards } from '../agent-preset-cards.js';
 import type { AgentPresetPort } from '../agent-preset-port.js';
@@ -30,6 +30,13 @@ export interface ConversationCreationOptions {
   readonly onFocus: (sessionId: string) => void;
   /** The created conversation could not be proven; the drawer requires an explicit selection. */
   readonly onSelectionRequired: () => void;
+  /**
+   * The drawer's conversation-selection intent. A creation flow writes its presentation
+   * (selection, focus, selection-required) only while this value is still the one it
+   * started under, so a flow that outlives its drawer or a newer choice cannot move the
+   * presented conversation of another drawer lifetime.
+   */
+  readonly intent: () => number;
 }
 
 /** The creation flow's state and actions, owned by the Conversations section. */
@@ -54,7 +61,7 @@ export interface ConversationCreation {
  * conversation pending so a retry reuses it instead of creating another one.
  */
 export function useConversationCreation(options: ConversationCreationOptions): ConversationCreation {
-  const { task, blocked, busy, execute, pending, leases, models, presets, presetPort, boardDefaultPreset, onSelected, onFocus, onSelectionRequired } = options;
+  const { task, blocked, busy, execute, pending, leases, models, presets, presetPort, boardDefaultPreset, onSelected, onFocus, onSelectionRequired, intent } = options;
   const [creating, setCreating] = useState(false);
   const [creationError, setCreationError] = useState<Problem | null>(null);
   const [choosing, setChoosing] = useState(false);
@@ -62,6 +69,21 @@ export function useConversationCreation(options: ConversationCreationOptions): C
   const [presetError, setPresetError] = useState<string | null>(null);
   const [presetBusy, setPresetBusy] = useState(false);
   const generation = useRef(0);
+  // A flow that outlives its drawer still holds the callbacks of that drawer; the
+  // unmount must stop it from writing the shared page state it no longer owns.
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      generation.current += 1;
+    };
+  }, []);
+
+  /** Whether this flow still owns its presentation writes in the drawer that started it. */
+  const current = useCallback((attempt: number, startedAt: number): boolean => {
+    return alive.current && attempt === generation.current && intent() === startedAt;
+  }, [intent]);
 
   const forget = useCallback(() => {
     generation.current += 1;
@@ -85,6 +107,8 @@ export function useConversationCreation(options: ConversationCreationOptions): C
   /** Create the conversation, validate its receipt, and keep it pending until its preset is chosen. */
   async function createConversationSession(): Promise<string | null> {
     if (creating || creationError || blocked || busy) return null;
+    const attempt = generation.current;
+    const startedAt = intent();
     setCreating(true);
     try {
       // The first start reuses a conversation created while this request was queued;
@@ -100,6 +124,9 @@ export function useConversationCreation(options: ConversationCreationOptions): C
       }
       const createdTask = result.state.hubs.flatMap(hub => hub.tasks).find(value => value.id === task.id);
       if (!sessionId || !createdTask?.sessionIds.includes(sessionId) || createdTask.closedSessionIds.includes(sessionId)) {
+        // A receipt that arrived after this flow stopped owning the drawer must not
+        // require an explicit selection in a drawer the person opened afterwards.
+        if (!current(attempt, startedAt)) return null;
         onSelectionRequired();
         setCreationError({ code: !sessionId ? 'CREATION_RECEIPT_REQUIRED' : 'CREATED_CONVERSATION_UNAVAILABLE', message: 'The saved conversation could not be identified safely from its exact creation receipt. Select a tab explicitly or refresh the application before creating another conversation.' });
         return null;
@@ -112,6 +139,7 @@ export function useConversationCreation(options: ConversationCreationOptions): C
   async function pick(presetId: string, _isDefault: boolean) {
     if (presetBusy || blocked || busy || pending) return;
     const attempt = generation.current;
+    const startedAt = intent();
     setPresetError(null);
     setPresetBusy(true);
     try {
@@ -119,19 +147,23 @@ export function useConversationCreation(options: ConversationCreationOptions): C
       if (sessionId === null) {
         sessionId = await createConversationSession();
         if (sessionId === null) return;
-        if (attempt !== generation.current) return;
-        setPendingConversation(sessionId);
+        if (current(attempt, startedAt)) setPendingConversation(sessionId);
       }
-      // Creation may already have applied the board default, so even the host's
-      // default card must be explicitly selected when the person chooses it.
+      // The card's explicit preset is host work for the exact created session, not a
+      // presentation: a creation that completes after its drawer closed still applies the
+      // preset the person chose. Creation may already have applied the board default, so
+      // even the host's default card must be selected explicitly.
       if (presetPort === null) throw new Error('The native agent-preset roster is unavailable.');
       const result = await presetPort.select(sessionId, presetId);
-      if (attempt !== generation.current) return;
+      // Only the presentation belongs to the drawer that started this flow and to the
+      // selection the person made after it began; a stale flow never moves another
+      // drawer's tab, focus, or error.
+      if (!current(attempt, startedAt)) return;
       if (!result.ok) throw new Error(result.message ?? 'The agent preset could not be selected.');
       select(sessionId);
       onFocus(sessionId);
     } catch (error) {
-      if (attempt !== generation.current) return;
+      if (!current(attempt, startedAt)) return;
       setPresetError(error instanceof Error ? error.message : String(error));
     } finally { setPresetBusy(false); }
   }

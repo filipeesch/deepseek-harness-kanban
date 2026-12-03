@@ -1,9 +1,9 @@
-import React, { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import React, { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
 import type { Attention, Command, Problem, Task } from '../shared/types.js';
 import { EMPTY_ATTENTION } from '../shared/types.js';
 import { closedSessionIds, openSessionIds } from '../shared/conversations.js';
 import { creationModelOutcome, creationPresetOutcome, useAction, type RunCommand } from './ui.js';
-import { usePageField, type TaskPageState } from './page-state.js';
+import { noteSelectionIntent, selectionIntentOf, usePageField, type TaskPageState } from './page-state.js';
 import { conversationOf, endPeek, peekOf, requireSelection, resolveConversation, selectConversation, selectionRequiredOf } from './drawer-view.js';
 import { conversationLabel, type SessionTitles } from './conversation-label.js';
 import { ClosedConversationsMenu } from './closed-conversations.js';
@@ -45,8 +45,6 @@ export interface DrawerConversationsProps {
   onDismissPresetNotice?: (sessionId: string) => void;
   /** Reveal one Session in the host's main chat; used by a branch the task could not adopt. */
   onOpenInMain?: ((sessionId: string) => void) | undefined;
-  /** The open conversation of the agent the current stage names, when it names one. */
-  stageConversation?: string | undefined;
 }
 
 type CommandScope = 'create' | 'close' | 'reopen';
@@ -54,7 +52,7 @@ type CommandScope = 'create' | 'close' | 'reopen';
 const NO_DISMISSED_NOTICES: readonly string[] = [];
 
 /** The Conversations section: task conversation tabs, the native surface, and the transient peek. */
-export function DrawerConversations({ task, run, renderConversation, viewState, sessionTitles, conversationAttention = {}, worktreeDecisionRequired = false, projectUnavailable = false, modelNoticeDismissed = NO_DISMISSED_NOTICES, onDismissModelNotice, boardDefaultPreset, presetNoticeDismissed = NO_DISMISSED_NOTICES, onDismissPresetNotice, onOpenInMain, stageConversation }: DrawerConversationsProps) {
+export function DrawerConversations({ task, run, renderConversation, viewState, sessionTitles, conversationAttention = {}, worktreeDecisionRequired = false, projectUnavailable = false, modelNoticeDismissed = NO_DISMISSED_NOTICES, onDismissModelNotice, boardDefaultPreset, presetNoticeDismissed = NO_DISMISSED_NOTICES, onDismissPresetNotice, onOpenInMain }: DrawerConversationsProps) {
   const open = openSessionIds(task);
   const closed = closedSessionIds(task);
   const noConversations = task.sessionIds.length === 0;
@@ -77,10 +75,11 @@ export function DrawerConversations({ task, run, renderConversation, viewState, 
 
   /** Present one conversation tab; a peek always ends when a tab is selected. */
   const chooseView = useCallback((sessionId: string) => {
+    noteSelectionIntent(viewState);
     setClaim(null);
     if (sessionId !== null) leases?.acquireRoot(sessionId);
     setView(current => selectConversation(current, sessionId));
-  }, [leases, setView, setClaim]);
+  }, [viewState, leases, setView, setClaim]);
 
   function execute(command: Command, scope: CommandScope) {
     setCommandScope(scope);
@@ -100,20 +99,16 @@ export function DrawerConversations({ task, run, renderConversation, viewState, 
     onSelected: chooseView,
     onFocus: setFocusTarget,
     onSelectionRequired: () => { setView(current => requireSelection(current)); },
+    intent: () => selectionIntentOf(viewState),
     ...(boardDefaultPreset === undefined ? {} : { boardDefaultPreset }),
   });
 
   const canSelectDefault = !creation.creating && creation.error === null && !selectionRequiredOf(view);
   const resolved = resolveConversation(view, open, canSelectDefault);
+  // A stage change, a status update, or a stage agent's new tab supplies data, never
+  // selection intent: only an explicit choice or a navigation moves the presented
+  // conversation. The resolver keeps an invalid or missing selection on its own terms.
   const active = conversationOf(resolved) ?? undefined;
-  // Present the agent conversation once when its stage starts, and never again after
-  // the person switches away: the follow is keyed by the conversation, not by the tab.
-  const followed = useRef<string | undefined>(undefined);
-  useEffect(() => {
-    if (stageConversation === undefined || active === stageConversation || followed.current === stageConversation) return;
-    followed.current = stageConversation;
-    chooseView(stageConversation);
-  }, [stageConversation, active, chooseView]);
   const peek = peekOf(resolved);
   const selectionRequired = selectionRequiredOf(resolved);
   const createBlocked = Boolean(creation.error || selectionRequired || surfaceBlocked);
@@ -128,12 +123,14 @@ export function DrawerConversations({ task, run, renderConversation, viewState, 
       : busy ? 'Wait for the current task operation to finish.' : undefined;
 
   // Persist the resolved view (a fallback selection, or a peek whose conversation left)
-  // without racing the render that already presents it.
+  // without racing the render that already presents it. The write lands only while the
+  // choice it resolved from is still the current one, so a fallback computed before a
+  // newer selection cannot replace that selection.
   useEffect(() => {
     if (resolved === view) return;
     const conversation = conversationOf(resolved);
     if (conversation !== null) leases?.acquireRoot(conversation);
-    setView(resolved);
+    setView(current => current === view ? resolved : current);
   }, [resolved, view, leases, setView]);
 
   function chooseConversation(sessionId: string) {
@@ -161,10 +158,15 @@ export function DrawerConversations({ task, run, renderConversation, viewState, 
   }
   async function reopenConversation(sessionId: string): Promise<boolean> {
     if (action.pending) return false;
+    const intent = selectionIntentOf(viewState);
     const result = await execute({ type: 'conversation.reopen', taskId: task.id, sessionId }, 'reopen');
     if (!result) return false;
     creation.forget();
+    // The host reopened the conversation either way; only the person's still-current
+    // choice lets this completion present it and move focus to its tab.
+    if (selectionIntentOf(viewState) !== intent) return true;
     chooseView(sessionId);
+    setFocusTarget(sessionId);
     return true;
   }
   function clearReopenProblem() {
@@ -220,7 +222,6 @@ export function DrawerConversations({ task, run, renderConversation, viewState, 
     error={commandScope === 'reopen' ? action.error : null}
     onOpen={clearReopenProblem}
     onReopen={reopenConversation}
-    onReopened={setFocusTarget}
   />;
   const showingCreation = creation.choosing || noOpenConversations || creation.pendingConversation !== null;
 
