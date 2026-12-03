@@ -3,6 +3,8 @@ import type { Column, DecisionDefinition, Problem, Task } from '../shared/types.
 import { ChoiceOptions, Markdown } from '../questions/choice-slide.js';
 import { questionCss } from '../questions/styles.js';
 import { useDockLauncher } from '../questions/launcher-state.js';
+import { useScrollSurface } from '../questions/use-scroll-surface.js';
+import { MoreBelow } from '../questions/more-below.js';
 import { DECISION_LIMITS } from '../domain/decision-definition.js';
 import { decisionLabel } from './decision-view.js';
 import { DecisionWindowController, type DecisionWindowEntry } from './decision-window.js';
@@ -84,6 +86,10 @@ export function DecisionGate({ decision, selectedId, focusId, note, collapsed, e
   const [launcherCollapsed, setLauncherCollapsed] = useState(false);
   useEffect(() => { setLauncherCollapsed(false); }, [launcher.active]);
   const panelVisible = launcher.launcher ? launcher.active && !launcherCollapsed : !collapsed;
+  // The gate is one slide, so only the presentation decides which element scrolls: the
+  // bounded body in the normal dock, the strip itself in the compact fallbacks.
+  const stripRef = useRef<HTMLFormElement>(null);
+  const overflow = useScrollSurface(stripRef);
   const toggle = (): void => {
     if (launcher.launcher) { if (launcher.active) setLauncherCollapsed(value => !value); return; }
     onToggleCollapsed();
@@ -96,7 +102,7 @@ export function DecisionGate({ decision, selectedId, focusId, note, collapsed, e
   };
   return <div className="kb-decision" aria-label="Decision">
     <style>{questionCss}</style>
-    <form className="kq-strip" aria-label={decisionLabel(options.length)} onSubmit={submit}>
+    <form ref={stripRef} className="kq-strip" aria-label={decisionLabel(options.length)} onSubmit={submit}>
       <div className="kq-header-row">
         <button type="button" className="kq-header" aria-expanded={panelVisible} onClick={toggle}>
           <span className="kq-icon"><DecisionGlyph /></span>
@@ -112,29 +118,33 @@ export function DecisionGate({ decision, selectedId, focusId, note, collapsed, e
         {entry?.status === 'sending' && <p role="status">Applying…</p>}
         {entry?.status === 'failed' && <p role="alert">{error}</p>}
       </div>}
-      {panelVisible && <div className="kq-panel">
-        <div className="kq-scroll">
-          {decision.context !== undefined && <div className="kq-context"><Markdown text={decision.context} /></div>}
-          <section className="kq-slide">
-            <div className="kq-question-head">
-              <div className="kq-question" role="heading" aria-level={3}><Markdown text={decision.question} /></div>
-            </div>
-            <ChoiceOptions
-              prefix={prefix}
-              callId="decision"
-              type="exclusive"
-              options={options.map(option => ({ title: option.title, description: option.description ?? '', value: option.id }))}
-              selected={selectedId.length === 0 ? [] : [selectedId]}
-              disabled={busy}
-              focus={focusId}
-              legend={options.length === 1 ? 'Confirm to continue' : 'Choose one path'}
-              onFocus={onFocus}
-              onSelect={(value, checked) => { if (checked) onSelect(value); }}
-            />
-            <label className="kq-field">Observation (optional)
-              <textarea className="kq-input" aria-label="Observation" maxLength={DECISION_LIMITS.noteLength} value={note} disabled={busy} onChange={event => onNote(event.target.value)} />
-            </label>
-          </section>
+      {panelVisible && <div className="kq-panel" {...(overflow.panel ? { tabIndex: 0, role: 'group', 'aria-label': 'Decision details' } : {})}>
+        <div className="kq-body">
+          <div className="kq-scroll" {...(overflow.body ? { tabIndex: 0, role: 'group', 'aria-label': 'Decision details' } : {})}>
+            {decision.context !== undefined && <div className="kq-context"><Markdown text={decision.context} /></div>}
+            <section className="kq-slide">
+              <div className="kq-question-head">
+                <div className="kq-question" role="heading" aria-level={3}><Markdown text={decision.question} /></div>
+              </div>
+              <ChoiceOptions
+                prefix={prefix}
+                callId="decision"
+                type="exclusive"
+                options={options.map(option => ({ title: option.title, description: option.description ?? '', value: option.id }))}
+                selected={selectedId.length === 0 ? [] : [selectedId]}
+                disabled={busy}
+                focus={focusId}
+                legend={options.length === 1 ? 'Confirm to continue' : 'Choose one path'}
+                onFocus={onFocus}
+                onSelect={(value, checked) => { if (checked) onSelect(value); }}
+              />
+              <label className="kq-field">Observation (optional)
+                <textarea className="kq-input" aria-label="Observation" maxLength={DECISION_LIMITS.noteLength} value={note} disabled={busy} onChange={event => onNote(event.target.value)} />
+              </label>
+            </section>
+          </div>
+          {/* The cue marks the body's lower edge while the decision itself is below it. */}
+          <MoreBelow visible={overflow.moreBelow} />
         </div>
         <footer className="kq-footer">
           {/* A refusal belongs beside the action: below the folding body it could be invisible. */}

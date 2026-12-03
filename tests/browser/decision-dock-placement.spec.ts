@@ -66,18 +66,21 @@ test('a short window keeps every control and the composer reachable, and both st
   const viewport = page.viewportSize()!;
   const composer = await box(page, '[data-composer-stand-in]');
   const gateHeader = await box(page, '.kb-decision .kq-header-row');
-  const gateFooter = await box(page, '.kb-decision .kq-footer');
   const questionHeader = await box(page, QUESTION + ' .kq-header');
-  const questionFooter = await box(page, QUESTION + ' .kq-footer');
   expect(gateHeader.y).toBeGreaterThanOrEqual(0);
-  expect(bottom(gateFooter)).toBeLessThanOrEqual(viewport.height + 1);
   expect(questionHeader.y).toBeGreaterThanOrEqual(0);
-  expect(bottom(questionFooter)).toBeLessThanOrEqual(viewport.height + 1);
   expect(composer.y).toBeGreaterThanOrEqual(0);
   expect(bottom(composer)).toBeLessThanOrEqual(viewport.height + 1);
-  // Both bodies scroll, and the file list scrolls on its own row.
-  expect(await page.locator('.kb-decision .kq-scroll').evaluate(element => element.scrollHeight > element.clientHeight + 1)).toBe(true);
-  expect(await page.locator(QUESTION + ' .kq-scroll').evaluate(element => element.scrollHeight > element.clientHeight + 1)).toBe(true);
+  // The panel below each pinned header is the one scroll surface here, so every fixed
+  // control is reachable through it, and the file list still scrolls on its own row.
+  expect(await page.locator('.kb-decision .kq-panel').evaluate(element => element.scrollHeight > element.clientHeight + 1)).toBe(true);
+  expect(await page.locator(QUESTION + ' .kq-panel').evaluate(element => element.scrollHeight > element.clientHeight + 1)).toBe(true);
+  await page.locator('.kb-decision .kq-panel').evaluate(element => { element.scrollTop = element.scrollHeight; });
+  await page.locator(QUESTION + ' .kq-panel').evaluate(element => { element.scrollTop = element.scrollHeight; });
+  const gateFooter = await box(page, '.kb-decision .kq-footer');
+  const questionFooter = await box(page, QUESTION + ' .kq-footer');
+  expect(bottom(gateFooter)).toBeLessThanOrEqual(viewport.height + 1);
+  expect(bottom(questionFooter)).toBeLessThanOrEqual(viewport.height + 1);
   const chips = page.locator('.ka-chips').first();
   expect(await chips.evaluate(element => element.scrollWidth > element.clientWidth + 1)).toBe(true);
   // A file token keeps a readable name inside the scrolling row.
@@ -91,6 +94,7 @@ test('a short window keeps every control and the composer reachable, and both st
   const gate = page.locator('.kb-decision');
   await gate.getByRole('radio', { name: 'Option 3' }).check();
   await expect(gate.getByRole('button', { name: 'Confirm choice' })).toBeEnabled();
+  await gate.locator('.kq-panel').evaluate(element => { element.scrollTop = element.scrollHeight; });
   const gateConfirm = await gate.getByRole('button', { name: 'Confirm choice' }).boundingBox();
   expect(gateConfirm!.y + gateConfirm!.height).toBeLessThanOrEqual(viewport.height + 1);
 
@@ -129,13 +133,13 @@ test('a narrow file row can be scrolled to its last token and cleared, then the 
 test('a growing composer keeps the fixed controls reachable', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 420 });
   await open(page, '&long=1&question=1&composer=250');
-  // The composer leaves only a tight strip per surface, so each one scrolls as a whole
-  // and its actions stay reachable from its pinned header.
+  // The composer leaves only a tight strip per surface, so each one scrolls its panel below
+  // its pinned header and its actions stay reachable there.
   const viewport = page.viewportSize()!;
-  await page.locator('.kb-decision .kq-strip').evaluate(element => { element.scrollTop = element.scrollHeight; });
+  await page.locator('.kb-decision .kq-panel').evaluate(element => { element.scrollTop = element.scrollHeight; });
   const confirm = await box(page, '.kb-decision .kq-primary');
   expect(bottom(confirm)).toBeLessThanOrEqual(viewport.height + 1);
-  await page.locator(QUESTION).evaluate(element => { element.scrollTop = element.scrollHeight; });
+  await page.locator(QUESTION + ' .kq-panel').evaluate(element => { element.scrollTop = element.scrollHeight; });
   const next = await box(page, QUESTION + ' .kq-primary');
   expect(bottom(next)).toBeLessThanOrEqual(viewport.height + 1);
   const gate = page.locator('.kb-decision');
@@ -597,11 +601,12 @@ test('a launcher panel stays inside a very shallow conversation', async ({ page 
   const activeBox = await box(page, '[data-kb-dock-launcher][data-kb-dock-active="true"]');
   expect(activeBox.height).toBeLessThanOrEqual(rail.height + 1);
   expect(bottom(activeBox)).toBeLessThanOrEqual(bottom(rail) + 1);
-  // It scrolls as a whole, so every control stays reachable inside the same rectangle.
-  const strip = active.locator('.kq-strip');
-  expect(await strip.evaluate(element => getComputedStyle(element).overflowY)).toBe('auto');
-  expect(await strip.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
-  await strip.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  // The panel below the pinned header scrolls as the one surface, so every control stays
+  // reachable inside the same rectangle.
+  const panel = active.locator('.kq-panel');
+  expect(await panel.evaluate(element => getComputedStyle(element).overflowY)).toBe('auto');
+  expect(await panel.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
+  await panel.evaluate(element => { element.scrollTop = element.scrollHeight; });
   // The open launcher's own last action is reachable inside the same rectangle.
   const action = active.locator('.kq-footer .kq-primary').last();
   const actionBox = await action.boundingBox();

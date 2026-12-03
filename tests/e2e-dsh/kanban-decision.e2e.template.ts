@@ -4,7 +4,7 @@
 // This lane asserts with plain Vitest polling instead of Playwright matchers:
 // the checkout's web vitest lane does not register those matchers, so a
 // `toBeVisible`-style assertion fails before reaching any product behavior.
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, type Locator } from 'playwright';
@@ -26,7 +26,27 @@ const WORKFLOW = [
   '    label: Gate',
   '    decision:',
   '      question: How should this review proceed?',
-  '      context: Address any findings before shipping.',
+  '      context: |',
+  '        Address any findings before shipping.',
+  '',
+  '        The review is finished and its findings are recorded. Nothing else changes in this delivery: the branch, the checks, and the open pull request stay as they are, and this decision only sets what happens next.',
+  '',
+  '        Choosing to fix keeps the pull request open and returns the task to Intake, where another pass can address the findings before the review runs again. Choosing to ship sends the task to Review with the findings as they stand and ends this delivery here.',
+  '',
+  '        Two constraints shape the choice. The checks that already passed stay valid for the current commit, so a fix reopens only the parts that changed. The review pass that follows the decision reads the findings and the observation recorded beside it, so anything left unsaid here is not carried forward.',
+  '',
+  '        The trade-off is time against completeness. A fix costs another pass through the branch and its checks. Shipping accepts the findings as known work that a later card can own, which keeps the queue moving while making that work visible in the record.',
+  '',
+  '        Both paths leave the task and its conversations intact, and both can be revisited from the History section after the fact. Neither path rewrites the pull request or the branch, and the observation you write here is quoted in the task history and in the stage instruction that follows.',
+  '',
+  '        The review record keeps the checks that ran and the findings that were raised, so either path can be explained later without replaying the conversation. The difference is only what the task does next.',
+  '',
+  '        A fix also keeps the same branch and the same pull request, so the reviewer sees one continuous change instead of a replacement.',
+  '',
+  '        Shipping keeps the open pull request as the record of what was delivered, and the findings stay available for a later card that can own them.',
+  '',
+  '        Nothing in this decision changes the project, the board, or another task; it applies to this delivery alone, and it changes no other card in the column.',
+  '',
   '      options:',
   '        - id: fix',
   '          title: Fix in place',
@@ -166,6 +186,84 @@ it('holds a decision gate, cancels its window, and routes the chosen option with
   await expect.poll(() => panel.getByRole('radio', { name: 'Ship it' }).isChecked()).toBe(true);
   // A retained draft keeps the gate answerable.
   await expect.poll(() => confirm.isEnabled()).toBe(true);
+
+  // The explanation is longer than the docked body, so the body scrolls. This block is the
+  // real-composition check of the interaction the change adds, and its captures are the
+  // current evidence for the approved v1.1 reference.
+  await mkdir(join(KANBAN_ROOT, '.verification'), { recursive: true });
+  await page.setViewportSize({ width: 1_000, height: 900 });
+  const gateBody = panel.locator('.kq-scroll');
+  const gateCue = panel.locator('.kq-cue');
+  const reading = () => panel.evaluate(element => {
+    const strip = element.querySelector('.kq-strip');
+    const panelBody = element.querySelector('.kq-panel');
+    const body = element.querySelector('.kq-scroll');
+    if (strip === null || body === null) return { overflow: false, surface: null as string | null, docked: false };
+    const scrolls = (node: Element | null) => {
+      if (node === null) return false;
+      const overflow = getComputedStyle(node).overflowY;
+      return (overflow === 'auto' || overflow === 'scroll') && node.scrollHeight > node.clientHeight + 1;
+    };
+    // The fallbacks scroll the panel below the header; the ordinary dock scrolls the body.
+    const surface = scrolls(panelBody) ? 'panel' : scrolls(body) ? 'body' : scrolls(strip) ? 'panel' : null;
+    return { overflow: surface !== null, surface, docked: strip.closest('[data-kb-dock-tight],[data-kb-dock-panel],[data-kb-dock-launcher]') === null };
+  });
+  await expect.poll(async () => (await reading()).overflow, { timeout: 20_000 }).toBe(true);
+  expect((await reading()).docked).toBe(true);
+  expect((await reading()).surface).toBe('body');
+  // The entry state: the explanation starts at the top with the decision still below the
+  // body, so the cue marks the lower edge.
+  await gateBody.evaluate(element => { element.scrollTop = 0; });
+  await expect.poll(() => gateCue.isVisible(), { timeout: 5_000 }).toBe(true);
+  await page.screenshot({ path: join(KANBAN_ROOT, '.verification', 'e2e-decision-context-desktop.png') });
+  // The surface is named and enters the tab order before the answer controls.
+  await gateHeader.focus();
+  await page.keyboard.press('Tab');
+  const focusedSurface = await page.evaluate(() => ({
+    label: document.activeElement?.getAttribute('aria-label') ?? null,
+    scrolls: document.activeElement !== null && (document.activeElement as HTMLElement).scrollHeight > (document.activeElement as HTMLElement).clientHeight + 1,
+  }));
+  expect(focusedSurface.label).toBe('Decision details');
+  expect(focusedSurface.scrolls).toBe(true);
+  // The cue yields to the focus ring it would otherwise cover.
+  expect(await gateCue.isVisible()).toBe(false);
+  await page.screenshot({ path: join(KANBAN_ROOT, '.verification', 'e2e-decision-context-keyboard.png') });
+  await page.keyboard.press('PageDown');
+  await expect.poll(() => gateBody.evaluate(element => element.scrollTop), { timeout: 5_000 }).toBeGreaterThan(0);
+  // The end of the explanation shows the question, and the cue goes without moving the footer.
+  const footerBefore = await panel.locator('.kq-footer').boundingBox();
+  await gateBody.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  expect(await gateCue.isVisible()).toBe(false);
+  const footerAfter = await panel.locator('.kq-footer').boundingBox();
+  expect(footerBefore !== null && footerAfter !== null && Math.abs(footerBefore.y - footerAfter.y) <= 1).toBe(true);
+  await page.screenshot({ path: join(KANBAN_ROOT, '.verification', 'e2e-decision-context-scrolled.png') });
+  // The narrow conversation in both appearances keeps its header, body, and action inside
+  // the visible conversation.
+  await page.setViewportSize({ width: 360, height: 640 });
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme });
+    await expect.poll(() => page.locator('body').evaluate(element => element.hasAttribute('data-ds-dark-theme')), { timeout: 5_000 }).toBe(colorScheme === 'dark');
+    const strip = await panel.locator('.kq-strip').boundingBox();
+    const footer = await panel.locator('.kq-footer').boundingBox();
+    const viewportHeight = await page.evaluate(() => window.innerHeight);
+    expect(strip !== null && strip.y >= 0).toBe(true);
+    expect(footer !== null && footer.y + footer.height <= viewportHeight + 1).toBe(true);
+    await page.screenshot({ path: join(KANBAN_ROOT, '.verification', 'e2e-decision-context-360-' + colorScheme + '.png') });
+  }
+  await page.emulateMedia({ colorScheme: null });
+  // A conversation too short for the fixed controls keeps the explanation reachable in its
+  // own fallback surface, without the dock's cue.
+  await page.setViewportSize({ width: 360, height: 420 });
+  await expect.poll(async () => (await reading()).overflow, { timeout: 20_000 }).toBe(true);
+  const compact = await reading();
+  if (!compact.docked) expect(await gateCue.isVisible()).toBe(false);
+  const compactSurface = compact.surface === 'panel' ? panel.locator('.kq-strip') : gateBody;
+  await compactSurface.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  expect(await confirm.boundingBox() !== null).toBe(true);
+  await page.screenshot({ path: join(KANBAN_ROOT, '.verification', 'e2e-decision-context-compact.png') });
+  // Back to the ordinary conversation for the rest of the scenario.
+  await page.setViewportSize({ width: 1_680, height: 1_000 });
+  await expect.poll(async () => (await reading()).docked, { timeout: 20_000 }).toBe(true);
 
   // Choose, start the window, and cancel it: nothing may be applied.
   await panel.getByRole('radio', { name: 'Ship it' }).check();

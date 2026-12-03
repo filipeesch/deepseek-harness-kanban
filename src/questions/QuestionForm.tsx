@@ -13,6 +13,9 @@ import { useAttachmentPicks } from '../attachments/picks.js';
 import { useRestoreFocusAfterFailure } from '../attachments/focus.js';
 import { useQuestionDraft } from './use-question-draft.js';
 import { useDockLauncher } from './launcher-state.js';
+import { useScrollSurface } from './use-scroll-surface.js';
+import { MoreBelow } from './more-below.js';
+import { focusWithoutScrolling, scrollSurfaceOf } from './scroll-surface.js';
 import { questionCss } from './styles.js';
 
 /** One attached file as the form hands it to the submission. */
@@ -121,11 +124,14 @@ export function QuestionForm({ round, hidden = false, collapsed, onToggleCollaps
   useEffect(() => { setLauncherCollapsed(false); }, [launcher.active]);
   const panelVisible = launcher.launcher ? launcher.active && !launcherCollapsed : !isCollapsed;
   const [focused, setFocused] = useState<Record<string, string>>({});
+  const stripRef = useRef<HTMLFormElement>(null);
   const headingRef = useRef<HTMLDivElement>(null);
   const keepAnsweringRef = useRef<HTMLButtonElement>(null);
   const dismissRef = useRef<HTMLButtonElement>(null);
   const wasConfirming = useRef(false);
-  const firstSlide = useRef(true);
+  const pendingNavigation = useRef<{ roundId: string; target: ActiveSlide; origin: Element | null } | null>(null);
+  /** The focus target this form set for the last explicit navigation, so it can correct it. */
+  const navigationFocus = useRef<HTMLElement | null>(null);
   const sending = useRef(false);
   const seenPages = useRef<Set<string>>(new Set());
   // A file picked a moment before Submit must not be omitted from the reply, so
@@ -166,6 +172,11 @@ export function QuestionForm({ round, hidden = false, collapsed, onToggleCollaps
   const canSubmitNow = canSubmit(state) && picks.failed === 0;
   const canAdvance = entry !== undefined && !disabled && isAnswerValid(entry.page, answer);
   const activeKey = active.kind === 'page' ? active.callId : 'notes';
+  // The body scrolls only while the seat bounds the panel; the tight, overlay, and
+  // launcher presentations scroll the strip as a whole. Either way the surface that
+  // actually overflows is the one the keyboard must reach, and the cue belongs to the
+  // bounded body alone.
+  const overflow = useScrollSurface(stripRef, { notes: active.kind === 'notes', slideKey: activeKey });
   const optionFocus = entry ? focused[entry.callId] ?? answer.choices[0] ?? '' : '';
   const otherActive = answer.choices.includes(OTHER_CHOICE) || optionFocus === OTHER_CHOICE;
   const newPage = active.kind === 'notes'
@@ -190,9 +201,103 @@ export function QuestionForm({ round, hidden = false, collapsed, onToggleCollaps
     for (const slide of target < 0 ? [] : slides.slice(0, target + 1)) if (slide.kind === 'page') seenPages.current.add(slide.callId);
   }, [round.id]);
   useEffect(() => {
-    if (firstSlide.current) { firstSlide.current = false; return; }
+    const navigation = pendingNavigation.current;
+    pendingNavigation.current = null;
+    if (navigation === null || navigation.roundId !== round.id || !sameSlide(navigation.target, active)) return undefined;
+    const strip = stripRef.current;
+    if (strip === null) return undefined;
+    // Only explicit navigation starts a focus request, so an overflowing page opens at its
+    // beginning on the scroll surface instead of jumping to the question below the
+    // explanation, and a page that fits keeps the heading as its focus target. The seat
+    // re-budgets the destination after the page changes, so the request waits for the
+    // seat's own presentation to stop changing and the destination geometry to stay quiet:
+    // deciding on a frame count alone can catch the departing page's allocation.
+    const anchor = strip.closest('[data-kb-dock-strip]');
+    // The control that started the navigation. If the person is somewhere else by the time
+    // the destination settles — typing in a note, opening another page — the request is
+    // dropped instead of pulling focus away from what they are already doing.
+    const { origin } = navigation;
+    let cancelled = false;
+    let frame = 0;
+    const forgetFocus = (): void => { navigationFocus.current = null; };
+    window.addEventListener('resize', forgetFocus);
+    let presentationChanges = 0;
+    let stable = 0;
+    let elapsed = 0;
+    const observer = typeof MutationObserver === 'undefined' || anchor === null ? undefined : new MutationObserver(() => { presentationChanges += 1; });
+    if (observer !== undefined && anchor !== null) {
+      observer.observe(anchor, { attributes: true, attributeFilter: ['style', 'data-kb-dock-tight', 'data-kb-dock-panel', 'data-kb-dock-launcher', 'data-kb-dock-active', 'data-kb-dock-cramped'] });
+    }
+    const signature = (): string => {
+      const surface = scrollSurfaceOf(stripRef.current);
+      if (surface === undefined) return 'fit';
+      return [surface.element.tagName, surface.element.className, surface.element.clientHeight, surface.element.scrollHeight].join(':');
+    };
+    let previous = signature();
+    const settle = (): void => {
+      frame = requestAnimationFrame(() => {
+        if (cancelled) return;
+        elapsed += 1;
+        const current = signature();
+        const seatChanged = presentationChanges > 0;
+        presentationChanges = 0;
+        if (current === previous && !seatChanged) stable += 1;
+        else stable = 0;
+        previous = current;
+        // Two quiet frames after the seat's last change, or a bounded wait: a page that
+        // arrives or a draft that is restored starts no request at all.
+        if (stable < 2 && elapsed < 90) { settle(); return; }
+        observer?.disconnect();
+        const active = document.activeElement;
+        if (active !== origin && active !== null && active !== document.body) return;
+        const surface = scrollSurfaceOf(stripRef.current);
+        if (surface !== undefined) {
+          surface.element.scrollTop = 0;
+          focusWithoutScrolling(surface.element);
+          navigationFocus.current = surface.element;
+        } else {
+          headingRef.current?.focus();
+          navigationFocus.current = headingRef.current;
+        }
+        // Allow the overflow effect to catch up with focus in this layout, not on
+        // a future resize or content change unrelated to the navigation.
+        frame = requestAnimationFrame(() => { frame = requestAnimationFrame(forgetFocus); });
+      });
+    };
+    settle();
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frame);
+      observer?.disconnect();
+      window.removeEventListener('resize', forgetFocus);
+      forgetFocus();
+    };
+  }, [activeKey, active.kind, round.id]);
+  // The seat can finish re-budgeting after the first focus was applied. A destination that
+  // fits must not keep the keyboard on a surface without a tab stop, and one that overflows
+  // must keep it on the named scroller; only a target this form set is corrected, so focus
+  // the person moved is never taken away.
+  useEffect(() => {
+    const target = navigationFocus.current;
+    if (target === null) return;
+    if (document.activeElement !== target) {
+      navigationFocus.current = null;
+      return;
+    }
+    // A render can publish the focus attributes for the surface we just focused.
+    // That is not a correction: a pending seat update can still change the geometry.
+    const surface = scrollSurfaceOf(stripRef.current);
+    if (surface !== undefined) {
+      if (surface.element === target) return;
+      navigationFocus.current = null;
+      surface.element.scrollTop = 0;
+      focusWithoutScrolling(surface.element);
+      return;
+    }
+    if (target === headingRef.current) return;
+    navigationFocus.current = null;
     headingRef.current?.focus();
-  }, [activeKey]);
+  }, [overflow.body, overflow.panel]);
   useEffect(() => { if (current.confirmingDismiss) keepAnsweringRef.current?.focus(); }, [current.confirmingDismiss]);
   useEffect(() => {
     if (wasConfirming.current && !current.confirmingDismiss) dismissRef.current?.focus();
@@ -217,7 +322,8 @@ export function QuestionForm({ round, hidden = false, collapsed, onToggleCollaps
     changeAnswer(() => draft.choose(entry.page, entry.callId, value, checked));
   }
   function goTo(target: ActiveSlide | undefined) {
-    if (!target) return;
+    if (target === undefined || sameSlide(target, active)) return;
+    pendingNavigation.current = { roundId: round.id, target, origin: document.activeElement };
     draft.goTo(target);
   }
   function next() { if (canAdvance) goTo(slides[index + 1]); }
@@ -385,14 +491,14 @@ export function QuestionForm({ round, hidden = false, collapsed, onToggleCollaps
 
   return <>
     <style>{questionCss}</style>
-    <form className="kq-strip" aria-label="Questions from the agent" hidden={hidden} aria-hidden={hidden || undefined} onSubmit={submit}>
+    <form ref={stripRef} className="kq-strip" aria-label="Questions from the agent" hidden={hidden} aria-hidden={hidden || undefined} onSubmit={submit}>
       <button type="button" className="kq-header" aria-expanded={panelVisible} aria-controls={bodyId} onClick={toggle}>
         <span className="kq-icon"><QuestionGlyph /></span>
         <span className="kq-title">Questions from the agent</span>
         <span className="kq-progress" aria-live="polite">{index + 1} / {slides.length}</span>
         <span className="kq-chevron" data-open={panelVisible}><Chevron up={panelVisible} /></span>
       </button>
-      {panelVisible && <div className="kq-panel" id={bodyId} onPaste={event => {
+      {panelVisible && <div className="kq-panel" id={bodyId} {...(overflow.panel ? { tabIndex: 0, role: 'group', 'aria-label': 'Question details' } : {})} onPaste={event => {
         // Paste belongs to the whole panel, not only its body: a file pasted while the
         // attach control or a footer button has focus still reaches the active slide.
         // Pasted text stays text, and a surface that is submitting or dismissing takes
@@ -403,48 +509,53 @@ export function QuestionForm({ round, hidden = false, collapsed, onToggleCollaps
         if (disabled) return;
         attach(active, picked);
       }}>
-        <div className="kq-scroll">
-          {round.answered && <p className="kq-status" role="status">This round has been answered in the conversation.</p>}
-          {entry ? <section className="kq-slide" aria-labelledby={headingId}>
-            {entry.page.context && <div className="kq-context"><Markdown text={entry.page.context} /></div>}
-            <div className="kq-question-head">
-              <div ref={headingRef} id={headingId} role="heading" aria-level={3} tabIndex={-1} className="kq-question"><Markdown text={entry.page.question} /></div>
-              {entry.page.weight && <span className={'kq-weight kq-weight-' + entry.page.weight}>{WEIGHT_LABELS[entry.page.weight]}</span>}
-            </div>
-            {entry.page.model_lean && <p className="kq-lean">I lean toward <strong>{entry.page.model_lean}</strong>{entry.page.model_lean_reason ? ' — ' + entry.page.model_lean_reason : ''}</p>}
-            {entry.page.type === 'freetext'
-              ? <label className="kq-field">Your answer
-                <textarea className="kq-input" aria-label="Your answer" value={answer.text} disabled={disabled} onChange={event => changeAnswer(() => draft.setText(entry.callId, 'text', event.target.value))} />
+        <div className="kq-body">
+          <div className="kq-scroll" {...(overflow.body ? { tabIndex: 0, role: 'group', 'aria-label': 'Question details' } : {})}>
+            {round.answered && <p className="kq-status" role="status">This round has been answered in the conversation.</p>}
+            {entry ? <section className="kq-slide" aria-labelledby={headingId}>
+              {entry.page.context && <div className="kq-context"><Markdown text={entry.page.context} /></div>}
+              <div className="kq-question-head">
+                <div ref={headingRef} id={headingId} role="heading" aria-level={3} tabIndex={-1} className="kq-question"><Markdown text={entry.page.question} /></div>
+                {entry.page.weight && <span className={'kq-weight kq-weight-' + entry.page.weight}>{WEIGHT_LABELS[entry.page.weight]}</span>}
+              </div>
+              {entry.page.model_lean && <p className="kq-lean">I lean toward <strong>{entry.page.model_lean}</strong>{entry.page.model_lean_reason ? ' — ' + entry.page.model_lean_reason : ''}</p>}
+              {entry.page.type === 'freetext'
+                ? <label className="kq-field">Your answer
+                  <textarea className="kq-input" aria-label="Your answer" value={answer.text} disabled={disabled} onChange={event => changeAnswer(() => draft.setText(entry.callId, 'text', event.target.value))} />
+                </label>
+                : <ChoiceOptions
+                    prefix={prefix}
+                    callId={entry.callId}
+                    type={entry.page.type}
+                    options={(entry.page.options ?? []).map(option => ({ title: option.title, description: option.description }))}
+                    selected={answer.choices}
+                    disabled={disabled}
+                    focus={optionFocus}
+                    lean={entry.page.model_lean}
+                    other={{ text: answer.other, active: otherActive }}
+                    onFocus={focusOption}
+                    onSelect={choose}
+                    onOtherText={value => changeAnswer(() => draft.setText(entry.callId, 'other', value))}
+                  />}
+              <label className="kq-field">Notes for this answer
+                <textarea className="kq-input" aria-label="Notes for this answer" value={answer.notes} disabled={disabled} onChange={event => changeAnswer(() => draft.setText(entry.callId, 'notes', event.target.value))} />
               </label>
-              : <ChoiceOptions
-                  prefix={prefix}
-                  callId={entry.callId}
-                  type={entry.page.type}
-                  options={(entry.page.options ?? []).map(option => ({ title: option.title, description: option.description }))}
-                  selected={answer.choices}
-                  disabled={disabled}
-                  focus={optionFocus}
-                  lean={entry.page.model_lean}
-                  other={{ text: answer.other, active: otherActive }}
-                  onFocus={focusOption}
-                  onSelect={choose}
-                  onOtherText={value => changeAnswer(() => draft.setText(entry.callId, 'other', value))}
-                />}
-            <label className="kq-field">Notes for this answer
-              <textarea className="kq-input" aria-label="Notes for this answer" value={answer.notes} disabled={disabled} onChange={event => changeAnswer(() => draft.setText(entry.callId, 'notes', event.target.value))} />
-            </label>
-            {entry.page.answers_affect_followup && <p className="kq-hint">Your answer here will shape follow-up questions.</p>}
-          </section> : <section className="kq-slide" aria-labelledby={headingId}>
-            <div ref={headingRef} id={headingId} role="heading" aria-level={3} tabIndex={-1} className="kq-question">Additional Notes</div>
-            {round.pages.length === 0 && <p className="kq-hint">Waiting for question pages.</p>}
-            <textarea className="kq-input" aria-label="Additional Notes" placeholder="Anything else the agent should know?" value={value.generalNotes} disabled={disabled} onChange={event => changeAnswer(() => draft.setGeneralNotes(event.target.value))} />
-            {newPage && <div className="kq-new-page" role="status">
-              <span>New question received.</span>
-              <button type="button" className="kq-secondary" onClick={() => goTo({ kind: 'page', callId: newPage.callId })}>Answer new question</button>
-            </div>}
-          </section>}
-          {current.error && <p className="kq-error" role="alert">{current.error}</p>}
-          {current.dismissError && <p className="kq-error" role="alert">{current.dismissError}</p>}
+              {entry.page.answers_affect_followup && <p className="kq-hint">Your answer here will shape follow-up questions.</p>}
+            </section> : <section className="kq-slide" aria-labelledby={headingId}>
+              <div ref={headingRef} id={headingId} role="heading" aria-level={3} tabIndex={-1} className="kq-question">Additional Notes</div>
+              {round.pages.length === 0 && <p className="kq-hint">Waiting for question pages.</p>}
+              <textarea className="kq-input" aria-label="Additional Notes" placeholder="Anything else the agent should know?" value={value.generalNotes} disabled={disabled} onChange={event => changeAnswer(() => draft.setGeneralNotes(event.target.value))} />
+              {newPage && <div className="kq-new-page" role="status">
+                <span>New question received.</span>
+                <button type="button" className="kq-secondary" onClick={() => goTo({ kind: 'page', callId: newPage.callId })}>Answer new question</button>
+              </div>}
+            </section>}
+            {current.error && <p className="kq-error" role="alert">{current.error}</p>}
+            {current.dismissError && <p className="kq-error" role="alert">{current.dismissError}</p>}
+          </div>
+          {/* The cue sits on the body's lower edge, out of its flow: the question is still
+              below the visible body, and the person has not reached the end. */}
+          <MoreBelow visible={overflow.moreBelow} />
         </div>
         {/* A failed selection stays visible above a long slide, and its two ways out
             live beside the message rather than inside the slide. */}

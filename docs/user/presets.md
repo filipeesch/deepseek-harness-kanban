@@ -16,7 +16,13 @@ An explicit board preset wins, the host default stays selectable, and existing b
 
 **Kanban Workflow Architect** (`kanban-workflow-architect`) designs and manages workflows. Select it for a new ordinary DSH chat to create or revise one or more related boards; board administration is intentionally unavailable from task conversations. It includes developer tools, but its role is workflow architecture and management, not continuous card execution.
 
-The agent interviews you in short `decision_request` rounds, discusses in your language, and writes workflows in English unless asked otherwise. Before applying changes it requests approval of a concise architecture and impact summary; complete YAML is available on request. It can design handoffs, request and result exchanges, and parent-child coordination across boards, while explaining which parts are agent protocols rather than native scheduling guarantees.
+The agent interviews you in short `decision_request` rounds about the design, including alternate paths, rework, and routing conditions. It discusses in your language and writes workflows in English unless asked otherwise.
+
+Before saving, it presents the concrete stage-and-route plan: each stage and each transition with its origin, destination, and trigger or condition. For an edit it separates additions, changes, and removals from what it keeps, including changed exits and a changed default destination. You approve that plan once in chat; it saves only what the plan covers and realigns before any material change to it. Complete YAML is available on request.
+
+It also reviews the diagram without being asked. A new workflow is laid out as a whole so the main path reads clearly and branches and rework stay distinct; an edit places only the new stages and their connections and leaves the existing authored layout alone unless the plan covers a change. A diagram preview is shown only when you ask for one.
+
+It can design handoffs, request and result exchanges, and parent-child coordination across boards, while explaining which parts are agent protocols rather than native scheduling guarantees.
 
 Its progressive skill ships with the plugin and directs the agent to current installed tools and relevant references before designing changes: [workflow design skill](<../../presets/skills/kanban-workflow-design/SKILL.md>).
 

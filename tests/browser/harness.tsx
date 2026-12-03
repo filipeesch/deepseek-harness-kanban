@@ -392,6 +392,50 @@ function StageRowsScenario() {
   </div>;
 }
 
+/**
+ * Deterministic explanation fixtures for the scroll lane. The long one is far taller
+ * than any docked body, so the body overflows at every captured size, and it keeps
+ * Markdown structure (a heading, paragraphs, a list, and emphasis) so the rendered
+ * height is the renderer's own.
+ */
+const LONG_CONTEXT = [
+  '## What is being decided',
+  '',
+  'We need to choose how to release the new search experience. The change only affects how results are ranked; saved searches keep working exactly as they do today.',
+  '',
+  'A small group of early users tried the feature. They found relevant results more quickly, but their feedback did not cover every search category or every connection speed.',
+  '',
+  '### Trade-offs',
+  '',
+  '- **Gradual rollout.** We watch the response before everyone sees it, and some users keep the previous ranking for a while.',
+  '- **Rollout to everyone.** The experience stays consistent and feedback is easier to compare, but an issue would reach more people before we could roll back.',
+  '',
+  'Support can review reports from either rollout. A limited rollout is easier to investigate at first because fewer sessions are affected.',
+  '',
+  'The release can be rolled back without a data migration, so the remaining question is how much initial exposure we are comfortable with.',
+  '',
+  'If we start with a small group, we first need to decide how to choose that group so it represents different search habits and devices without leaving out frequent users.',
+  '',
+  'During the trial, support will separate reports about result quality from reports about latency so each one can be investigated independently.',
+  '',
+  'The previous release changed only the empty state, and its rollout plan is not a precedent here: this change moves the ranking every result list uses.',
+  '',
+  'If we choose a small group, we also need a rule for when the group stops being representative, and that rule should be written before the trial starts.',
+  '',
+  'The quality signal is the share of searches that end in a click on a result; the risk signal is the number of searches that end without any interaction.',
+  '',
+  'Both signals are already recorded today, so the trial needs no new instrumentation and no change to how we store search history.',
+  '',
+  'The assistance team asked for a week of notice before any change reaches everyone, so they can review the reporting and prepare the answers for the most common questions.',
+  '',
+  'The documentation for saved searches does not change in either case, because the feature keeps the same behavior and the same settings.',
+  '',
+  'A rollback is one configuration change and takes less than a minute, so the plan we choose now is easy to reverse if the signals look wrong.',
+  '',
+  'In either case, we will review search quality and response times before deciding whether to keep the new ranking.',
+].join(String.fromCharCode(10));
+const SHORT_CONTEXT = 'The review left one finding, and the next stage starts with it.';
+
 const questionCase = new URLSearchParams(window.location.search).get('case') ?? 'default';
 const round: QuestionRound = {
   id: 'round-1', sessionId: 'session-1', turnId: '1', complete: true, answered: false,
@@ -399,7 +443,8 @@ const round: QuestionRound = {
 };
 const secondPage: RoundPage = { callId: 'call-2', sequence: 1, page: { question: 'Which **theme** should we use?', type: 'freetext' } };
 function QuestionScenario() {
-  const [value, setValue] = useState<QuestionRound>(() => ({ ...round, complete: questionCase !== 'waiting' && questionCase !== 'new-page' }));
+  const outOfOrder = questionCase === 'out-of-order-page';
+  const [value, setValue] = useState<QuestionRound>(() => ({ ...round, pages: outOfOrder ? [secondPage] : round.pages, complete: !outOfOrder && questionCase !== 'waiting' && questionCase !== 'new-page' }));
   const [hidden, setHidden] = useState(questionCase === 'hidden');
   const storedDraft: StoredQuestionDraft | undefined = questionCase === 'draft' || questionCase === 'files' ? {
     answers: { 'call-1': { choices: ['Local'], text: '', other: '', notes: 'Restored from the host.' } },
@@ -430,6 +475,10 @@ function QuestionScenario() {
     }} onDismiss={() => {}} />
     {reply !== null && <output data-testid="answer-reply" data-files={reply.files.join(',')}>{reply.text}</output>}
     {questionCase === 'new-page' && <button type="button" onClick={() => setValue(previous => ({ ...previous, pages: [...previous.pages, secondPage] }))}>Add page</button>}
+    {outOfOrder && <>
+      <input aria-label="Conversation composer" />
+      <button type="button" onClick={() => setValue(previous => ({ ...previous, pages: [round.pages[0]!, secondPage] }))}>Deliver earlier page</button>
+    </>}
   </div>;
 }
 
@@ -597,6 +646,10 @@ function FeedStatusScenario() {
 /** A task card and the gate strip, both bound to one real decision window. */
 function DecisionScenario() {
   const long = query.get('long') === '1';
+  // The scroll fixtures state their own explanation: long, short, or none at all.
+  const decisionContextCase = query.get('dcontext');
+  const questionContextCase = query.get('qcontext');
+  const questionPages = Math.max(1, Number(query.get('qpages') ?? '1'));
   const withQuestion = query.get('question') === '1';
   const fileCount = Number(query.get('files') ?? '0');
   const noScope = query.get('noscope') === '1';
@@ -615,20 +668,25 @@ function DecisionScenario() {
     const next = structuredClone(harness.snapshot());
     const hub = next.state.hubs[0]!;
     const board = hub.boards[0]!;
-    const decision = long
-      ? {
-        question: 'How should this proceed?',
-        context: Array.from({ length: 6 }, () => 'The review left findings that need a decision before shipping.').join(String.fromCharCode(10) + String.fromCharCode(10)),
-        options: Array.from({ length: 12 }, (_value, index) => ({ id: 'option-' + (index + 1), title: 'Option ' + (index + 1), description: 'Send it to stage ' + (index + 1) + '.', to: 'review' })),
-      }
-      : {
-        question: 'How should this proceed?',
-        context: 'The review left findings.',
-        options: [
+    const decisionContext = decisionContextCase === 'none'
+      ? undefined
+      : decisionContextCase === 'long'
+        ? LONG_CONTEXT
+        : decisionContextCase === 'short'
+          ? SHORT_CONTEXT
+          : long
+            ? Array.from({ length: 6 }, () => 'The review left findings that need a decision before shipping.').join(String.fromCharCode(10) + String.fromCharCode(10))
+            : 'The review left findings.';
+    const decision = {
+      question: 'How should this proceed?',
+      ...(decisionContext === undefined ? {} : { context: decisionContext }),
+      options: long
+        ? Array.from({ length: 12 }, (_value, index) => ({ id: 'option-' + (index + 1), title: 'Option ' + (index + 1), description: 'Send it to stage ' + (index + 1) + '.', to: 'review' }))
+        : [
           { id: 'ship', title: 'Ship it', description: 'Send it to done.', to: 'done' },
           { id: 'fix', title: 'Fix it', to: 'review' },
         ],
-      };
+    };
     board.workflow = { name: 'Gated', initialColumnId: 'gate', columns: [
       { id: 'gate', name: 'Gate', decision },
       { id: 'review', name: 'Review' },
@@ -675,13 +733,28 @@ function DecisionScenario() {
   const [reply, setReply] = useState<{ text: string; files: string[] } | null>(null);
   // One question round by default; ?rounds=N stacks N rounds so the dock and the seat
   // can be exercised with more than one block waiting above the composer.
-  const questionRounds = useMemo<QuestionRound[]>(() => Array.from({ length: Math.max(1, Number(query.get('rounds') ?? '1')) }, (_value, index) => ({
-    ...round,
-    id: 'round-dock-' + index,
-    turnId: String(index + 1),
-    sessionId: 's-decision',
-    pages: [{ ...round.pages[0]!, callId: index === 0 ? 'call-1' : 'call-' + (index + 1), page: { ...round.pages[0]!.page, question: index === 0 ? 'Which **storage** should we use?' : 'Follow-up question ' + (index + 1) } }],
-  })), []);
+  const questionRounds = useMemo<QuestionRound[]>(() => {
+    const first = round.pages[0]!;
+    const context = questionContextCase === 'long' ? LONG_CONTEXT : questionContextCase === 'short' ? SHORT_CONTEXT : undefined;
+    return Array.from({ length: Math.max(1, Number(query.get('rounds') ?? '1')) }, (_value, index) => ({
+      ...round,
+      id: 'round-dock-' + index,
+      turnId: String(index + 1),
+      sessionId: 's-decision',
+      // A page count lets the lane drive Next and Back, and the explanation case gives
+      // every page of every round the same deterministic body.
+      pages: Array.from({ length: questionPages }, (_page, pageIndex) => ({
+        ...first,
+        callId: 'call-' + (index + 1) + (pageIndex === 0 ? '' : '-' + (pageIndex + 1)),
+        sequence: pageIndex,
+        page: {
+          ...first.page,
+          ...(context === undefined ? {} : { context }),
+          question: pageIndex > 0 ? 'Follow-up page ' + (pageIndex + 1) : index === 0 ? 'Which **storage** should we use?' : 'Follow-up question ' + (index + 1),
+        },
+      })),
+    }));
+  }, []);
   const [openRounds, setOpenRounds] = useState<Record<string, boolean>>({});
   const questionDraft = fileCount === 0 ? undefined : {
     answers: { 'call-1': { choices: [], text: '', other: '', notes: '' } },
@@ -705,6 +778,19 @@ function DecisionScenario() {
     '--dsh-composer-dock-inset': '8px',
     '--dsh-composer-card-max-width': '720px',
   } as React.CSSProperties;
+  // A host may render the dock slot through a wrapper that creates no box of its own;
+  // the seat must still find the strips behind it. This switch reproduces that shape.
+  const nestedDockSlot = query.get('nested') === '1';
+  const dockEntries = <>
+    {dockOpen && <DecisionDock sessionId="s-decision" api={api} controller={controller} />}
+    {dockOpen && withQuestion && questionRounds.map((value, index) => {
+      // The oldest round is expanded; every round that arrives later starts collapsed.
+      const open = openRounds[value.id] ?? index === 0;
+      return <DockStrip key={value.id} visible={query.get('submitted') !== '1'}>
+        <QuestionForm round={value} collapsed={!open} onToggleCollapsed={() => setOpenRounds(previous => ({ ...previous, [value.id]: !open }))} {...(index === 0 && questionDraft !== undefined ? { storedDraft: questionDraft } : {})} {...(fileCount === 0 ? {} : { files: { save: async (file: { name: string; bytes: number }) => ({ id: 'picked-' + file.name, name: file.name, bytes: file.bytes }), load: async () => 'YWJj' } })} onSubmit={(text: string, files: readonly { name: string }[]) => setReply({ text, files: files.map(file => file.name) })} onDismiss={() => {}} />
+      </DockStrip>;
+    })}
+  </>;
   const content = <div data-scroll-body="" style={{ flex: '1 1 auto', minHeight: 0, overflow: 'auto', display: 'flex', flexDirection: 'column' }}>
     <div data-transcript="" style={{ flex: '1 0 auto', padding: 16 }}>
       <div style={{ display: 'grid', gap: 18, alignContent: 'start', width: 560 }}>
@@ -717,14 +803,7 @@ function DecisionScenario() {
     <div data-composer-seat="" style={{ position: 'sticky', bottom: 0, zIndex: 9, willChange: 'transform', flex: 'none', display: 'flex', flexDirection: 'column' }}>
       {/* The host nests the entries and the composer card in one stack inside the sticky seat. */}
       <div data-composer-stack="" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-      {dockOpen && <DecisionDock sessionId="s-decision" api={api} controller={controller} />}
-      {dockOpen && withQuestion && questionRounds.map((value, index) => {
-        // The oldest round is expanded; every round that arrives later starts collapsed.
-        const open = openRounds[value.id] ?? index === 0;
-        return <DockStrip key={value.id} visible={query.get('submitted') !== '1'}>
-          <QuestionForm round={value} collapsed={!open} onToggleCollapsed={() => setOpenRounds(previous => ({ ...previous, [value.id]: !open }))} {...(index === 0 && questionDraft !== undefined ? { storedDraft: questionDraft } : {})} {...(fileCount === 0 ? {} : { files: { save: async (file: { name: string; bytes: number }) => ({ id: 'picked-' + file.name, name: file.name, bytes: file.bytes }), load: async () => 'YWJj' } })} onSubmit={(text: string, files: readonly { name: string }[]) => setReply({ text, files: files.map(file => file.name) })} onDismiss={() => {}} />
-        </DockStrip>;
-      })}
+      {nestedDockSlot ? <div data-host-dock-slot="" style={{ display: 'contents' }}>{dockEntries}</div> : dockEntries}
       <div data-composer-stand-in="" style={{ boxSizing: 'border-box', width: 'calc(100% - 2 * var(--dsh-composer-side-clearance))', maxWidth: 'var(--dsh-composer-card-max-width)', margin: '0 auto', border: '1px solid var(--dsw-alias-border-l2,CanvasText)', borderRadius: 10, padding: '12px 14px', minHeight: composerHeight, opacity: 0.75 }}>
         <textarea data-composer-input="" aria-label="Message" placeholder="Message or run a task" style={{ display: 'block', width: '100%', minHeight: 64, border: 0, background: 'transparent', color: 'inherit', font: 'inherit', resize: 'none', padding: 0 }} />
       </div>
