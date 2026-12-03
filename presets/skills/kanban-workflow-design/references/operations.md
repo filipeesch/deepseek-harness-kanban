@@ -17,18 +17,18 @@ Start with a bounded check: `cordis_inspect_list` and its Host Tool provider for
 - `validate_workflow`: review a document exactly as a write would.
 - `diff_published_board`: the board against the last applied team version.
 
-Also read project scope, model, revision, sharing, and affected tasks; a bounded `list_cards` proves nothing about the rest. Preserve occupied IDs and pending transition references: generic YAML writes do not migrate tasks.
+Also read project scope, model, revision, sharing, and affected tasks. Preserve occupied IDs and pending transition references: generic YAML writes do not migrate tasks.
 
 Board administration rejects task-owned chat, including descendants. Task creation and text editing need explicit requests; never create cards, notes, or team files for tracking.
 
 ## Apply an approved change
 
 1. `create_board` accepts a complete document; omission uses the default uninstructed flow.
-2. Prefer `set_stage_prompt`, `set_stage_routes`, `set_stage_script`, `set_stage_decision`, `set_layout`, `add_stage`, and `remove_stage`: each rewrites only what it names and keeps every other authored character, comments included. The script and decision writers edit their blocks in parts.
+2. Prefer `set_stage_prompt`, `set_stage_routes`, `set_stage_script`, `set_stage_decision`, `set_layout`, `add_stage`, and `remove_stage`: each rewrites only what it names and keeps every other authored character, comments included.
 3. `update_board` renames or replaces the whole document, preserving unrelated model, keys, layout, descriptions, and comments when the replacement keeps them.
-4. Every write accepts `expect_sha256` (refuse unless stored bytes match), `dry_run` (same report, nothing saved), and `detail` (`summary` by default). The result names the stored digest; trust it over re-reading.
+4. Every write accepts `expect_sha256` (refuse unless the composed document matches that digest), `dry_run` (same report, nothing saved), and `detail` (`summary` by default). A dry review returns its candidate's digest, so a reviewed candidate saves unchanged; trust the reported digest over re-reading.
 5. Read the report: changed stages and field names, graph warnings, each scripted stage's board-level authorization once, affected cards, instruction sizes. `detail: full` adds field values. A refusal saves nothing.
-6. `edit_board_yaml` may scope each edit to a stage and field, disambiguating identical text across stages. A failure names the failing edit index, occurrence lines and stages, and the closest authored line.
+6. `edit_board_yaml` may scope each edit to a stage and field, disambiguating identical text across stages. A failure names the edit index, occurrence lines and stages, and the closest authored line.
 7. A stale Hub revision is not fatal for a composed write, which is reapplied when every anchor matches; a whole-document replacement is refused, naming the current revision.
 8. Re-read saved content and verify model, layout, and identities. `revert_board` restores a retained revision as a new one.
 

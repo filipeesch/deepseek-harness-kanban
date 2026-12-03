@@ -385,7 +385,7 @@ describe('workflow architect authoring guidance', () => {
     expect(persona).toContain('changed exit, instruction, or default destination');
     expect(skill).toContain('changed exit of an existing stage');
     expect(persona).toContain('Remove or realign any candidate behavior outside the plan');
-    expect(skill).toContain('material routing change outside it');
+    expect(skill).toContain('Remove an unexplained change or renew confirmation');
   });
 
   it('reviews the whole diagram for a new workflow and previews only on request', async () => {
@@ -395,7 +395,7 @@ describe('workflow architect authoring guidance', () => {
     expect(persona).toContain('diagram preview only when asked');
     expect(skill).toContain('without waiting for a layout request');
     expect(skill).toContain('For a new workflow, review the whole unsaved drawing');
-    expect(skill).toContain('Show a preview only on request');
+    expect(skill).toContain('for a requested preview only');
   });
 
   it('limits an edit to new stages and preserves existing authored layout', async () => {
@@ -406,6 +406,33 @@ describe('workflow architect authoring guidance', () => {
     expect(skill).toContain('Preserve existing authored layout');
     expect(skill).toContain('An instruction-only edit writes no layout');
     expect(skill).toContain('never create a temporary board');
+  });
+
+  it('allows a single question page or none when the design is settled', async () => {
+    const { skill } = await guidance();
+    expect(skill).toMatch(/a single page when one material question remains/);
+    expect(skill).toMatch(/none when everything is settled/);
+    // The reviewed minimum alone fails these cases, so it must not stand as written.
+    expect(skill).not.toContain('for 3–5 useful pages per turn, then');
+  });
+
+  it('requires a plan comparison and the reviewed candidate digest, separate from structural review', async () => {
+    const { skill, operations } = await guidance();
+    expect(skill).toContain('Compare the actual candidate with the approved inventory');
+    expect(skill).toContain('a redirect to a valid existing stage or a changed default destination is still a difference');
+    expect(skill).toContain('`validate_workflow` checks structure only');
+    expect(skill).toContain('quote the reviewed candidate digest');
+    expect(operations).toContain('refuse unless the composed document matches that digest');
+    expect(operations).toContain('A dry review returns its candidate\'s digest');
+  });
+
+  it('measures edits with the non-preview geometry tool and reserves rendering for requested previews', async () => {
+    const { persona, skill } = await guidance();
+    expect(skill).toContain("Measure an edit's unsaved candidate with `layout_metrics`");
+    expect(skill).toContain('for a requested preview only');
+    expect(skill).toContain('never create a temporary board');
+    expect(persona).toContain('Never change routing to improve the picture');
+    expect(persona).toContain('show a diagram preview only when asked');
   });
 
   it('states the real-board constraint of the geometry tools and the boardless fallback', async () => {
@@ -450,6 +477,12 @@ columns:
     allowed_transitions: []
     position: {x: 1200, y: 0}
     size: {width: 280, height: 180}
+connections:
+  - from: review
+    to: build
+    source: {side: left, at: 2}
+    segments:
+      - {axis: x, offset: 24}
 `;
 
 type ToolFixture = Awaited<ReturnType<typeof fixture>> & { tools: ToolDefinition[] };
@@ -563,5 +596,56 @@ describe('workflow architect authoring scenarios', () => {
     expect(parsedAfter.columns.map(column => column.position)).toEqual(parsedBefore.columns.map(column => column.position));
     expect(parsedAfter.columns.map(column => column.size)).toEqual(parsedBefore.columns.map(column => column.size));
     expect(parsedAfter.connections).toEqual(parsedBefore.connections);
+  });
+
+  it('identifies a structurally valid route the approved plan does not include', async () => {
+    const f = await toolFixture();
+    // The route inventory agreed in conversation. This comparison models the
+    // guidance's pre-save plan check; the shipped instruction is the only guard.
+    const approved: Record<string, string[]> = { intake: ['build'], build: ['review'], review: ['build', 'done'], done: [] };
+    const redirect = DELIVERY.replace('      - to: done', '      - to: intake');
+    const structural = await runTool(f, 'validate_workflow', { yaml: redirect });
+    expect(structural.valid).toBe(true);
+    expect(structural.problems).toEqual([]);
+    const differences = parseWorkflow(redirect).columns.flatMap(column => {
+      const expected = approved[column.id] ?? [];
+      const actual = (column.allowedTransitions ?? []).map(rule => rule.to);
+      return expected.join(',') === actual.join(',') ? [] : [{ stage: column.id, expected, actual }];
+    });
+    expect(differences).toEqual([{ stage: 'review', expected: ['build', 'done'], actual: ['build', 'intake'] }]);
+  });
+
+  it('measures a scoped layout candidate without writing and applies it without moving existing geometry', async () => {
+    const f = await toolFixture();
+    const boardId = await boardWith(f, DELIVERY);
+    const before = await authoredBoard(f, boardId);
+    const connectionsBefore = parseWorkflow(before).connections;
+    expect(connectionsBefore).toHaveLength(1);
+    const untouched = ['intake', 'build', 'review', 'done'];
+    const blocks = new Map(await Promise.all(untouched.map(async id => [
+      id, (await runTool(f, 'get_stage', { board_id: boardId, stage_id: id })).yaml,
+    ] as const)));
+
+    // A cluttered candidate and its correction are both measured unsaved: no preview is attached.
+    const stageBlock = (y: number) => '  - id: verify\n    label: Verify\n    allowed_transitions: []\n    position: {x: 1200, y: ' + String(y) + '}\n    size: {width: 280, height: 180}\n  - id: done';
+    const clutteredMetrics = (await runTool(f, 'layout_metrics', { board_id: boardId, yaml: before.replace('  - id: done', stageBlock(0)), cards: 'empty' })).metrics;
+    expect(clutteredMetrics.problems).toContainEqual(expect.objectContaining({ kind: 'stages-overlap', stages: expect.arrayContaining(['done', 'verify']) }));
+    const correctedMetrics = (await runTool(f, 'layout_metrics', { board_id: boardId, yaml: before.replace('  - id: done', stageBlock(300)), cards: 'empty' })).metrics;
+    expect(correctedMetrics.problems.some((problem: { kind: string }) => problem.kind === 'stages-overlap')).toBe(false);
+    expect(await authoredBoard(f, boardId)).toBe(before);
+
+    // Apply the corrected candidate through scoped writes only.
+    expect((await runTool(f, 'add_stage', { board_id: boardId, after: 'review', stage_yaml: 'id: verify\nlabel: Verify\nallowed_transitions: []' })).saved).toBe(true);
+    expect((await runTool(f, 'set_layout', { board_id: boardId, positions: { verify: { x: 1200, y: 300 } }, sizes: { verify: { width: 280, height: 180 } } })).saved).toBe(true);
+    for (const id of untouched) {
+      expect((await runTool(f, 'get_stage', { board_id: boardId, stage_id: id })).yaml, id).toBe(blocks.get(id));
+    }
+    const applied = parseWorkflow(await authoredBoard(f, boardId));
+    expect(applied.connections).toEqual(connectionsBefore);
+    const verify = applied.columns.find(column => column.id === 'verify');
+    expect(verify?.position).toEqual({ x: 1200, y: 300 });
+    expect(verify?.size).toEqual({ width: 280, height: 180 });
+    // The saved drawing measures exactly like the measured candidate.
+    expect((await runTool(f, 'layout_metrics', { board_id: boardId, cards: 'empty' })).metrics).toEqual(correctedMetrics);
   });
 });
