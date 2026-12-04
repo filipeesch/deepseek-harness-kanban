@@ -863,7 +863,8 @@ describe('responsive board opening', () => {
     next.conversationAttention = { ...next.conversationAttention, s2: { running: false, background: [], unread: true, awaitingReply: false, failed: false, pending: NO_PENDING_USER_WORK } };
     act(() => { mock.publish(next); });
     const tab = await screen.findByRole('tab', { name: /Unread messages/ });
-    expect(tab.getAttribute('title')).toBe('s2');
+    // The tab's own tooltip gains the fact with the publication, alongside its title.
+    expect(tab.getAttribute('title')).toBe('s2 — Unread messages');
   });
 
   it('asks the host to resolve the opened drawer task first', async () => {

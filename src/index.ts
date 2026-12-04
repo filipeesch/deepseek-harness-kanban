@@ -47,7 +47,10 @@ import { boardAllowlistFor } from './host/board-policy-source.js';
 import { CONFINED_START_PRESET_IDS, createConfinedStartPin } from './host/preset-readonly.js';
 import { KanbanError } from './shared/errors.js';
 import { registerTaskContextInjection } from './host/task-context.js';
+import { registerStageNotice } from './host/stage-notice.js';
+import { registerQuestionNotice } from './host/question-notice.js';
 import { registerScriptedHandoffInjection } from './host/scripted-handoff.js';
+import { registerHeldMessageBatch } from './host/held-message-batch.js';
 import { createSessionHistory } from './host/session-history.js';
 import { HubTeamSkills } from './host/hub-skills/mount.js';
 import { resolveHubSkillScope, type HubSkillLineageFacts } from './host/hub-skill-scope.js';
@@ -240,6 +243,23 @@ export async function apply(ctx:Context):Promise<void>{
  const teamFiles=new TeamFiles({store:hubId=>sharing.service.fileStoreFor(hubId),exclusive:(hubId,operation)=>sharing.service.exclusive(hubId,operation)},{onWrite:hubId=>teamFileWritten(hubId)});
  const sessionModels=createSessionModelPort(ctx);
  const sessionPresets=createSessionPresetPort(ctx);
+ // What this host reports about agents, read once per workflow review. An unavailable
+ // roster or catalog is unknown, never an unavailable preset, so no warning is invented.
+ const agentAvailability=async():Promise<import('./domain/workflow-warnings.js').AgentAvailability|undefined>=>{
+  let presets: readonly string[];
+  try{
+   const service=ctx.get('agentPresets') as {list?:()=>Promise<ReadonlyArray<{id?:unknown}>>|ReadonlyArray<{id?:unknown}>}|undefined;
+   const rows=service?.list===undefined?undefined:await service.list();
+   if(rows===undefined)return undefined;
+   presets=rows.flatMap(row=>typeof row.id==='string'?[row.id]:[]);
+  }catch{return undefined;}
+  let routes: Set<string>;
+  try{
+   const catalog=await sessionModels.catalog();
+   routes=new Set(catalog.providers.flatMap(provider=>provider.models.map(model=>provider.id+'/'+model.id)));
+  }catch{return {presets};}
+  return {presets,model:selection=>routes.has(selection.provider+'/'+selection.model)};
+ };
  // The board's tool policy needs the app's task lookup, and the app needs the
  // policy port. One deferred hop keeps the dependency one-directional.
  let applyBoardToolPolicy:(sessionId:string)=>Promise<void>=async()=>undefined;
@@ -247,8 +267,12 @@ export async function apply(ctx:Context):Promise<void>{
  // scripted lease both live under the DSH profile, outside every project checkout.
  const profile=ctx.get('profileContext') as {readonly dir:string}|undefined;
  const scriptedLease=profile&&isAbsolute(profile.dir)?createScriptedLease(join(profile.dir,'kanban-private','scripted')):undefined;
- const app=new KanbanApp(hubs,native.sessions,new GitAdapter(native.executor),{signal:lifetime.signal,...(scriptedLease===undefined?{}:{scriptedLease}),...(profile&&isAbsolute(profile.dir)?{taskAttachments:new TaskAttachmentStore(join(profile.dir,"kanban-private","attachments")),answerAttachments:new TaskAttachmentStore(join(profile.dir,"kanban-private","answer-files"))}:{}),models:sessionModels,presets:sessionPresets,turnBoundary:{boundary:id=>{const agent=ctx.agents.get(SessionId(id));return agent?ctx.agents.turnBoundaryOf(agent.session):undefined;}},tools:{apply:sessionId=>applyBoardToolPolicy(sessionId)},mcpServers:()=>{const manager=ctx.get('mcpManager') as {list?:()=>ReadonlyArray<{name:string}>}|undefined;try{return manager?.list?.().map(server=>server.name)??[];}catch{return [];}},report,revisions,history:async id=>(await history.read(id,{signal:lifetime.signal})).events,questionStore:questions.storage,questionDraftStore:questions.drafts,probe:native.probe,sharing:sharing.service,sharingAuth:sharing.auth,localDrive:sharing.discovery,scheduler:sharing.scheduler,teamFiles},native.workspaces);
- // Hub skills ride the native DSH skill registry: one provider per conversation,
+ const taskMessageDelivery=createNativeTaskMessageDelivery(ctx,history);
+ // The batch admission needs the app's locator and the app's admission needs the batch's
+ // preparation. One holder closes the cycle: preparation is only requested after startup.
+ let heldBatch:import('./host/held-message-batch.js').HeldMessageBatch|undefined;
+ const app=new KanbanApp(hubs,native.sessions,new GitAdapter(native.executor),{signal:lifetime.signal,stageBatch:{prepare:async(taskId,columnId,sessionId,instructionId)=>heldBatch===undefined?'deliver':heldBatch.prepare(taskId,columnId,sessionId,instructionId),abandon:(taskId,columnId,sessionId)=>{heldBatch?.abandon(taskId,columnId,sessionId);}},...(scriptedLease===undefined?{}:{scriptedLease}),...(profile&&isAbsolute(profile.dir)?{taskAttachments:new TaskAttachmentStore(join(profile.dir,"kanban-private","attachments")),answerAttachments:new TaskAttachmentStore(join(profile.dir,"kanban-private","answer-files"))}:{}),models:sessionModels,presets:sessionPresets,taskMessageDelivery,turnBoundary:{boundary:id=>{const agent=ctx.agents.get(SessionId(id));return agent?ctx.agents.turnBoundaryOf(agent.session):undefined;}},tools:{apply:sessionId=>applyBoardToolPolicy(sessionId)},mcpServers:()=>{const manager=ctx.get('mcpManager') as {list?:()=>ReadonlyArray<{name:string}>}|undefined;try{return manager?.list?.().map(server=>server.name)??[];}catch{return [];}},report,revisions,agentAvailability,history:async id=>(await history.read(id,{signal:lifetime.signal})).events,questionStore:questions.storage,questionDraftStore:questions.drafts,probe:native.probe,sharing:sharing.service,sharingAuth:sharing.auth,localDrive:sharing.discovery,scheduler:sharing.scheduler,teamFiles},native.workspaces);
+// Hub skills ride the native DSH skill registry: one provider per conversation,
  // mounted in that agent's own scope and scoped to the Hub the conversation
  // actually belongs to. An unverifiable conversation contributes nothing.
  const hubSkillLineage=async(id:string):Promise<HubSkillLineageFacts|undefined>=>{
@@ -314,7 +338,7 @@ export async function apply(ctx:Context):Promise<void>{
   });
   ctx.effect(()=>()=>runtimeFiber.dispose(),'kanban.optionalScriptedRuntime');
  }
- const taskMessages=new InterCardMessaging({locateBySession:id=>app.locator.bySession(id),locate:id=>app.locator.byTask(id),prepare:id=>app.prepareMessageConversation(id),delivery:createNativeTaskMessageDelivery(ctx,history),activity:task=>app.taskActivity(task)});
+ const taskMessages=new InterCardMessaging({locateBySession:id=>app.locator.bySession(id),locate:id=>app.locator.byTask(id),prepare:id=>app.prepareMessageConversation(id),hold:(taskId,message)=>app.holdMessage(taskId,message),agentConversation:(taskId,agent)=>app.conversationForAgent(taskId,agent),delivery:taskMessageDelivery,activity:task=>app.taskActivity(task)});
  sharing.setNotify(()=>{app.sharingChanged();sharingChanged();});
  const scheduleRuns=new ScheduleRunRegistry({storage:schedules.storage,now:()=>new Date().toISOString(),onChange:()=>app.activityChanged(),report});
  const scheduleWatcher=new ScheduleArchiveWatcher({
@@ -363,9 +387,9 @@ export async function apply(ctx:Context):Promise<void>{
   runtime:()=>scheduleRuns.runtimeByHub(),
   modelCatalog:refresh=>sessionModels.catalog(refresh),
  });
- let offTools:(()=>void)|undefined;let offWire:(()=>void)|undefined;let offDownload:(()=>Promise<void>)|undefined;let offGuards:(()=>void)|undefined;let offContext:(()=>void)|undefined;let offHandoff:(()=>void)|undefined;let offSignals:(()=>void)|undefined;let offAdoption:(()=>void)|undefined;let offScheduleStatus:(()=>void)|undefined;let offBoardPolicy:(()=>void)|undefined;let offHubSkills:(()=>void)|undefined;
+ let offTools:(()=>void)|undefined;let offWire:(()=>void)|undefined;let offDownload:(()=>Promise<void>)|undefined;let offGuards:(()=>void)|undefined;let offContext:(()=>void)|undefined;let offStageNotice:(()=>void)|undefined;let offQuestionNotice:(()=>void)|undefined;let offHandoff:(()=>void)|undefined;let offHeldBatch:(()=>void)|undefined;let offSignals:(()=>void)|undefined;let offAdoption:(()=>void)|undefined;let offScheduleStatus:(()=>void)|undefined;let offBoardPolicy:(()=>void)|undefined;let offHubSkills:(()=>void)|undefined;
  ctx.effect(()=>async()=>{
-  lifetime.abort();offBoardPolicy?.();offHubSkills?.();offHubSkillWorkspace();await hubSkills.dispose();boardToolPolicy.dispose();offTools?.();offWire?.();void offDownload?.();offGuards?.();offContext?.();offHandoff?.();offSignals?.();offAdoption?.();offScheduleStatus?.();offSchedules();
+  lifetime.abort();offBoardPolicy?.();offHubSkills?.();offHubSkillWorkspace();await hubSkills.dispose();boardToolPolicy.dispose();offTools?.();offWire?.();void offDownload?.();offGuards?.();offContext?.();offStageNotice?.();offQuestionNotice?.();offHandoff?.();offHeldBatch?.();offSignals?.();offAdoption?.();offScheduleStatus?.();offSchedules();
   scheduleCoordinator.dispose();
   try{await scheduleCoordinator.settle();}finally{
    scheduleWatcher.dispose();
@@ -421,7 +445,16 @@ offTools=registerProductTools(ctx,app,taskMessages,{revisions,images:createWorkf
  offSignals=registerAttentionSignals(ctx,app);
  offGuards=registerTaskExecutionGuards(ctx,app.locator,app);
  offContext=registerTaskContextInjection(ctx,app.locator,{history,report,sharingView:hubId=>app.boards.sharingView(hubId),conversationFacts:id=>app.conversationFacts(id),attachments:task=>app.taskAttachmentPaths(task).map(entry=>({name:entry.attachment.name,bytes:entry.attachment.bytes,path:entry.path}))});
+ // Registered after the first-contact injection so the notice sees the context message it just prepended.
+ offStageNotice=registerStageNotice(ctx,app.locator,{history,report});
+ // The agent is told which rounds are open before it plans the step, so it neither repeats
+ // them nor treats a steering message as their answer.
+ offQuestionNotice=registerQuestionNotice(ctx,{rounds:id=>app.questions.getRounds(id)});
  offHandoff=registerScriptedHandoffInjection(ctx,{locateBySession:id=>app.locator.bySession(id),events:async id=>(await history.read(id)).events,reserve:(taskId,entryId,id)=>app.reserveScriptedHandoff(taskId,entryId,id),accept:(taskId,entryId,id)=>app.acceptScriptedHandoff(taskId,entryId,id),report});
+ // Registered last: it joins the held messages of a stage entry to the step that carries
+ // its instruction, so it sees the fully composed batch and places them right after it.
+ heldBatch=registerHeldMessageBatch(ctx,{locateBySession:id=>app.locator.bySession(id),events:async id=>(await history.read(id,{signal:lifetime.signal})).events,pending:agent=>[...agent.inbox.nextTurn,...agent.inbox.nextStep],release:(taskId,ids)=>app.finalizeHeldMessages(taskId,ids),releaseOthers:(taskId,columnId,sessionId)=>app.releaseSeparately(taskId,columnId,sessionId),retireEntry:(taskId,entryId)=>app.retireInstructionEntry(taskId,entryId),checkpoint:async id=>{const session=ctx.sessions.get(SessionId(id));if(session===undefined)throw new Error('The conversation is not live, so its record cannot be checkpointed.');return await ctx.sessions.flush(session);},report});
+ offHeldBatch=()=>{heldBatch?.dispose();heldBatch=undefined;};
  const adopter=new ForkAdopter({
   locate:sessionId=>{const located=app.locator.bySession(sessionId);return located===undefined?undefined:{hubId:located.hubId,taskId:located.task.id,effectiveCwd:located.task.effectiveCwd};},
   directory:sessionId=>native.sessions.directory(sessionId),

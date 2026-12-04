@@ -1,0 +1,10 @@
+<Journey id="stage-change-narrow" start="drawer" breakpoint="narrow" theme="dark">
+  <Tap target="main-tab" />
+  <ExpectVisible target="main-panel" visible={true} />
+  <Choose target="stage" value="review" />
+  <ExpectValue target="stage" value="review" />
+  <ExpectVisible target="main-panel" visible={true} />
+  <ExpectVisible target="review-panel" visible={false} />
+  <Tap target="review-tab" />
+  <ExpectVisible target="review-panel" visible={true} />
+</Journey>

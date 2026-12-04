@@ -9,6 +9,7 @@ import type { RemoteStreamHandle } from '@deepseek-ai/dsh-typert-protocol';
 import type { SessionReference } from '@deepseek-ai/dsh-api-session-controller/client';
 import type { StoredEntry } from '@deepseek-ai/dsh-client-ui-slots';
 import type { FullHostSnapshot, HostSnapshot, QuestionFeedFrame, QuestionRound, StoredQuestionDraft } from '../../src/shared/types.js';
+import { answeredRoundIdOf } from '../../src/shared/question-answer-request.js';
 import { apply, inject } from '../../src/client.js';
 import { TYPERT_REMOTE } from '../../src/remote.js';
 const disposers: Array<() => Promise<void>> = [];
@@ -62,7 +63,11 @@ function fixture(deferMount = false, rounds: QuestionRound[] = [question], draft
   const taskContextRegistrations: unknown[] = [];
   const taskContextDisposer = vi.fn();
   const focusComposer = vi.fn();
-  const send = vi.fn().mockResolvedValue(undefined); const scope = vi.fn(() => ({ get: vi.fn(() => ({ send, input: { for: vi.fn(() => ({ focus: focusComposer })) } })) }));
+  // An answer is the session prompt now, so the binding carries one; the scoped
+  // conversation still owns the composer focus the dock needs.
+  const prompt = vi.fn().mockResolvedValue({ ok: true });
+  const binding = vi.fn((sessionId: string) => ({ sessionId, session: { prompt }, eventSource, ctx: {} }));
+  const scope = vi.fn(() => ({ get: vi.fn(() => ({ input: { for: vi.fn(() => ({ focus: focusComposer })) } })) }));
   const references: SessionReference[] = [];
   const contextWindow = {
     entries: [{ type: 'event', event: { type: 'user/message', data: { source: { kind: 'kanban-task' }, content: [{ type: 'text', text: 'Task: Native task (task-1)' }] } } }],
@@ -149,7 +154,7 @@ function fixture(deferMount = false, rounds: QuestionRound[] = [question], draft
       entriesOfSlot: vi.fn((key: string) => nativeSlots.get(key) ?? (key === 'conversation.session.header.actions' ? nativeActions : [])),
       subscribe: vi.fn(() => () => {}),
     },
-    sessions: { refresh, retain, scope, list, subagentAddress },
+    sessions: { refresh, retain, scope, list, subagentAddress, binding },
     conversation,
     uiConversation,
     uiSession: { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {} } },
@@ -158,7 +163,7 @@ function fixture(deferMount = false, rounds: QuestionRound[] = [question], draft
     get mainView() { throw new Error('Global main session access is forbidden'); },
     get userQuestions() { throw new Error('Native question lifecycle access is forbidden'); },
   } as unknown as Context;
-  return { ctx, entries, nativeActions, nativeSlots, mount, unmount, openMount: () => openMount(), remote, questionFeeds, send, scope, retain, refresh, references, nativeSelect, requestDraftInitialization, focus, focusComposer, agentPresets, uiConversation, sessionState, list, subagentAddress, taskContextRegistrations, taskContextDisposer };
+  return { ctx, entries, nativeActions, nativeSlots, mount, unmount, openMount: () => openMount(), remote, questionFeeds, prompt, binding, scope, retain, refresh, references, nativeSelect, requestDraftInitialization, focus, focusComposer, agentPresets, uiConversation, sessionState, list, subagentAddress, taskContextRegistrations, taskContextDisposer };
 }
 async function installed(rounds?: QuestionRound[], drafts?: Record<string, StoredQuestionDraft>) {
   const f = fixture(false, rounds, drafts); const dispose = await apply(f.ctx); disposers.push(dispose); return f;
@@ -167,16 +172,17 @@ async function installed(rounds?: QuestionRound[], drafts?: Record<string, Store
 describe('public SDK plugin binding contracts', () => {
   it('registers and disposes every plugin Chat Definition with the client conversation service', async () => {
     const f = fixture(); const dispose = await apply(f.ctx);
-    expect(f.uiConversation.events.register).toHaveBeenCalledTimes(4);
+    expect(f.uiConversation.events.register).toHaveBeenCalledTimes(5);
     expect(f.taskContextRegistrations[0]).toMatchObject({ kind: 'kanban-task-context', target: 'chat' });
     expect(f.taskContextRegistrations[1]).toMatchObject({ kind: 'kanban-stage-context', target: 'chat' });
-    expect(f.taskContextRegistrations[2]).toMatchObject({ kind: 'kanban-scripted-handoff', target: 'chat' });
-    expect(f.taskContextRegistrations[3]).toMatchObject({ kind: 'kanban-task-message', target: 'chat' });
-    const handoff = f.taskContextRegistrations[2] as typeof import('../../src/client/scripted-handoff-node.js').scriptedHandoffDefinition;
+    expect(f.taskContextRegistrations[2]).toMatchObject({ kind: 'kanban-stage-notice', target: 'chat' });
+    expect(f.taskContextRegistrations[3]).toMatchObject({ kind: 'kanban-scripted-handoff', target: 'chat' });
+    expect(f.taskContextRegistrations[4]).toMatchObject({ kind: 'kanban-task-message', target: 'chat' });
+    const handoff = f.taskContextRegistrations[3] as typeof import('../../src/client/scripted-handoff-node.js').scriptedHandoffDefinition;
     const event = { type: 'user/message', seq: 9, time: 1, surfaceOp: 'append', data: { id: 'handoff-message', source: { kind: 'scripted-handoff', form: 'notice', summary: 'CI → Manual review', requestId: 'delivery', entryId: 'entry' }, content: [{ type: 'text', text: 'Exit passed · Execution run · [REDACTED]' }] } } as never;
     expect(handoff.match(event)).toEqual({ id: 'handoff-message', role: 'start', exclusive: true });
     expect(handoff.match({ type: 'user/message', data: { id: 'ordinary-message', source: { kind: 'user' } } } as never)).toBeNull();
-    for (const definition of [f.taskContextRegistrations[0], f.taskContextRegistrations[1], f.taskContextRegistrations[3]] as typeof handoff[]) expect(definition.match(event)).toBeNull();
+    for (const definition of [f.taskContextRegistrations[0], f.taskContextRegistrations[1], f.taskContextRegistrations[2], f.taskContextRegistrations[4]] as typeof handoff[]) expect(definition.match(event)).toBeNull();
     const state = handoff.start({} as never, { event } as never, {} as never);
     expect(state).toMatchObject({ form: 'notice', producer: { role: 'inject', label: 'scripted-handoff' }, source: { requestId: 'delivery', entryId: 'entry' } });
     const Handoff = f.entries.get('conversation.chat.node:kanban-scripted-handoff')!.Component;
@@ -184,10 +190,10 @@ describe('public SDK plugin binding contracts', () => {
     const row = screen.getByText('CI → Manual review').closest('details');
     expect(row?.className).toContain('kb-handoff-context-fallback');
     expect(row?.textContent).toContain('Exit passed · Execution run · [REDACTED]');
-    expect(f.send).not.toHaveBeenCalled();
+    expect(f.prompt).not.toHaveBeenCalled();
     expect(f.requestDraftInitialization).not.toHaveBeenCalled();
     await dispose();
-    expect(f.taskContextDisposer).toHaveBeenCalledTimes(4);
+    expect(f.taskContextDisposer).toHaveBeenCalledTimes(5);
   });
 
   it('renders the conversation window seat inside the retained provider', async () => {
@@ -207,11 +213,22 @@ describe('public SDK plugin binding contracts', () => {
     expect(f.mount).toHaveBeenCalledWith(TYPERT_REMOTE); expect(f.entries.size).toBe(0);
     f.openMount(); const dispose = await pending; disposers.push(dispose);
     expect(inject).toContain('remote'); expect(inject).toContain('uiConversation'); expect(inject).not.toContain('remote.kanban');
-    expect([...f.entries.keys()]).toEqual(['main:kanban', 'kanban.conversation:', 'conversation.chat.node:kanban-task-context', 'conversation.chat.node:kanban-stage-context', 'conversation.chat.node:kanban-scripted-handoff', 'conversation.chat.node:kanban-task-message', 'sidebar.panellist:kanban', 'conversation.input.dock:kanban-decision-questions', 'conversation.input.dock:kanban-session-diagnosis', 'tool.call.toolview:decision_request']);
+    expect([...f.entries.keys()]).toEqual(['main:kanban', 'kanban.conversation:', 'conversation.chat.node:kanban-task-context', 'conversation.chat.node:kanban-stage-context', 'conversation.chat.node:kanban-stage-notice', 'conversation.chat.node:kanban-scripted-handoff', 'conversation.chat.node:kanban-task-message', 'sidebar.panellist:kanban', 'conversation.input.dock:kanban-decision-gate', 'conversation.input.dock:kanban-decision-questions', 'conversation.input.dock:kanban-session-diagnosis', 'tool.call.toolview:decision_request']);
     expect(f.entries.get('main:kanban')?.options.children).toEqual({ 'kanban.conversation': { kind: 'single', scope: 'session' } });
-    expect(f.uiConversation.events.register).toHaveBeenCalledTimes(4);
+    expect(f.uiConversation.events.register).toHaveBeenCalledTimes(5);
     expect(f.entries.get('sidebar.panellist:kanban')?.options).toMatchObject({ label: 'Kanban', order: 80 });
     expect(f.nativeSelect).not.toHaveBeenCalled(); await dispose(); expect(f.unmount).toHaveBeenCalledOnce();
+  });
+  it('registers the decision gate above the question strip in the input dock', async () => {
+    const f = await installed();
+    const entry = f.entries.get('conversation.input.dock:kanban-decision-gate');
+    expect(entry).toBeTruthy();
+    expect(entry!.options).toMatchObject({ name: 'conversation.input.dock', id: 'kanban-decision-gate', order: 10 });
+    expect(f.entries.get('conversation.input.dock:kanban-decision-questions')!.options.order).toBe(20);
+    // A Session that belongs to no task presents nothing above its composer.
+    const Gate = entry!.Component;
+    const { container } = render(<Gate sessionId="ordinary-chat" />);
+    expect(container.textContent).toBe('');
   });
   it('registers one Session diagnosis seat for every native conversation', async () => {
     const f = await installed();
@@ -241,8 +258,13 @@ describe('public SDK plugin binding contracts', () => {
     fireEvent.change(screen.getByLabelText('Your answer'), { target: { value: 'Use the approved native implementation.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
-    await waitFor(() => expect(f.send).toHaveBeenCalledOnce());
-    expect(f.scope).toHaveBeenCalledWith('a'); expect(f.send.mock.calls[0]?.[0]).toContain('Use the approved native implementation.');
+    await waitFor(() => expect(f.prompt).toHaveBeenCalledOnce());
+    expect(f.scope).toHaveBeenCalledWith('a');
+    // One queued human prompt, whose identity names the round it answers.
+    expect(f.binding).toHaveBeenCalledWith('a');
+    expect(f.prompt.mock.calls[0]?.[0]).toEqual([{ type: 'text', text: expect.stringContaining('Use the approved native implementation.') }]);
+    expect(f.prompt.mock.calls[0]?.[1]).toBe('queue');
+    expect(answeredRoundIdOf(f.prompt.mock.calls[0]?.[3])).toBe('r');
     // The strip leaves the dock before admission settles while the draft stays mounted.
     const strip = document.querySelector('form.kq-strip');
     expect(strip?.hasAttribute('hidden')).toBe(true);
@@ -258,7 +280,7 @@ describe('public SDK plugin binding contracts', () => {
     fireEvent.change(screen.getByLabelText('Your answer'), { target: { value: 'Use the approved native implementation.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Additional Notes' }), { target: { value: 'Keep the notes.' } });
-    vi.mocked(f.send).mockRejectedValueOnce(new Error('Native message was not admitted.'));
+    vi.mocked(f.prompt).mockRejectedValueOnce(new Error('Native message was not admitted.'));
     fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
     expect(await screen.findByText('Native message was not admitted.')).toBeTruthy();
     const strip = document.querySelector('form.kq-strip');
@@ -275,7 +297,7 @@ describe('public SDK plugin binding contracts', () => {
     fireEvent.change(screen.getByLabelText('Your answer'), { target: { value: 'Use the approved native implementation.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
-    await waitFor(() => expect(f.send).toHaveBeenCalledOnce());
+    await waitFor(() => expect(f.prompt).toHaveBeenCalledOnce());
     f.questionFeeds[0]!.push({ kind: 'update', rounds: [question] });
     await new Promise(resolve => setTimeout(resolve, 10));
     expect(document.querySelector('form.kq-strip')?.hasAttribute('hidden')).toBe(true);
@@ -286,13 +308,13 @@ describe('public SDK plugin binding contracts', () => {
     const f = await installed();
     const Dock = f.entries.get('conversation.input.dock:kanban-decision-questions')!.Component;
     let reject!: (reason: Error) => void;
-    vi.mocked(f.send).mockImplementationOnce(() => new Promise<void>((_, no) => { reject = no; }));
+    vi.mocked(f.prompt).mockImplementationOnce(() => new Promise<void>((_, no) => { reject = no; }));
     render(<Dock sessionId="a" />);
     await screen.findByRole('form', { name: 'Questions from the agent' });
     fireEvent.change(screen.getByLabelText('Your answer'), { target: { value: 'Use the approved native implementation.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
-    await waitFor(() => expect(f.send).toHaveBeenCalledOnce());
+    await waitFor(() => expect(f.prompt).toHaveBeenCalledOnce());
     f.questionFeeds[0]!.push({ kind: 'update', rounds: [] });
     await new Promise(resolve => setTimeout(resolve, 10));
     expect(document.querySelector('form.kq-strip')?.hasAttribute('hidden')).toBe(true);
@@ -317,7 +339,7 @@ describe('public SDK plugin binding contracts', () => {
     fireEvent.change(screen.getByLabelText('Your answer'), { target: { value: 'Use the approved native implementation.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
-    await waitFor(() => expect(f.send).toHaveBeenCalledOnce());
+    await waitFor(() => expect(f.prompt).toHaveBeenCalledOnce());
     f.questionFeeds[0]!.push({ kind: 'update', rounds: [question, newer] });
     await new Promise(resolve => setTimeout(resolve, 10));
     expect(document.querySelector('form.kq-strip')?.hasAttribute('hidden')).toBe(true);
@@ -334,17 +356,19 @@ describe('public SDK plugin binding contracts', () => {
     view.unmount();
     await waitFor(() => expect(dispose).toHaveBeenCalled());
   });
-  it('shows only the most recent unresolved round and no strip once the round is answered', async () => {
+  it('stacks every unresolved round and shows no strip once all rounds are answered', async () => {
     const older: QuestionRound = { ...question, id: 'older', turnId: '1', pages: [{ callId: 'call-a', sequence: 1, page: { question: 'Older question', type: 'freetext' } }] };
     const newer: QuestionRound = { ...question, id: 'newer', turnId: '2', pages: [{ callId: 'call-b', sequence: 2, page: { question: 'Newest question', type: 'freetext' } }] };
     const f = await installed([older, newer]);
     const Dock = f.entries.get('conversation.input.dock:kanban-decision-questions')!.Component;
     const first = render(<Dock sessionId="a" />);
-    await screen.findByRole('form', { name: 'Questions from the agent' });
-    expect(screen.getByRole('heading', { name: 'Newest question' })).toBeTruthy();
-    expect(screen.queryByRole('heading', { name: 'Older question' })).toBeNull();
+    const forms = await screen.findAllByRole('form', { name: 'Questions from the agent' });
+    expect(forms).toHaveLength(2);
+    // The oldest block is expanded; the newer round starts collapsed below it.
+    expect(screen.getByRole('heading', { name: 'Older question' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Newest question' })).toBeNull();
     first.unmount();
-    const g = await installed([{ ...newer, answered: true }]);
+    const g = await installed([{ ...older, answered: true }, { ...newer, answered: true }]);
     const AnsweredDock = g.entries.get('conversation.input.dock:kanban-decision-questions')!.Component;
     const empty = render(<AnsweredDock sessionId="a" />);
     await waitFor(() => expect(g.remote.questionsFollow).toHaveBeenCalled());
@@ -401,11 +425,50 @@ describe('public SDK plugin binding contracts', () => {
     const Dock = f.entries.get('conversation.input.dock:kanban-decision-questions')!.Component;
     vi.mocked(f.remote.dismissQuestions).mockResolvedValueOnce({ ok: true, value: { ok: false, error: { code: 'QUESTION_ROUND_NOT_FOUND', message: 'The round is gone.' } } });
     render(<Dock sessionId="a" />);
-    await screen.findByRole('form', { name: 'Questions from the agent' });
-    expect(screen.getByRole('heading', { name: 'Choose the implementation' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Older question' })).toBeTruthy());
+    const forms = await screen.findAllByRole('form', { name: 'Questions from the agent' });
+    expect(forms).toHaveLength(2);
+    // The older block owns the stored draft; open the newer one so its footer is reachable.
     expect((screen.getByLabelText('Your answer') as HTMLTextAreaElement).value).toBe('Older draft.');
+    fireEvent.click(forms[1]!.querySelector('.kq-header') as HTMLElement);
+    const dismissButtons = await screen.findAllByRole('button', { name: 'Dismiss' });
+    fireEvent.click(dismissButtons.at(-1)!);
+    await waitFor(() => expect(screen.getAllByRole('form', { name: 'Questions from the agent' })).toHaveLength(1));
+    expect(screen.getByRole('heading', { name: 'Older question' })).toBeTruthy();
+    expect((screen.getByLabelText('Your answer') as HTMLTextAreaElement).value).toBe('Older draft.');
+    expect(f.remote.saveQuestionDraft).not.toHaveBeenCalledWith(expect.objectContaining({ draft: null }));
+  });
+
+  it('keeps the surviving round and its draft after a successful dismissal', async () => {
+    const older: QuestionRound = { ...question, id: 'older', turnId: '1', pages: [{ callId: 'call-older', sequence: 1, page: { question: 'Older question', type: 'freetext' } }] };
+    const stored: StoredQuestionDraft = {
+      answers: { 'call-a': { choices: [], text: 'Surviving draft.', other: '', notes: '' } },
+      generalNotes: '',
+      active: { kind: 'page', callId: 'call-a' },
+      updatedAt: '2026-11-12T10:00:00.000Z',
+    };
+    // Numeric turns keep the stack order deterministic, as the host's ids always are.
+    const subject: QuestionRound = { ...question, turnId: '2' };
+    const f = await installed([older, subject], { [subject.id]: stored });
+    const Dock = f.entries.get('conversation.input.dock:kanban-decision-questions')!.Component;
+    // The host dismisses only the older round and keeps the one that still owes an answer.
+    vi.mocked(f.remote.dismissQuestions).mockResolvedValueOnce({ ok: true, value: { ok: true, value: [question] } });
+    render(<Dock sessionId="a" />);
+    const forms = await screen.findAllByRole('form', { name: 'Questions from the agent' });
+    expect(forms).toHaveLength(2);
+    // A newer round reaches the client through the feed before the command answers.
+    // A later turn than the question round, so it sorts after it once the older round leaves.
+    const newer: QuestionRound = { ...subject, id: 'newer', turnId: '3', pages: [{ callId: 'call-c', sequence: 1, page: { question: 'Newer question', type: 'freetext' } }] };
+    f.questionFeeds[0]!.push({ kind: 'update', rounds: [older, subject, newer] });
+    const formsNow = () => screen.getAllByRole('form', { name: 'Questions from the agent' });
+    await waitFor(() => expect(formsNow()).toHaveLength(3));
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    // The acknowledgement names only the dismissal's target, so the newer round survives
+    // even though the host's response list predates it.
+    await waitFor(() => expect(formsNow()).toHaveLength(2));
+    // The surviving round becomes the oldest, opens, and keeps its draft.
+    expect(screen.getByRole('heading', { name: 'Choose the implementation' })).toBeTruthy();
+    expect((screen.getByLabelText('Your answer') as HTMLTextAreaElement).value).toBe('Surviving draft.');
+    expect(document.querySelectorAll('.kq-panel')).toHaveLength(1);
     expect(f.remote.saveQuestionDraft).not.toHaveBeenCalledWith(expect.objectContaining({ draft: null }));
   });
 
@@ -590,6 +653,6 @@ describe('public SDK plugin binding contracts', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
     await waitFor(() => expect(f.remote.dismissQuestions).toHaveBeenCalledWith({ sessionId: 'a', roundId: 'r' }));
     await waitFor(() => expect(screen.queryByRole('form', { name: 'Questions from the agent' })).toBeNull());
-    expect(f.send).not.toHaveBeenCalled();
+    expect(f.prompt).not.toHaveBeenCalled();
   });
 });

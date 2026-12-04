@@ -11,21 +11,25 @@ import { AgentPresetProvider } from '../../src/client/agent-preset-context.js';
 import type { AgentPresetPortSource } from '../../src/client/agent-preset-port.js';
 import { QuestionForm } from '../../src/questions/QuestionForm.js';
 import { TaskCard } from '../../src/client/task-card.js';
-import { DecisionPanel } from '../../src/client/decision-panel.js';
+import { DecisionDock } from '../../src/client/decision-dock.js';
+import { DockStrip } from '../../src/client/dock-seat.js';
 import { DecisionWindowController } from '../../src/client/decision-window.js';
 import { StageEditorDialog } from '../../src/client/stage/stage-editor-dialog.js';
+import { BoardConfigurationOverlay } from '../../src/client/settings/boards/board-overlay.js';
 import { AutoRunController } from '../../src/client/auto-run.js';
 import { autoModeView } from '../../src/client/auto-mode.js';
 import { EMPTY_ATTENTION } from '../../src/shared/types.js';
 import { FeedStatus } from '../../src/client/feed-status.js';
 import { QuestionDock, type QuestionDockServices } from '../../src/client/question-dock.js';
 import { SessionDiagnosis } from '../../src/client/session-diagnosis.js';
-import type { BoardState, ClientApi, Column, Command, HubSharingView, QuestionRound, RoundPage, StoredQuestionDraft, Task } from '../../src/shared/types.js';
+import type { BoardState, ClientApi, Column, Command, HubSharingView, HubTask, KanbanSnapshot, QuestionRound, RoundPage, StoredQuestionDraft, Task } from '../../src/shared/types.js';
 import { createHarnessApi, workflowYaml, type TestSnapshot } from './fake-api.js';
 import { parseWorkflow } from '../../src/domain/workflow.js';
 import { themeFixture } from './theme-fixture.js';
 import { ScriptedHandoffNodeView } from '../../src/client/scripted-handoff-node.js';
 import { TaskMessageNodeView, TASK_MESSAGE_NODE_KIND } from '../../src/client/task-message-node.js';
+import { StageNoticeNodeView, STAGE_NOTICE_NODE_KIND } from '../../src/client/stage-notice-node.js';
+import { StageInstructionNodeView, STAGE_CONTEXT_NODE_KIND } from '../../src/client/stage-instruction-node.js';
 import type { NativeLocaleSource, NativeSeat, NativeSlotSource } from '../../src/client/native-slot-host.js';
 import { MODEL_SELECTION_SLOT } from '../../src/client/native-slot-host.js';
 import type { StoredEntry } from '@deepseek-ai/dsh-client-ui-slots';
@@ -51,6 +55,15 @@ const scheduleRuntimeFixture = {
   'schedule-2': { running: false },
 };
 const presetScenario = scenario === 'board-preset' || scenario === 'board-preset-notice';
+/** Long native titles for the drawer-tab strip, so overflow and the scroller are exercised. */
+const DRAWER_TAB_TITLES: Record<string, string> = {
+  's-long-0': 'Main — investigate the flaky filter regression in the narrow drawer',
+  's-long-1': 'Code Review — verify the conversation tab strip under load',
+  's-long-2': 'UX Designer — refine the running ring against the approved prototype',
+  's-long-3': 'Agent 4 — reconcile the recorded transition with the current board',
+  's-long-closed': 'Closed — a conversation that is no longer open',
+};
+const drawerTabTitles = { title: (sessionId: string) => DRAWER_TAB_TITLES[sessionId], rename: async () => {} };
 const presetOptions = presetScenario ? { boardPreset: 'standard', ...(scenario === 'board-preset-notice' ? { conversationPreset: { requested: 'standard', applied: false as const, reason: 'unavailable' as const } } : {}) } : {};
 const boardModel = scenario === 'board-model' || scenario === 'board-model-no-seat'
   ? { model: query.get('route') === 'stale'
@@ -64,8 +77,8 @@ const boardModel = scenario === 'board-model' || scenario === 'board-model-no-se
     : undefined;
 const observationScenario = scenario === 'session-diagnosis';
 const recoveredScenario = query.get('recovered') === '1';
-const harness = createHarnessApi({ ...(observationScenario && !recoveredScenario ? { conversationObservations: { 's-long-0': { state: 'unreadable' as const, cause: 'stored session failed validation: PTC dispatch repeats subCallId' }, 's-short': { state: 'missing' as const, cause: 'the stored log no longer exists' } } } : {}), ...presetOptions, ...(scenario === 'scripted' ? { scripted: (query.get('phase') ?? 'active') as import('../../src/shared/scripted.js').ScriptedPhase, ...(query.get('delivery') === 'failed' ? { scriptedDelivery: 'failed' as const } : {}), ...(query.get('refusal') === 'parameters' ? { scriptedRefusal: true } : {}), ...(query.get('params') === 'many' ? { scriptedManyParameters: true } : {}), ...(query.get('failure') === 'infrastructure' ? { scriptedFailure: 'infrastructure' as const } : {}), ...(query.get('failure') === 'diagnostic' ? { scriptedFailure: 'diagnostic' as const } : {}), ...(query.get('hold') === 'job' ? { scriptedHold: 'job' as const } : query.get('hold') === 'pending' ? { scriptedHold: 'pending' as const } : {}) } : {}), idle: scenario === 'stage-idle', history: scenario === 'history' ? 'short' : scenario === 'history-long' ? 'long' : scenario === 'relations' ? 'short' : undefined, relations: scenario === 'relations', taskFiles: scenario === 'task-files', ...(policy === 'always' || policy === 'never' || policy === 'ask' ? { projectPolicy: policy } : {}), ...(boardModel === undefined ? {} : { boardModel }), ...(scenario === 'board-mcp' ? { mcpServers: ['atlassian', 'trino'] } : {}), ...(scenario === 'board-transfer' ? { transfer: { exportResult: { archive: 'AAEC', fileName: 'kanban-workflows-harness-hub-2026-10-21.json.gz', boardCount: 2, advisories: [] }, importPlan: { hubId: 'hub', origin: 'Team Hub', entries: [{ name: 'Harness board', destination: 'blocked' as const, targetBoardId: 'board', copyName: 'Harness board (imported)', orphaned: [], realigned: [], droppedProjectKeys: [], scopeOpened: false, blockReason: 'name-conflict' as const, detail: 'A board with this name already exists in this Hub.', externalScriptSources: [] }, { name: 'Review flow', destination: 'create' as const, targetBoardId: null, copyName: null, orphaned: [], realigned: [], droppedProjectKeys: [], scopeOpened: false, blockReason: null, detail: null, externalScriptSources: [] }] } } } : {}), ...(scenario === 'schedules' ? { schedules: scheduleFixtures, scheduleRuntime: scheduleRuntimeFixture } : {}), recorded: scenario === 'routed', staleRoute: scenario === 'stale-route', attention: scenario === 'activity' || scenario === 'appearance' || scenario === 'hubs' || scenario === 'project-relocation' || scenario === 'flow-presence' || scenario === 'presence',
-  presence: scenario === 'presence', hubs: scenario === 'hubs' ? 2 : 1, initialInstruction: scenario === 'create', restricted: scenario === 'move' || scenario === 'prepare-restricted' || scenario === 'flow-restricted', ...(scenario === 'restricted-next' || scenario === 'flow-restricted-next' ? { restrictedNext: true } : {}), persist: scenario === 'board' || scenario === 'relocation-board', pending: scenario === 'appearance', auto: scenario === 'auto' || scenario === 'agent-pause', declared: scenario === 'declared' || scenario === 'declared-failed', declaredFailed: scenario === 'declared-failed', ...(scenario === 'agent-pause' ? { agentPause: true } : {}), detect: scenario === 'project-editor' || scenario === 'project-relocation' ? 'git' : 'folder', notes: scenario === 'notes', sharing: sharingViews, ...(driveCase === null ? {} : { drive: driveCase }), shareFailure: sharingCase === 'share-fail', shareRefusal: sharingCase === 'refuse-error', folderRefusal: refuse === 'folder', ...(scenario === 'prepare' ? { prepare: 'plain' as const } : scenario === 'prepare-restricted' ? { prepare: 'restricted' as const } : {}), ...(scenario === 'retained' ? { retained: [{ path: '/worktrees/gone', projectId: 'p', taskTitle: 'Moved repo', reason: 'unresolved' as const }] } : scenario === 'retained-many' ? { retained: [{ path: '/worktrees/gone', projectId: 'p', taskTitle: 'Moved repo', reason: 'unresolved' as const }, { path: '/worktrees/plain', projectId: 'p', taskTitle: 'Plain task', reason: 'folder' as const }] } : {}), ...(scenario === 'relocation-list' ? { relocation: ['waiting', 'failed', 'waiting'] as Array<'waiting' | 'failed' | null> } : scenario === 'relocation-board' ? { relocation: ['waiting', 'failed'] as Array<'waiting' | 'failed' | null> } : {}), ...(scenario === 'relocation-list' ? { extraProject: true } : {}), ...(scenario === 'flow-refused' ? { stageUpdateFailure: true } : {}) });
+const harness = createHarnessApi({ ...(observationScenario && !recoveredScenario ? { conversationObservations: { 's-long-0': { state: 'unreadable' as const, cause: 'stored session failed validation: PTC dispatch repeats subCallId' }, 's-short': { state: 'missing' as const, cause: 'the stored log no longer exists' } } } : {}), ...presetOptions, ...(scenario === 'scripted' ? { scripted: (query.get('phase') ?? 'active') as import('../../src/shared/scripted.js').ScriptedPhase, ...(query.get('delivery') === 'failed' ? { scriptedDelivery: 'failed' as const } : {}), ...(query.get('refusal') === 'parameters' ? { scriptedRefusal: true } : {}), ...(query.get('params') === 'many' ? { scriptedManyParameters: true } : {}), ...(query.get('failure') === 'infrastructure' ? { scriptedFailure: 'infrastructure' as const } : {}), ...(query.get('failure') === 'diagnostic' ? { scriptedFailure: 'diagnostic' as const } : {}), ...(query.get('hold') === 'job' ? { scriptedHold: 'job' as const } : query.get('hold') === 'pending' ? { scriptedHold: 'pending' as const } : {}) } : {}), idle: scenario === 'stage-idle', history: scenario === 'history' ? 'short' : scenario === 'history-long' ? 'long' : scenario === 'relations' ? 'short' : undefined, relations: scenario === 'relations', taskFiles: scenario === 'task-files' || scenario === 'task-files-themed', ...(policy === 'always' || policy === 'never' || policy === 'ask' ? { projectPolicy: policy } : {}), ...(boardModel === undefined ? {} : { boardModel }), ...(scenario === 'board-mcp' ? { mcpServers: ['atlassian', 'trino'] } : {}), ...(scenario === 'board-transfer' ? { transfer: { exportResult: { archive: 'AAEC', fileName: 'kanban-workflows-harness-hub-2026-10-21.json.gz', boardCount: 2, advisories: [] }, importPlan: { hubId: 'hub', origin: 'Team Hub', entries: [{ name: 'Harness board', destination: 'blocked' as const, targetBoardId: 'board', copyName: 'Harness board (imported)', orphaned: [], realigned: [], awaitingProjectKeys: [], blockReason: 'name-conflict' as const, detail: 'A board with this name already exists in this Hub.', externalScriptSources: [] }, { name: 'Review flow', destination: 'create' as const, targetBoardId: null, copyName: null, orphaned: [], realigned: [], awaitingProjectKeys: [], blockReason: null, detail: null, externalScriptSources: [] }] } } } : {}), ...(scenario === 'schedules' ? { schedules: scheduleFixtures, scheduleRuntime: scheduleRuntimeFixture } : {}), ...(scenario === 'drawer-tabs' ? { drawerTabs: true } : {}), recorded: scenario === 'routed', staleRoute: scenario === 'stale-route', attention: scenario === 'activity' || scenario === 'appearance' || scenario === 'hubs' || scenario === 'project-relocation' || scenario === 'flow-presence' || scenario === 'presence',
+  presence: scenario === 'presence', hubs: scenario === 'hubs' ? 2 : 1, initialInstruction: scenario === 'create', restricted: scenario === 'move' || scenario === 'prepare-restricted' || scenario === 'flow-restricted', ...(scenario === 'restricted-next' || scenario === 'flow-restricted-next' ? { restrictedNext: true } : {}), persist: scenario === 'board' || scenario === 'relocation-board', pending: scenario === 'appearance', auto: scenario === 'auto' || scenario === 'agent-pause', declared: scenario === 'declared' || scenario === 'declared-failed', declaredFailed: scenario === 'declared-failed', ...(scenario === 'agent-pause' ? { agentPause: true } : {}), detect: scenario === 'project-editor' || scenario === 'project-relocation' ? 'git' : 'folder', notes: scenario === 'notes', sharing: sharingViews, ...(driveCase === null ? {} : { drive: driveCase }), shareFailure: sharingCase === 'share-fail', shareRefusal: sharingCase === 'refuse-error', folderRefusal: refuse === 'folder', ...(scenario === 'prepare' ? { prepare: 'plain' as const } : scenario === 'prepare-restricted' ? { prepare: 'restricted' as const } : {}), ...(scenario === 'retained' ? { retained: [{ path: '/worktrees/gone', projectId: 'p', taskTitle: 'Moved repo', reason: 'unresolved' as const }] } : scenario === 'retained-many' ? { retained: [{ path: '/worktrees/gone', projectId: 'p', taskTitle: 'Moved repo', reason: 'unresolved' as const }, { path: '/worktrees/plain', projectId: 'p', taskTitle: 'Plain task', reason: 'folder' as const }] } : {}), ...(scenario === 'relocation-list' ? { relocation: ['waiting', 'failed', 'waiting'] as Array<'waiting' | 'failed' | null> } : scenario === 'relocation-board' ? { relocation: ['waiting', 'failed'] as Array<'waiting' | 'failed' | null> } : {}), ...(scenario === 'relocation-list' ? { extraProject: true } : {}), ...(scenario === 'flow-refused' ? { stageUpdateFailure: true } : {}), ...(scenario === 'project-adoption' ? { projectAdoption: true } : {}) });
 
 function harnessSharing(kind: string): HubSharingView {
   const view: HubSharingView = {
@@ -202,6 +215,13 @@ function WorkflowScenario({ seat }: { seat?: NativeSeat }) {
 }
 
 
+/** The configuration dialog opened on Projects, where received identities are managed. */
+function ProjectAdoptionScenario() {
+  const [snapshot, setSnapshot] = useState<TestSnapshot>(harness.snapshot());
+  const run = async (command: Command) => { const next = await harness.api.command(command); setSnapshot(next as TestSnapshot); return next; };
+  return <Configuration hub={snapshot.state.hubs[0]!} hubCount={1} settings={snapshot.state.settings} settingsRevision={snapshot.state.settings.revision} run={run} api={harness.api} initial="Projects" onClose={() => {}} />;
+}
+
 function PublishingScenario({ auth }: { auth?: { status: 'connected'; email: string } }) {
   const [snapshot, setSnapshot] = useState<TestSnapshot>(harness.snapshot());
   const [sharing, setSharing] = useState<HubSharingView | undefined>(sharingViews.hub);
@@ -321,6 +341,101 @@ function TaskMessageScenario() {
   </div>;
 }
 
+function StageNoticeScenario() {
+  // The spec renders the real notice text and passes it in, so the screenshot shows what a conversation receives.
+  const noticeText = query.get('text') ?? 'Stage notice: the task is now in the Review stage.';
+  const node = {
+    key: 'stage-notice', kind: STAGE_NOTICE_NODE_KIND, id: 'notice-1', target: 'chat', anchorSeq: 1,
+    location: { kind: 'unresolved' }, visibility: 'visible', groupTree: 'turn',
+    data: {
+      seq: 1, time: 1, content: [{ type: 'text', text: noticeText }],
+      source: { kind: 'stage-notice', form: 'notice', summary: 'Stage: Review', entryId: 'entry-2', columnId: 'review' },
+      producer: { role: 'inject', label: 'stage-notice' }, form: 'notice',
+    },
+  } as never;
+  // A minimal stand-in for the host's native context row, so the screenshot shows
+  // the delegated disclosure chrome rather than only the inline fallback.
+  function NativeRow(props: Record<string, unknown>) {
+    const data = (props.node as { data: { content: readonly { type: string; text?: string }[]; source: { summary?: string } } }).data;
+    const text = data.content.flatMap(block => block.type === 'text' && block.text !== undefined ? [block.text] : []).join(String.fromCharCode(10));
+    return <details className="kb-native-context"><summary>{data.source.summary}</summary><pre style={{ margin: 0, padding: '0 10px 10px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', font: 'inherit' }}>{text}</pre></details>;
+  }
+  const fallback = query.get('fallback') === '1';
+  const slots = {
+    entriesOfSlot: () => fallback ? [] : [{ component: NativeRow, options: { key: 'context' } }],
+    subscribe: () => () => {},
+  } as unknown as NativeSlotSource;
+  return <div className="dsh-kanban" style={{ padding: 24, maxWidth: 760 }}>
+    <StageNoticeNodeView node={node} t={((key: string) => key) as never} slots={slots} />
+  </div>;
+}
+
+/** A stage instruction row beside a stage notice row, the way a conversation shows a move that was announced and then run. */
+function StageRowsScenario() {
+  const row = (kind: string, id: string, sourceKind: string, summary: string, text: string) => ({
+    key: id, kind, id, target: 'chat', anchorSeq: 1, location: { kind: 'unresolved' }, visibility: 'visible', groupTree: 'turn',
+    data: { seq: 1, time: 1, content: [{ type: 'text', text }], source: { kind: sourceKind, form: 'notice', summary }, producer: { role: 'inject', label: sourceKind }, form: 'notice' },
+  }) as never;
+  const notice = row(STAGE_NOTICE_NODE_KIND, 'notice-1', 'stage-notice', 'Stage: Review', query.get('notice') ?? 'Stage notice: the task moved to the Review stage.');
+  const instruction = row(STAGE_CONTEXT_NODE_KIND, 'instruction-1', 'stage-instruction', 'Stage: Review - next: Archive', query.get('instruction') ?? 'Stage orientation (facts from the active workflow):\nReview it.');
+  function NativeRow(props: Record<string, unknown>) {
+    const data = (props.node as { data: { content: readonly { type: string; text?: string }[]; source: { summary?: string } } }).data;
+    const text = data.content.flatMap(block => block.type === 'text' && block.text !== undefined ? [block.text] : []).join(String.fromCharCode(10));
+    return <details className="kb-native-context"><summary>{data.source.summary}</summary><pre style={{ margin: 0, padding: '0 10px 10px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', font: 'inherit' }}>{text}</pre></details>;
+  }
+  const fallback = query.get('fallback') === '1';
+  const slots = { entriesOfSlot: () => fallback ? [] : [{ component: NativeRow, options: { key: 'context' } }], subscribe: () => () => {} } as unknown as NativeSlotSource;
+  const t = ((key: string) => key) as never;
+  return <div className="dsh-kanban" style={{ padding: 24, maxWidth: 760 }}>
+    <StageNoticeNodeView node={notice} t={t} slots={slots} />
+    <StageInstructionNodeView node={instruction} t={t} slots={slots} />
+  </div>;
+}
+
+/**
+ * Deterministic explanation fixtures for the scroll lane. The long one is far taller
+ * than any docked body, so the body overflows at every captured size, and it keeps
+ * Markdown structure (a heading, paragraphs, a list, and emphasis) so the rendered
+ * height is the renderer's own.
+ */
+const LONG_CONTEXT = [
+  '## What is being decided',
+  '',
+  'We need to choose how to release the new search experience. The change only affects how results are ranked; saved searches keep working exactly as they do today.',
+  '',
+  'A small group of early users tried the feature. They found relevant results more quickly, but their feedback did not cover every search category or every connection speed.',
+  '',
+  '### Trade-offs',
+  '',
+  '- **Gradual rollout.** We watch the response before everyone sees it, and some users keep the previous ranking for a while.',
+  '- **Rollout to everyone.** The experience stays consistent and feedback is easier to compare, but an issue would reach more people before we could roll back.',
+  '',
+  'Support can review reports from either rollout. A limited rollout is easier to investigate at first because fewer sessions are affected.',
+  '',
+  'The release can be rolled back without a data migration, so the remaining question is how much initial exposure we are comfortable with.',
+  '',
+  'If we start with a small group, we first need to decide how to choose that group so it represents different search habits and devices without leaving out frequent users.',
+  '',
+  'During the trial, support will separate reports about result quality from reports about latency so each one can be investigated independently.',
+  '',
+  'The previous release changed only the empty state, and its rollout plan is not a precedent here: this change moves the ranking every result list uses.',
+  '',
+  'If we choose a small group, we also need a rule for when the group stops being representative, and that rule should be written before the trial starts.',
+  '',
+  'The quality signal is the share of searches that end in a click on a result; the risk signal is the number of searches that end without any interaction.',
+  '',
+  'Both signals are already recorded today, so the trial needs no new instrumentation and no change to how we store search history.',
+  '',
+  'The assistance team asked for a week of notice before any change reaches everyone, so they can review the reporting and prepare the answers for the most common questions.',
+  '',
+  'The documentation for saved searches does not change in either case, because the feature keeps the same behavior and the same settings.',
+  '',
+  'A rollback is one configuration change and takes less than a minute, so the plan we choose now is easy to reverse if the signals look wrong.',
+  '',
+  'In either case, we will review search quality and response times before deciding whether to keep the new ranking.',
+].join(String.fromCharCode(10));
+const SHORT_CONTEXT = 'The review left one finding, and the next stage starts with it.';
+
 const questionCase = new URLSearchParams(window.location.search).get('case') ?? 'default';
 const round: QuestionRound = {
   id: 'round-1', sessionId: 'session-1', turnId: '1', complete: true, answered: false,
@@ -328,7 +443,8 @@ const round: QuestionRound = {
 };
 const secondPage: RoundPage = { callId: 'call-2', sequence: 1, page: { question: 'Which **theme** should we use?', type: 'freetext' } };
 function QuestionScenario() {
-  const [value, setValue] = useState<QuestionRound>(() => ({ ...round, complete: questionCase !== 'waiting' && questionCase !== 'new-page' }));
+  const outOfOrder = questionCase === 'out-of-order-page';
+  const [value, setValue] = useState<QuestionRound>(() => ({ ...round, pages: outOfOrder ? [secondPage] : round.pages, complete: !outOfOrder && questionCase !== 'waiting' && questionCase !== 'new-page' }));
   const [hidden, setHidden] = useState(questionCase === 'hidden');
   const storedDraft: StoredQuestionDraft | undefined = questionCase === 'draft' || questionCase === 'files' ? {
     answers: { 'call-1': { choices: ['Local'], text: '', other: '', notes: 'Restored from the host.' } },
@@ -340,14 +456,29 @@ function QuestionScenario() {
     updatedAt: '2026-11-12T10:00:00.000Z',
   } : undefined;
   // The file case serves a draft-file port with restored attachments, so the answer
-  // file controls and their states can be captured.
-  const filePort = questionCase === 'files' ? {
-    save: async (file: { name: string; bytes: number }) => ({ id: 'att-' + file.name, name: file.name, bytes: file.bytes }),
-    load: async () => '',
-  } : undefined;
-  return <div style={{ padding: 20, width: 380 }}>
-    <QuestionForm round={value} hidden={hidden} {...(storedDraft === undefined ? {} : { storedDraft })} {...(filePort === undefined ? {} : { files: filePort })} onSubmit={() => { if (questionCase === 'submit') setHidden(true); }} onDismiss={() => {}} />
+  // file controls and their states can be captured, and it records what a submission
+  // would deliver so the browser lane can read the reply a real conversation receives.
+  const filePort = questionCase === 'files'
+    ? {
+      save: async (file: { name: string; bytes: number }) => ({ id: 'att-' + file.name, name: file.name, bytes: file.bytes }),
+      load: async () => 'YWJj',
+    }
+    : questionCase === 'files-failed'
+      // A store that refuses the pick, so the footer's failure band can be captured.
+      ? { save: async () => { throw new Error('The file could not be stored.'); }, load: async () => 'YWJj' }
+      : undefined;
+  const [reply, setReply] = useState<{ text: string; files: string[] } | null>(null);
+  return <div style={{ padding: 20, width: 520 }}>
+    <QuestionForm round={value} hidden={hidden} {...(storedDraft === undefined ? {} : { storedDraft })} {...(filePort === undefined ? {} : { files: filePort })} onSubmit={(text, files) => {
+      setReply({ text, files: files.map(file => file.name) });
+      if (questionCase === 'submit') setHidden(true);
+    }} onDismiss={() => {}} />
+    {reply !== null && <output data-testid="answer-reply" data-files={reply.files.join(',')}>{reply.text}</output>}
     {questionCase === 'new-page' && <button type="button" onClick={() => setValue(previous => ({ ...previous, pages: [...previous.pages, secondPage] }))}>Add page</button>}
+    {outOfOrder && <>
+      <input aria-label="Conversation composer" />
+      <button type="button" onClick={() => setValue(previous => ({ ...previous, pages: [round.pages[0]!, secondPage] }))}>Deliver earlier page</button>
+    </>}
   </div>;
 }
 
@@ -490,10 +621,12 @@ function FeedStatusScenario() {
     rollback: () => {},
     assertSubmissionAllowed: () => {},
     dismiss: async () => [],
+    answer: async () => [],
+    noteRetirementFailure: () => {},
+    clearRetirementFailure: () => {},
     drafts: { read: () => undefined, update: () => {}, clear: () => {}, flush: () => {} },
-    send: async () => {},
     files: () => undefined,
-    submitWithFiles: async (_sessionId, text) => { void text; },
+    submitWithFiles: async (_sessionId, _roundId, text) => { void text; },
     discardFile: async () => {},
     focusComposer: () => {},
   }), [view]);
@@ -512,19 +645,78 @@ function FeedStatusScenario() {
 
 /** A task card and the gate strip, both bound to one real decision window. */
 function DecisionScenario() {
-  const base = harness.snapshot().state.hubs[0]!.tasks[0]!;
-  const columns: Column[] = [
-    { id: 'gate', name: 'Gate', decision: { question: 'How should this proceed?', context: 'The review left findings.', options: [
-      { id: 'ship', title: 'Ship it', description: 'Send it to done.', to: 'done' },
-      { id: 'fix', title: 'Fix it', to: 'review' },
-    ] } },
-    { id: 'review', name: 'Review' },
-    { id: 'done', name: 'Done' },
-  ];
-  const workflow = { name: 'Gated', initialColumnId: 'gate', columns, groups: [] };
-  const task: Task = { ...base, id: 'decision-task', title: 'Choose the path', columnId: 'gate', position: 0, operation: null, pendingTransition: undefined, sessionIds: [], closedSessionIds: [], worktree: null, stageEntry: { id: 'entry-gate', columnId: 'gate', stageIdentity: 'gate', enteredAt: '2026-01-01T00:00:00.000Z' } };
+  const long = query.get('long') === '1';
+  // The scroll fixtures state their own explanation: long, short, or none at all.
+  const decisionContextCase = query.get('dcontext');
+  const questionContextCase = query.get('qcontext');
+  const questionPages = Math.max(1, Number(query.get('qpages') ?? '1'));
+  const withQuestion = query.get('question') === '1';
+  const fileCount = Number(query.get('files') ?? '0');
+  const noScope = query.get('noscope') === '1';
+  // The composer can grow at runtime, so a test can cross the presentation threshold.
+  const [composerHeight, setComposerHeight] = useState(() => Number(query.get('composer') ?? '96'));
+  const [dockOpen, setDockOpen] = useState(true);
+  useEffect(() => {
+    const bridge = window as unknown as { __harnessSetComposer?: (value: number) => void; __harnessToggleDock?: (open: boolean) => void };
+    bridge.__harnessSetComposer = setComposerHeight;
+    bridge.__harnessToggleDock = setDockOpen;
+    return () => { bridge.__harnessSetComposer = undefined; bridge.__harnessToggleDock = undefined; };
+  }, []);
+  // The scenario drives the real dock entry through a snapshot of its own: the fake
+  // host replays it on subscribe, exactly as the client bridge does.
+  const snapshot = useMemo(() => {
+    const next = structuredClone(harness.snapshot());
+    const hub = next.state.hubs[0]!;
+    const board = hub.boards[0]!;
+    const decisionContext = decisionContextCase === 'none'
+      ? undefined
+      : decisionContextCase === 'long'
+        ? LONG_CONTEXT
+        : decisionContextCase === 'short'
+          ? SHORT_CONTEXT
+          : long
+            ? Array.from({ length: 6 }, () => 'The review left findings that need a decision before shipping.').join(String.fromCharCode(10) + String.fromCharCode(10))
+            : 'The review left findings.';
+    const decision = {
+      question: 'How should this proceed?',
+      ...(decisionContext === undefined ? {} : { context: decisionContext }),
+      options: long
+        ? Array.from({ length: 12 }, (_value, index) => ({ id: 'option-' + (index + 1), title: 'Option ' + (index + 1), description: 'Send it to stage ' + (index + 1) + '.', to: 'review' }))
+        : [
+          { id: 'ship', title: 'Ship it', description: 'Send it to done.', to: 'done' },
+          { id: 'fix', title: 'Fix it', to: 'review' },
+        ],
+    };
+    board.workflow = { name: 'Gated', initialColumnId: 'gate', columns: [
+      { id: 'gate', name: 'Gate', decision },
+      { id: 'review', name: 'Review' },
+      { id: 'done', name: 'Done' },
+    ], groups: [] };
+    board.localStageIdentities = { gate: 'gate-identity', review: 'review-identity', done: 'done-identity' };
+    const task: HubTask = {
+      ...hub.tasks[0]!,
+      id: 'decision-task',
+      title: 'Choose the path',
+      columnId: 'gate',
+      position: 0,
+      operation: null,
+      pendingTransition: undefined,
+      sessionIds: ['s-decision'],
+      closedSessionIds: [],
+      worktree: null,
+      stageEntry: { id: 'entry-gate', columnId: 'gate', stageIdentity: 'gate', enteredAt: '2026-01-01T00:00:00.000Z' },
+    };
+    hub.tasks = [task];
+    return next;
+  }, [long]);
+  const api = useMemo(() => ({
+    subscribe: (listener: (value: KanbanSnapshot) => void) => { listener(snapshot); return () => {}; },
+    snapshot: async () => snapshot,
+  }) as unknown as ClientApi, [snapshot]);
+  const task = snapshot.state.hubs[0]!.tasks[0]!;
+  const columns = snapshot.state.hubs[0]!.boards[0]!.workflow.columns;
+  const workflow = snapshot.state.hubs[0]!.boards[0]!.workflow;
   const [controller] = useState(() => {
-    const query = new URLSearchParams(window.location.search);
     const windowMs = query.get('windowMs');
     const fail = query.get('fail') === '1';
     return new DecisionWindowController({
@@ -538,12 +730,94 @@ function DecisionScenario() {
     });
   });
   const [autoRun] = useState(() => new AutoRunController({ run: async () => harness.snapshot() }));
-  return <div className="dsh-kanban" style={{ display: 'grid', gap: 18, alignContent: 'start', padding: 24, width: 560 }}>
-    <TaskCard task={task} column={columns[0]!} projectName="API" attention={EMPTY_ATTENTION} selectionMode={false} selected={false}
-      autoRun={autoRun} autoMode={autoModeView(task, workflow)} onToggleAutoMode={() => {}} onOpen={() => {}} onToggleSelect={() => {}} onBeginDrag={() => {}} shouldSuppressClick={() => false}
-      decision={{ label: 'Decision needed' }} decisionWindow={controller} />
-    <DecisionPanel task={task} column={columns[0]} columns={columns} controller={controller} />
+  const [reply, setReply] = useState<{ text: string; files: string[] } | null>(null);
+  // One question round by default; ?rounds=N stacks N rounds so the dock and the seat
+  // can be exercised with more than one block waiting above the composer.
+  const questionRounds = useMemo<QuestionRound[]>(() => {
+    const first = round.pages[0]!;
+    const context = questionContextCase === 'long' ? LONG_CONTEXT : questionContextCase === 'short' ? SHORT_CONTEXT : undefined;
+    return Array.from({ length: Math.max(1, Number(query.get('rounds') ?? '1')) }, (_value, index) => ({
+      ...round,
+      id: 'round-dock-' + index,
+      turnId: String(index + 1),
+      sessionId: 's-decision',
+      // A page count lets the lane drive Next and Back, and the explanation case gives
+      // every page of every round the same deterministic body.
+      pages: Array.from({ length: questionPages }, (_page, pageIndex) => ({
+        ...first,
+        callId: 'call-' + (index + 1) + (pageIndex === 0 ? '' : '-' + (pageIndex + 1)),
+        sequence: pageIndex,
+        page: {
+          ...first.page,
+          ...(context === undefined ? {} : { context }),
+          question: pageIndex > 0 ? 'Follow-up page ' + (pageIndex + 1) : index === 0 ? 'Which **storage** should we use?' : 'Follow-up question ' + (index + 1),
+        },
+      })),
+    }));
+  }, []);
+  const [openRounds, setOpenRounds] = useState<Record<string, boolean>>({});
+  const questionDraft = fileCount === 0 ? undefined : {
+    answers: { 'call-1': { choices: [], text: '', other: '', notes: '' } },
+    generalNotes: '',
+    pageAttachments: { 'call-1': Array.from({ length: fileCount }, (_value, index) => ({ id: 'file-' + index, name: 'review-notes-' + index + '.txt', bytes: 1024 + index })) },
+    roundAttachments: [],
+    attachmentOrder: Array.from({ length: fileCount }, (_value, index) => 'file-' + index),
+    active: { kind: 'page' as const, callId: 'call-1' },
+    updatedAt: '2026-11-12T10:00:00.000Z',
+  };
+  // The host conversation root is viewport-sized and hides its overflow in the active
+  // phase; the seat stays sticky at the bottom of the scroller, as the real composer does.
+  const embedded = query.get('embed');
+  const offset = Number(query.get('offset') ?? '0');
+  const rootStyle = {
+    display: 'flex', flexDirection: 'column',
+    height: embedded === null ? (offset === 0 ? '100dvh' : 'calc(100dvh - ' + offset + 'px)') : embedded + 'px',
+    marginTop: offset === 0 ? undefined : offset + 'px',
+    overflow: 'hidden',
+    '--dsh-composer-side-clearance': '16px',
+    '--dsh-composer-dock-inset': '8px',
+    '--dsh-composer-card-max-width': '720px',
+  } as React.CSSProperties;
+  // A host may render the dock slot through a wrapper that creates no box of its own;
+  // the seat must still find the strips behind it. This switch reproduces that shape.
+  const nestedDockSlot = query.get('nested') === '1';
+  const dockEntries = <>
+    {dockOpen && <DecisionDock sessionId="s-decision" api={api} controller={controller} />}
+    {dockOpen && withQuestion && questionRounds.map((value, index) => {
+      // The oldest round is expanded; every round that arrives later starts collapsed.
+      const open = openRounds[value.id] ?? index === 0;
+      return <DockStrip key={value.id} visible={query.get('submitted') !== '1'}>
+        <QuestionForm round={value} collapsed={!open} onToggleCollapsed={() => setOpenRounds(previous => ({ ...previous, [value.id]: !open }))} {...(index === 0 && questionDraft !== undefined ? { storedDraft: questionDraft } : {})} {...(fileCount === 0 ? {} : { files: { save: async (file: { name: string; bytes: number }) => ({ id: 'picked-' + file.name, name: file.name, bytes: file.bytes }), load: async () => 'YWJj' } })} onSubmit={(text: string, files: readonly { name: string }[]) => setReply({ text, files: files.map(file => file.name) })} onDismiss={() => {}} />
+      </DockStrip>;
+    })}
+  </>;
+  const content = <div data-scroll-body="" style={{ flex: '1 1 auto', minHeight: 0, overflow: 'auto', display: 'flex', flexDirection: 'column' }}>
+    <div data-transcript="" style={{ flex: '1 0 auto', padding: 16 }}>
+      <div style={{ display: 'grid', gap: 18, alignContent: 'start', width: 560 }}>
+        <TaskCard task={task} column={columns[0]!} projectName="API" attention={EMPTY_ATTENTION} selectionMode={false} selected={false}
+          autoRun={autoRun} autoMode={autoModeView(task, workflow)} onToggleAutoMode={() => {}} onOpen={() => {}} onToggleSelect={() => {}} onBeginDrag={() => {}} shouldSuppressClick={() => false}
+          decision={{ label: 'Decision needed' }} decisionWindow={controller} />
+        <p data-transcript-line="" style={{ margin: 0, opacity: 0.7 }}>Ordinary conversation transcript (harness stand-in).</p>
+      </div>
+    </div>
+    <div data-composer-seat="" style={{ position: 'sticky', bottom: 0, zIndex: 9, willChange: 'transform', flex: 'none', display: 'flex', flexDirection: 'column' }}>
+      {/* The host nests the entries and the composer card in one stack inside the sticky seat. */}
+      <div data-composer-stack="" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      {nestedDockSlot ? <div data-host-dock-slot="" style={{ display: 'contents' }}>{dockEntries}</div> : dockEntries}
+      <div data-composer-stand-in="" style={{ boxSizing: 'border-box', width: 'calc(100% - 2 * var(--dsh-composer-side-clearance))', maxWidth: 'var(--dsh-composer-card-max-width)', margin: '0 auto', border: '1px solid var(--dsw-alias-border-l2,CanvasText)', borderRadius: 10, padding: '12px 14px', minHeight: composerHeight, opacity: 0.75 }}>
+        <textarea data-composer-input="" aria-label="Message" placeholder="Message or run a task" style={{ display: 'block', width: '100%', minHeight: 64, border: 0, background: 'transparent', color: 'inherit', font: 'inherit', resize: 'none', padding: 0 }} />
+      </div>
+      {reply === null ? null : <output data-testid="question-reply" data-files={reply.files.join(',')}>{reply.text}</output>}
+      </div>
+    </div>
   </div>;
+  // A host-like header band above the scrollport: nothing docked or portaled may cover it.
+  const framed = <>
+    <div data-header="" style={{ flex: 'none', display: 'flex', alignItems: 'center', height: 40, padding: '0 12px', borderBottom: '1px solid var(--kb-line, CanvasText)', opacity: 0.8 }}>Conversation tabs (harness stand-in)</div>
+    {content}
+  </>;
+  // The no-scope variant proves the strip is self-sufficient outside the Kanban page.
+  return noScope ? <div data-no-scope="" style={rootStyle}>{framed}</div> : <div className="dsh-kanban" style={rootStyle}>{framed}</div>;
 }
 
 /** One card whose first execution is being prepared, before the countdown arms. */
@@ -562,6 +836,69 @@ function PreparingCardScenario() {
       autoRun={autoRun} autoMode={autoModeView(task, { name: 'Flow', initialColumnId: 'review', columns: [column], groups: [] })}
       onToggleAutoMode={() => {}} onOpen={() => {}} onToggleSelect={() => {}} onBeginDrag={() => {}} shouldSuppressClick={() => false} />
   </div>;
+}
+
+/** Two cards of an agent board: one waiting for its agent preset, one reporting a model fallback. */
+function AgentStatusCardsScenario() {
+  const base = harness.snapshot().state.hubs[0]!.tasks[0]!;
+  const column: Column = { id: 'design', name: 'Design', agent: 'designer', onEnterPrompt: 'Design it.' };
+  const waiting: Task = { ...base, id: 'waiting-agent', title: 'Waiting for the designer', columnId: 'design', position: 0, operation: null, pendingTransition: undefined, sessionIds: [], closedSessionIds: [], worktree: null, instructionPending: { columnId: 'design', enteredAt: 7, hold: { code: 'agent-preset-unavailable', agent: 'designer', preset: 'ux-design' } } };
+  const fallback: Task = { ...base, id: 'fallback-agent', title: 'Designer on another model', columnId: 'design', position: 1, operation: null, pendingTransition: undefined, sessionIds: ['s-fallback'], closedSessionIds: [], worktree: null, sessionRoles: { 's-fallback': { agent: 'designer', modelFallback: { requested: { provider: 'deepseek', model: 'reason' }, inUse: { provider: 'deepseek', model: 'chat' } } } } };
+  const [autoRun] = useState(() => new AutoRunController({ run: async () => harness.snapshot() }));
+  return <div className="dsh-kanban" style={{ display: 'grid', gap: 18, alignContent: 'start', padding: 24, width: 460 }}>
+    {[waiting, fallback].map(task => <TaskCard key={task.id} task={task} column={column} projectName="API" attention={EMPTY_ATTENTION} selectionMode={false} selected={false}
+      autoRun={autoRun}
+      autoMode={autoModeView(task, { name: 'Flow', initialColumnId: 'design', columns: [column], groups: [] })}
+      onToggleAutoMode={() => {}} onOpen={() => {}} onToggleSelect={() => {}} onBeginDrag={() => {}} shouldSuppressClick={() => false} />)}
+  </div>;
+}
+
+/** A board whose workflow declares an agent and binds a stage to it. */
+const AGENT_BOARD_YAML = [
+  'name: Agent board',
+  'initial_column: backlog',
+  'agents:',
+  '  - id: main',
+  '    name: Main',
+  '  - id: designer',
+  '    name: UX Design',
+  '    preset: standard',
+  'columns:',
+  '  - id: backlog',
+  '    label: Backlog',
+  '  - id: design',
+  '    label: Design',
+  '    agent: designer',
+  '    on_enter_prompt: |',
+  '      Design the feature and record the result.',
+  '  - id: done',
+  '    label: Done',
+  '',
+].join(String.fromCharCode(10));
+
+/** The stage editor opened on a stage that names an agent. */
+function AgentStageEditorScenario() {
+  const columns: Column[] = [
+    { id: 'design', name: 'Design', agent: 'designer', onEnterPrompt: 'Design the feature and record the result.' },
+    { id: 'done', name: 'Done' },
+  ];
+  return <StageEditorDialog hubId="hub" boardId="board" revision={1} initialStageId="design" column={columns[0]!} columns={columns}
+    agents={[{ id: 'main', name: 'Main' }, { id: 'designer', name: 'UX Design', preset: 'standard' }]}
+    tasks={[]} attention={{}} api={harness.api}
+    run={async () => harness.snapshot()}
+    onClose={() => {}} onSaved={() => {}} />;
+}
+
+/** The board configuration opened on a board that declares an agent. */
+function AgentDefaultsScenario() {
+  const workflow = parseWorkflow(AGENT_BOARD_YAML);
+  const board = { id: 'board', name: 'Agent board', workflowYaml: AGENT_BOARD_YAML, workflow, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' };
+  const hub = { id: 'hub', name: 'Harness Hub', revision: 3, projects: [], boards: [board], tasks: [], notes: [], createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' };
+  const source = useMemo<AgentPresetPortSource>(() => ({ getSnapshot: () => harnessPresetPort, subscribe: () => () => {} }), []);
+  // The real overlay is the faithful frame: its dialog owns the padding, the header, and
+  // the tab row, so a screenshot of the panel alone would misreport the spacing.
+  return <AgentPresetProvider source={source}><BoardConfigurationOverlay boardId={board.id} hub={hub} run={async () => harness.snapshot()} api={harness.api}
+    nativeSeat={stubNativeSeat()} onClose={() => {}} /></AgentPresetProvider>;
 }
 
 /** The stage editor opened on a stage that authors a decision gate. */
@@ -611,6 +948,7 @@ function App() {
   if (scenario === 'history' || scenario === 'history-long' || scenario === 'relations') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><div className="dsh-kanban" style={{ height: '100%' }}><BoardView api={harness.api} renderConversation={id => <div data-native={id} />} /></div></>;
   if (scenario === 'hubs') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><div className="dsh-kanban" style={{ height: '100%' }}><BoardView api={harness.api} renderConversation={id => <div data-native={id} />} /></div></>;
   if (scenario === 'appearance' || scenario === 'notes' || scenario === 'presence') return <><style>{themeFixture}</style><ThemeSync /><BoardView api={harness.api} renderConversation={id => <div data-native={id} />} onMarkAllRead={() => {}} /></>;
+  if (scenario === 'drawer-tabs') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><div className="dsh-kanban" style={{ height: '100%' }}><BoardView api={harness.api} renderConversation={id => <div data-native={id} />} sessionTitles={drawerTabTitles} /></div></>;
   if (scenario === 'move') return <><style>{themeFixture}</style><ThemeSync /><BoardView api={harness.api} renderConversation={id => <div data-native={id} />} /></>;
   if (scenario === 'prepare' || scenario === 'prepare-restricted') return <><style>{themeFixture}</style><ThemeSync /><BoardView api={harness.api} renderConversation={id => <div data-native={id} />} /></>;
   if (scenario === 'stage-idle') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><div className="dsh-kanban" style={{ height: '100%' }}><BoardView api={harness.api} renderConversation={id => <div data-native={id} />} /></div></>;
@@ -626,22 +964,30 @@ function App() {
   if (scenario === 'board-model' || scenario === 'board-mcp') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><div className="dsh-kanban" style={{ height: '100%' }}><WorkflowScenario seat={stubNativeSeat()} /></div></>;
   if (scenario === 'board-model-no-seat') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><div className="dsh-kanban" style={{ height: '100%' }}><WorkflowScenario /></div></>;
   if (scenario === 'board-preset' || scenario === 'board-preset-notice') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><BoardModelNoticeScenario /></>;
+  if (scenario === 'agent-stage-editor') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><AgentStageEditorScenario /></>;
+  if (scenario === 'agent-status-cards') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><AgentStatusCardsScenario /></>;
+  if (scenario === 'board-agents') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><div className="dsh-kanban" style={{ height: '100%' }}><AgentDefaultsScenario /></div></>;
   if (scenario === 'board-model-notice') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><BoardModelNoticeScenario /></>;
   if (flowScenario) return themed
     ? <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><div className="dsh-kanban" style={{ height: '100%' }}><BoardView api={harness.api} renderConversation={id => <div data-native={id} />} onMarkAllRead={() => {}} /></div></>
     : <><style>{styles}</style><div className="dsh-kanban" style={{ height: '100%' }}><BoardView api={harness.api} renderConversation={id => <div data-native={id} />} /></div></>;
   if (scenario === 'publishing' && themed) return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><div className="dsh-kanban" style={{ height: '100%' }}><PublishingScenario auth={sharingAuth} /></div></>;
   if (scenario === 'publishing') return <><style>{styles}</style><div className="dsh-kanban" style={{ height: '100%' }}><PublishingScenario auth={sharingAuth} /></div></>;
+  if (scenario === 'project-adoption' && themed) return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><div className="dsh-kanban" style={{ height: '100%' }}><ProjectAdoptionScenario /></div></>;
+  if (scenario === 'project-adoption') return <><style>{styles}</style><div className="dsh-kanban" style={{ height: '100%' }}><ProjectAdoptionScenario /></div></>;
   if (scenario === 'relocation-board') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><div className="dsh-kanban" style={{ height: '100%' }}><BoardView api={harness.api} renderConversation={id => <div data-native={id} />} /></div></>;
   if (scenario === 'retained' || scenario === 'retained-many') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><div className="dsh-kanban" style={{ height: '100%' }}><RetainedScenario /></div></>;
   if (scenario === 'sharing') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><div className="dsh-kanban" style={{ height: '100%' }}><BoardView api={harness.api} renderConversation={id => <div data-native={id} />} /></div></>;
   if (scenario === 'drawer-peek') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><div className="dsh-kanban" style={{ height: '100%' }}><DrawerPeekScenario /></div></>;
   if (scenario === 'drawer-sidebar') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><div className="dsh-kanban" style={{ height: '100%' }}><DrawerSidebarScenario /></div></>;
   if (scenario === 'decision-editor') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><DecisionEditorScenario /></>;
+  if (scenario === 'task-files-themed') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><div className="dsh-kanban" style={{ height: '100%' }}><BoardView api={harness.api} renderConversation={id => <div data-native={id} />} /></div></>;
   if (scenario === 'decision') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><DecisionScenario /></>;
   if (scenario === 'question') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><div className="dsh-kanban"><QuestionScenario /></div></>;
   if (scenario === 'feed-status') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><FeedStatusScenario /></>;
   if (scenario === 'task-message') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><div className="dsh-kanban" style={{ height: '100%' }}><TaskMessageScenario /></div></>;
+  if (scenario === 'stage-rows') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><div className="dsh-kanban" style={{ height: '100%' }}><StageRowsScenario /></div></>;
+  if (scenario === 'stage-notice') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><div className="dsh-kanban" style={{ height: '100%' }}><StageNoticeScenario /></div></>;
   return <BoardView api={harness.api} renderConversation={id => <div data-native={id} />} />;
 }
 

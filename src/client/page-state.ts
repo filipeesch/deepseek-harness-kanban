@@ -11,6 +11,14 @@ export interface TaskPageState {
   view: DrawerView;
   /** The fork this drawer claimed and is waiting for the host to attach. */
   claim: ForkClaim | null;
+  /**
+   * How many times the person's conversation choice changed: every explicit tab
+   * selection, every navigation the drawer applied, and every drawer open advances
+   * it. A delayed completion records the value it started under and applies only
+   * while that value is still current, so it can neither override a newer choice
+   * nor retarget a drawer opened after it began.
+   */
+  viewIntent: number;
   infoDraft?: InfoDraft;
   noteTagFilter?: string;
 }
@@ -30,7 +38,16 @@ export function createBoardPageState(): BoardPageState {
   return { search: '', projectFilter: '', selectedTaskId: null, drawers: Object.create(null) as Record<string, TaskPageState>, view: 'board', dismissedTeamBanner: Object.create(null) as Record<string, string> };
 }
 
-export function createTaskPageState(): TaskPageState { return { section: 'Conversations', view: EMPTY_DRAWER_VIEW, claim: null }; }
+export function createTaskPageState(): TaskPageState { return { section: 'Conversations', view: EMPTY_DRAWER_VIEW, claim: null, viewIntent: 0 }; }
+
+/** Record that the drawer opened, so work started by a previous drawer no longer applies. */
+export function noteDrawerOpen(page: TaskPageState): void { page.viewIntent += 1; }
+
+/** Record one explicit conversation selection, or one navigation outcome the drawer applied. */
+export function noteSelectionIntent(page: TaskPageState): void { page.viewIntent += 1; }
+
+/** The selection intent a delayed completion must still observe when it finishes. */
+export function selectionIntentOf(page: TaskPageState): number { return page.viewIntent; }
 
 export function taskPageState(state: BoardPageState, taskId: string): TaskPageState {
   if (!Object.prototype.hasOwnProperty.call(state.drawers, taskId)) state.drawers[taskId] = createTaskPageState();

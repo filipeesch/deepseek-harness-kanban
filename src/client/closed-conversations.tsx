@@ -11,15 +11,15 @@ export interface ClosedConversationsMenuProps {
   error: Problem | null;
   /** Called when the popover opens so a stale reopen notice can be cleared. */
   onOpen: () => void;
+  /** Reopen one conversation; resolves to whether the host reopened it. */
   onReopen: (sessionId: string) => Promise<boolean>;
-  onReopened: (sessionId: string) => void;
 }
 
 /**
  * Closed task conversations live behind an on-demand popover so history never
  * competes with the conversation body. The chip is a toolbar sibling, not a tab.
  */
-export function ClosedConversationsMenu({ closed, label, pending, error, onOpen, onReopen, onReopened }: ClosedConversationsMenuProps) {
+export function ClosedConversationsMenu({ closed, label, pending, error, onOpen, onReopen }: ClosedConversationsMenuProps) {
   const popover = useRef<PopoverHandle>(null);
   const alive = useRef(true);
 
@@ -36,7 +36,6 @@ export function ClosedConversationsMenu({ closed, label, pending, error, onOpen,
     const reopened = await onReopen(sessionId);
     if (!reopened || !alive.current) return;
     popover.current?.close();
-    onReopened(sessionId);
   }
 
   return <Popover

@@ -7,6 +7,16 @@ function recorded(requestId: string): unknown {
   return { type: 'user/message', data: { id: 'message-1', source: { kind: 'stage-instruction', form: 'notice', summary: 'Stage: REVIEW', requestId } } };
 }
 
+function insertion(requestId: string, outcome: 'canceled' | undefined = undefined): unknown {
+  return {
+    type: 'agent/inbox/spliced',
+    data: {
+      target: 'next-turn', start: 0, inserted: [{ id: 'message-1', role: 'user', content: [{ type: 'text', text: 'Review it.' }], source: { kind: 'stage-instruction', form: 'notice', summary: 'Stage: REVIEW', requestId } }],
+      ...(outcome === undefined ? {} : { outcome }),
+    },
+  };
+}
+
 function target(pending: (deliveryId: string) => boolean) {
   return { pending };
 }
@@ -32,6 +42,37 @@ describe('stage instruction delivery', () => {
   it('skips an identity the log already records', async () => {
     const deliver = vi.fn(async () => {});
     const send = createStageDelivery(deps({ deliver, events: async () => [recorded('request-1')] }));
+    await send('s1', delivery);
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it('re-admits an identity the host consumed without appending it', async () => {
+    const deliver = vi.fn(async () => {});
+    // The previous turn claimed the queued instruction and ended before recording it.
+    const send = createStageDelivery(deps({ deliver, events: async () => [insertion('request-1')] }));
+    await send('s1', delivery);
+    expect(deliver).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps skipping an identity that is still pending in the inbox', async () => {
+    const deliver = vi.fn(async () => {});
+    const send = createStageDelivery(deps({ deliver, resolve: async () => target(id => id === 'request-1') }));
+    await send('s1', delivery);
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it('re-admits on the same instance after a consumed, never appended instruction', async () => {
+    const deliver = vi.fn(async () => {});
+    const send = createStageDelivery(deps({ deliver, events: async () => [insertion('request-1')] }));
+    await send('s1', delivery);
+    await send('s1', delivery);
+    expect(deliver).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps deduplicating a pending identity on the same instance', async () => {
+    const deliver = vi.fn(async () => {});
+    const send = createStageDelivery(deps({ deliver, resolve: async () => target(id => id === 'request-1') }));
+    await send('s1', delivery);
     await send('s1', delivery);
     expect(deliver).not.toHaveBeenCalled();
   });
@@ -96,6 +137,23 @@ describe('stage instruction delivery', () => {
     await expect(send('s1', delivery)).rejects.toThrow('boom');
     await send('s1', delivery);
     expect(deliver).toHaveBeenCalledTimes(2);
+  });
+
+  it('composes the content again right after the final authority check', async () => {
+    const order: string[] = [];
+    const deliver = vi.fn(async (_value: ReturnType<typeof target>, entry: typeof delivery) => { order.push('deliver:' + entry.text); });
+    const send = createStageDelivery(deps({ deliver, events: async () => { order.push('events'); return []; } }));
+    await send('s1', { ...delivery, assertCurrent: () => { order.push('assert'); }, refresh: () => { order.push('refresh'); return { ...delivery, text: 'Refreshed.' }; } });
+    expect(order).toEqual(['events', 'assert', 'refresh', 'deliver:Refreshed.']);
+  });
+
+  it('neither composes nor delivers when the final authority check refuses', async () => {
+    const deliver = vi.fn(async () => {});
+    const refresh = vi.fn(() => delivery);
+    const send = createStageDelivery(deps({ deliver }));
+    await expect(send('s1', { ...delivery, assertCurrent: () => { throw new Error('entry replaced'); }, refresh })).rejects.toThrow('entry replaced');
+    expect(refresh).not.toHaveBeenCalled();
+    expect(deliver).not.toHaveBeenCalled();
   });
 
   it('keeps conversations independent for the same identity', async () => {

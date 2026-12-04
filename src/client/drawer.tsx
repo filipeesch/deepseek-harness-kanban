@@ -11,15 +11,13 @@ import { OperationStatus } from './operation-status.js';
 import { WorktreeNotice, showsWorktreeNotice } from './worktree-notice.js';
 import { useWorktreeDraft } from './worktree-draft.js';
 import { type RunCommand } from './ui.js';
-import { createTaskPageState, usePageField, type DrawerSection, type TaskPageState } from './page-state.js';
+import { createTaskPageState, noteDrawerOpen, usePageField, type DrawerSection, type TaskPageState } from './page-state.js';
 import { transitionAccess, transitionDestinations } from '../domain/transitions.js';
 import { resolveNextStageRoute } from '../domain/transition-route.js';
 import type { AutoRunController } from './auto-run.js';
 import { DrawerAutoRunNotice } from './auto-run-view.js';
 import { autoModeView } from './auto-mode.js';
 import { ScriptPanel } from './scripted-panel.js';
-import { DecisionPanel } from './decision-panel.js';
-import type { DecisionWindowController } from './decision-window.js';
 import type { StageEditorTab } from './stage/stage-tabs.js';
 import { ScriptedHoldNotice } from './scripted-hold-notice.js';
 import { useScriptSummary } from './scripted-context.js';
@@ -50,8 +48,6 @@ interface DrawerProps {
   onToggleAutoMode?: (taskId: string, enabled: boolean) => void;
   autoModePending?: boolean;
   onForce?: (taskId: string) => void;
-  /** The board's decision window; the panel is absent when the drawer renders without one. */
-  decisionWindow?: DecisionWindowController;
   viewState?: TaskPageState; sessionTitles?: SessionTitles;
   /** Lease scope for this drawer; omitted only by isolated render harnesses. */
   conversationLeases?: ConversationLeaseEnvironment;
@@ -62,13 +58,16 @@ interface DrawerProps {
 const NO_NAVIGATION: DrawerNavigationSource = { subscribe: () => () => {}, getSnapshot: () => 0 };
 
 
-export function TaskDrawer({ task, decisionWindow, attention = EMPTY_ATTENTION, conversationAttention, state, api, run, autoRun, renderConversation, onOpenInMain, navigation, onClose, onMove, onDanger, onForce, onToggleAutoMode, autoModePending = false, viewState, sessionTitles, conversationLeases, entering = false, closing = false, onEditStage }: DrawerProps) {
+export function TaskDrawer({ task, attention = EMPTY_ATTENTION, conversationAttention, state, api, run, autoRun, renderConversation, onOpenInMain, navigation, onClose, onMove, onDanger, onForce, onToggleAutoMode, autoModePending = false, viewState, sessionTitles, conversationLeases, entering = false, closing = false, onEditStage }: DrawerProps) {
   // A client navigation outcome is written to the drawer's page state outside React;
   // this subscription is what re-renders the drawer with the new view.
   const navigationSource = navigation ?? NO_NAVIGATION;
   void useSyncExternalStore(navigationSource.subscribe, navigationSource.getSnapshot, navigationSource.getSnapshot);
   const script = ownedScript(task, useScriptSummary(task.id));
   const [localViewState] = useState(createTaskPageState); const preferences = viewState ?? localViewState;
+  // Opening this drawer replaces the selection intent of the drawer that owned this task
+  // before it, so a navigation or conversation action still in flight cannot retarget it.
+  useEffect(() => { noteDrawerOpen(preferences); }, [preferences]);
   const [section, setSection] = usePageField(preferences, 'section'); const id = useId(); const close = useRef<HTMLButtonElement>(null);
   const [, setPageView] = usePageField(preferences, 'view');
   // A peek is a view of the Conversations section; leaving it forgets the peek.
@@ -152,12 +151,11 @@ export function TaskDrawer({ task, decisionWindow, attention = EMPTY_ATTENTION, 
     </div>}
     {stageNotice !== null && <div className="kb-status-stack"><div className="kb-error" role="alert"><strong>The recorded transition is no longer valid</strong><span>{stageNotice}</span></div></div>}
     {script?.hold && <div className="kb-status-stack"><ScriptedHoldNotice task={task} hold={script.hold} run={run} /></div>}
-    {decisionWindow !== undefined && <DecisionPanel task={task} column={state.workflow.columns.find(column => column.id === task.columnId)} columns={state.workflow.columns} controller={decisionWindow} {...(state.localStageIdentities === undefined ? {} : { stageIdentities: state.localStageIdentities })} />}
     <ScriptPanel task={task} column={state.workflow.columns.find(column => column.id === task.columnId)} projectName={projectName} api={api} run={run} {...(onEditStage === undefined ? {} : { onEditStage: () => onEditStage(task.columnId, 'execution') })} />
     {autoRun && !script && <DrawerAutoRunNotice task={task} controller={autoRun} columns={state.workflow.columns} sessionTitles={sessionTitles} />}
     <section className={'kb-drawer-panel ' + (section === 'Conversations' ? 'kb-chat-panel' : '')} role="tabpanel" id={id + '-panel-' + section} aria-labelledby={id + '-tab-' + section}>
 {section === 'Conversations' && <>{!gitBacked && task.worktree && <p className="kb-hint" role="note" aria-label="Plain checkout">This checkout is no longer Git-managed. Git actions are unavailable and the directory is kept when the task is deleted.</p>}{showsWorktreeNotice(task, project) && <WorktreeNotice task={task} project={project} draft={worktreeDraft} run={run} disabled={blocked} onReview={() => setSection('Git')} />}<DrawerConversations task={task} viewState={preferences} sessionTitles={sessionTitles} run={run} renderConversation={renderConversation} worktreeDecisionRequired={worktreeDecisionRequired} projectUnavailable={project === undefined} conversationAttention={conversationAttention} modelNoticeDismissed={modelNoticeDismissed} onDismissModelNotice={sessionId => setModelNoticeDismissed(current => current.includes(sessionId) ? current : [...current, sessionId])} boardDefaultPreset={state.effectiveDefaultPreset ?? state.workflow.agentPreset} presetNoticeDismissed={presetNoticeDismissed} onDismissPresetNotice={sessionId => setPresetNoticeDismissed(current => current.includes(sessionId) ? current : [...current, sessionId])} onOpenInMain={onOpenInMain} /></>}
-      {section === 'Info' && <InfoPanel task={task} state={state} run={run} viewState={preferences} api={api} />}
+      {section === 'Info' && <InfoPanel task={task} state={state} run={run} viewState={preferences} />}
       {section === 'Git' && gitBacked && <GitPanel task={task} project={project} api={api} run={run} worktreeBasePath={state.settings?.worktreeBasePath} draft={worktreeDraft} />}
       {section === 'Notes' && <NotesPanel task={task} state={state} run={run} viewState={preferences} />}
       {section === 'Relations' && <RelationsPanel taskId={task.id} taskBoardId={state.boardId ?? ''} relations={state.relations ?? []} />}

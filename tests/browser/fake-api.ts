@@ -21,7 +21,7 @@ export interface HarnessApi {
 }
 export type TestSnapshot = KanbanSnapshot & { state: KanbanState & Omit<BoardState, 'settings'> & { settings: any } };
 
-export interface HarnessOptions { scripted?: import('../../src/shared/scripted.js').ScriptedPhase; scriptedDelivery?: 'failed'; scriptedRefusal?: boolean; scriptedManyParameters?: boolean; scriptedFailure?: 'infrastructure' | 'diagnostic'; scriptedHold?: 'job' | 'pending'; stageUpdateFailure?: boolean; history?: 'short' | 'long'; relations?: boolean; recorded?: boolean; staleRoute?: boolean; attention?: boolean; presence?: boolean; hubs?: number; restricted?: boolean; restrictedNext?: boolean; runFailure?: boolean; persist?: boolean; pending?: boolean; auto?: boolean; declared?: boolean; declaredFailed?: boolean; detect?: 'git' | 'folder'; prepare?: 'plain' | 'restricted'; initialInstruction?: boolean; agentPause?: boolean; notes?: boolean; idle?: boolean; sharing?: Record<string, HubSharingView>; shareFailure?: boolean; shareRefusal?: boolean; folderRefusal?: boolean; retained?: Array<{ path: string; projectId: string; taskTitle: string; reason: 'folder' | 'unresolved' }>; relocation?: Array<'waiting' | 'failed' | null>; extraProject?: boolean; drive?: 'ready' | 'empty' | 'app-missing' | 'unsupported' | 'error'; schedules?: HubSchedule[]; scheduleRuntime?: HubScheduleRuntime; modelCatalogFailure?: boolean; mcpServers?: string[];
+export interface HarnessOptions { scripted?: import('../../src/shared/scripted.js').ScriptedPhase; scriptedDelivery?: 'failed'; scriptedRefusal?: boolean; scriptedManyParameters?: boolean; scriptedFailure?: 'infrastructure' | 'diagnostic'; scriptedHold?: 'job' | 'pending'; stageUpdateFailure?: boolean; history?: 'short' | 'long'; relations?: boolean; recorded?: boolean; staleRoute?: boolean; attention?: boolean; presence?: boolean; hubs?: number; restricted?: boolean; restrictedNext?: boolean; runFailure?: boolean; persist?: boolean; pending?: boolean; auto?: boolean; declared?: boolean; declaredFailed?: boolean; detect?: 'git' | 'folder'; prepare?: 'plain' | 'restricted'; initialInstruction?: boolean; agentPause?: boolean; notes?: boolean; idle?: boolean; sharing?: Record<string, HubSharingView>; shareFailure?: boolean; shareRefusal?: boolean; folderRefusal?: boolean; retained?: Array<{ path: string; projectId: string; taskTitle: string; reason: 'folder' | 'unresolved' }>; relocation?: Array<'waiting' | 'failed' | null>; extraProject?: boolean; drive?: 'ready' | 'empty' | 'app-missing' | 'unsupported' | 'error'; schedules?: HubSchedule[]; scheduleRuntime?: HubScheduleRuntime; modelCatalogFailure?: boolean; mcpServers?: string[]; projectAdoption?: boolean;
   /** Sets both fixture projects' worktree policy, so the notice and Git surfaces can be captured. */
   projectPolicy?: 'ask' | 'always' | 'never';
   /** Names the board's default model and what its conversations report back when it cannot be applied. */
@@ -35,7 +35,9 @@ export interface HarnessOptions { scripted?: import('../../src/shared/scripted.j
   /** Exposes the transfer reads and answers them with a fixed plan, for the export/import surfaces. */
   transfer?: { exportResult?: WorkflowExportResult; importPlan?: WorkflowImportPlan };
   /** Seeds attachments on the short task, so the Info file surface can be captured. */
-  taskFiles?: boolean; }
+  taskFiles?: boolean;
+  /** Gives one task several open conversations with their own execution and attention facts. */
+  drawerTabs?: boolean; }
 
 const now = '2026-10-21T00:00:00Z';
 
@@ -112,6 +114,20 @@ export function createHarnessApi(options: HarnessOptions = {}): HarnessApi {
   const conversationAttention: KanbanSnapshot['conversationAttention'] = options.attention ? {
     's-long-0': attention['long-0']!, 's-long-1': attention['long-1']!, 's-long-2': { running: true, background: [{ kind: 'schedule', label: 'Wake later' }], unread: false, awaitingReply: false, failed: false, pending: NO_PENDING_USER_WORK }, 's-long-3': attention['long-3']!,
   } : {};
+  // The drawer-tabs scenario needs several conversations on one task, each with its own
+  // execution and attention facts, plus one closed conversation behind the menu.
+  if (options.drawerTabs) {
+    const target = tasks.find(value => value.id === 'long-0')!;
+    target.sessionIds = ['s-long-0', 's-long-1', 's-long-2', 's-long-3', 's-long-closed'];
+    target.closedSessionIds = ['s-long-closed'];
+    const state = (overrides: Partial<KanbanSnapshot['attention'][string]>): KanbanSnapshot['attention'][string] => ({ running: false, background: [], unread: false, awaitingReply: false, failed: false, pending: NO_PENDING_USER_WORK, ...overrides });
+    conversationAttention['s-long-0'] = state({ unread: true });
+    conversationAttention['s-long-1'] = state({ running: true });
+    conversationAttention['s-long-2'] = state({ running: true, unread: true });
+    conversationAttention['s-long-3'] = state({ background: [{ kind: 'job', label: 'Run tests' }] });
+    conversationAttention['s-long-closed'] = state({ unread: true });
+    attention['long-0'] = state({ running: true, unread: true });
+  }
   // The auto-mode scenario also holds one task on pending user work, so the chip's
   // held state is exercised against the real components. The control reads the
   // task-level attention, which the host aggregates from every conversation.
@@ -214,6 +230,14 @@ boards: [{ id: 'board', name: 'Harness board', workflowYaml: workflowYaml(option
     board.workflow = parseWorkflow(board.workflowYaml);
   }
   if (options.extraProject) hub.projects.push({ id: 'p3', projectKey: 'p3', name: 'Relocation-only project', projectPath: '/repo/free', gitRootPath: '/repo', defaultBranch: 'main' });
+  if (options.projectAdoption) {
+    // A board received from the team names identities this Hub does not answer: one is
+    // still awaiting adoption and one was ignored, exactly as a checked project looks.
+    hub.projects[0]!.publishedKey = 'team-api';
+    hub.projects.push({ id: 'p-awaiting', projectKey: 'team-planning', name: 'Team planning', origin: 'published' });
+    hub.projects.push({ id: 'p-ignored', projectKey: 'team-management', name: 'Team management', origin: 'published', dismissed: true });
+    hub.boards[0]!.allowedProjectKeys = ['team-api', 'team-planning', 'team-management'];
+  }
   options.relocation?.forEach((state, index) => {
     const project = hub.projects[index];
     if (!project || state === null || state === undefined) return;
@@ -368,6 +392,18 @@ boards: [{ id: 'board', name: 'Harness board', workflowYaml: workflowYaml(option
       }
       if (command.type === 'retainedCheckout.dismiss') {
         value.retainedCheckouts = value.retainedCheckouts?.filter(entry => !command.paths.includes(entry.path));
+      }
+      if (command.type === 'task.edit') {
+        const task = value.state.hubs.flatMap(hub => hub.tasks).find(item => item.id === command.taskId);
+        if (task) {
+          if (command.title !== undefined) task.title = command.title;
+          if (command.description !== undefined) task.description = command.description;
+          // The host stores supplied bytes and records them on the task in one operation,
+          // so the surface re-renders from the snapshot exactly as it does against it.
+          const added = (command.attachmentUploads ?? []).map((upload, index) => ({ id: 'att-added-' + commands.length + '-' + index, name: upload.name, bytes: Math.floor((upload.data.length * 3) / 4), origin: upload.origin }));
+          if (added.length > 0) task.attachments = [...(task.attachments ?? []), ...added];
+          if ((command.removeAttachmentIds ?? []).length > 0) task.attachments = (task.attachments ?? []).filter(attachment => !(command.removeAttachmentIds ?? []).includes(attachment.id));
+        }
       }
       if (command.type === 'task.move') {
         const task = value.state.hubs.flatMap(hub => hub.tasks).find(item => item.id === command.taskId);

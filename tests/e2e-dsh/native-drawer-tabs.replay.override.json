@@ -1,0 +1,389 @@
+[
+  {
+    "kind": "chunks",
+    "chunks": [
+      {
+        "type": "block-start",
+        "index": 0,
+        "blockType": "text"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "Review"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " complete."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " The"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " drawer"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " keeps"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " the"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " conversation"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " the"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " person"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " selected,"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " even"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " while"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " the"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " stage"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " agent"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " keeps"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " running"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " in"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " its"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " own"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " tab"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " and"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " the"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " board"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " publishes"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " status"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " updates"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " underneath."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " The"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " first"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " tab"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " and"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " its"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " native"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " conversation"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " stay"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " in"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " view,"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " its"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " unsent"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " draft"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " survives"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " the"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " updates,"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " and"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " the"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " running"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " ring"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " clears"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " on"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " the"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " second"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " tab"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " as"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " soon"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " as"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " this"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " turn"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " settles."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " The"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " stage"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " change"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " that"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " follows"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " leaves"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " the"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " selected"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " conversation"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " where"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " it"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " is."
+      },
+      {
+        "type": "block-end",
+        "index": 0,
+        "block": {
+          "type": "text",
+          "text": "Review complete. The drawer keeps the conversation the person selected, even while the stage agent keeps running in its own tab and the board publishes status updates underneath. The first tab and its native conversation stay in view, its unsent draft survives the updates, and the running ring clears on the second tab as soon as this turn settles. The stage change that follows leaves the selected conversation where it is."
+        }
+      },
+      {
+        "type": "usage",
+        "usage": {
+          "inputTokens": 320,
+          "outputTokens": 72,
+          "totalTokens": 392
+        }
+      },
+      {
+        "type": "finish",
+        "reason": {
+          "kind": "stop"
+        }
+      }
+    ]
+  }
+]

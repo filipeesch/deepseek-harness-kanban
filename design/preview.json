@@ -1,0 +1,14 @@
+{
+  "screens": {
+    "drawer": {
+      "summary": "Interaction sample using a fictitious task. Select Main, then change Stage to Code Review: Main and its draft stay visible. The tab kit uses text symbols for status here; use the visual reference for styling."
+    },
+    "tab-detail": {
+      "summary": "Visual reference: Main stays selected after the stage changes to Code Review. The open ring means Agent running; the filled dot means Unread messages. The strip is illustrative; use Conversation tabs to try the interaction. Native chat and other controls are unchanged."
+    }
+  },
+  "situations": [
+    { "id": "main-stays-selected", "label": "Main stays selected after stage change", "parent": "drawer", "target": { "screen": "drawer", "state": "main-selected" } },
+    { "id": "running-tab-selected", "label": "Running conversation selected explicitly", "parent": "drawer", "target": { "screen": "drawer", "state": "review-selected" } }
+  ]
+}

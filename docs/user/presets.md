@@ -8,7 +8,7 @@ The bundle registers four presets without changing your default preset. A board 
 
 It keeps its PTC execution and ordinary coding, filesystem, shell, skill, delegation, planning, and safety capabilities under the host's normal permissions, and it does not receive workflow-architect tools.
 
-Its guidance explains the three stage types — an agent instruction, a configured script with named exits, and a stage with neither — treats the current stage as its scope, and does not run another stage's instruction early. It reads the current allowed transitions before deciding, declares a route only when the stage instruction or the user asks, and otherwise finishes its work and waits for a manual move. That rule never disables an automatic mode enabled independently. An unconfigured route needs the user's explicit direct request and follows the exceptional transition contract in [Execution](execution.md).
+Its guidance explains the four kinds of stage — an agent instruction, a configured script with named exits, a decision gate that waits for a person, and a stage with none of these — treats the current stage as its scope, and does not run another stage's instruction early. Each stage's description is the work that stage owns: the operator does not perform in the current stage work another stage owns, performs work no description covers in the current stage, and asks you when two stages could own it. It reads the live workflow when it is unsure which stage is current, and it reads the current allowed transitions before deciding. When the owner is a destination the current stage configures it finishes the current stage's part and declares that stage, handing off in a reason of at most 200 characters. When the owner is further away or not configured, which includes every stage reached from a stage that authors no restriction, it shows you the configured path and the forced jump, waits for your choice, and then declares it. It never declares a route out of a decision gate, which only you answer, and a scripted stage keeps its own routing. Otherwise it declares a route only when the stage instruction or you ask, finishes its work, and waits for a manual move. That rule never disables an automatic mode enabled independently. An unconfigured route needs the user's explicit direct request and follows the exceptional transition contract in [Execution](execution.md).
 
 An explicit board preset wins, the host default stays selectable, and existing boards and conversations are not changed. When the host does not offer the operator, conversation creation falls back to the host default and the conversation is still created.
 
@@ -16,7 +16,13 @@ An explicit board preset wins, the host default stays selectable, and existing b
 
 **Kanban Workflow Architect** (`kanban-workflow-architect`) designs and manages workflows. Select it for a new ordinary DSH chat to create or revise one or more related boards; board administration is intentionally unavailable from task conversations. It includes developer tools, but its role is workflow architecture and management, not continuous card execution.
 
-The agent interviews you in short `decision_request` rounds, discusses in your language, and writes workflows in English unless asked otherwise. Before applying changes it requests approval of a concise architecture and impact summary; complete YAML is available on request. It can design handoffs, request and result exchanges, and parent-child coordination across boards, while explaining which parts are agent protocols rather than native scheduling guarantees.
+The agent interviews you in short `decision_request` rounds about the design, including alternate paths, rework, and routing conditions. It discusses in your language and writes workflows in English unless asked otherwise.
+
+Before saving, it presents the concrete stage-and-route plan: each stage and each transition with its origin, destination, and trigger or condition. For an edit it separates additions, changes, and removals from what it keeps, including changed exits and a changed default destination. You approve that plan once in chat; it saves only what the plan covers and realigns before any material change to it. Complete YAML is available on request.
+
+It also reviews the diagram without being asked. A new workflow is laid out as a whole so the main path reads clearly and branches and rework stay distinct; an edit places only the new stages and their connections and leaves the existing authored layout alone unless the plan covers a change. A diagram preview is shown only when you ask for one.
+
+It can design handoffs, request and result exchanges, and parent-child coordination across boards, while explaining which parts are agent protocols rather than native scheduling guarantees.
 
 Its progressive skill ships with the plugin and directs the agent to current installed tools and relevant references before designing changes: [workflow design skill](<../../presets/skills/kanban-workflow-design/SKILL.md>).
 
@@ -33,6 +39,10 @@ It still reads repositories and runs shell commands under a session pinned to th
 ## Kanban Project Manager
 
 **Kanban Project Manager** (`kanban-project-manager`) coordinates a project's cards. It has no file, shell, web, delegation, or MCP tool, and no product tool that creates, edits, deletes, or relates a card: it reads the board, writes shared notes, messages other cards, declares its own card's next transition, and pauses or resumes its own automatic advance. A change of scope or requirements goes to the planner, never to a card the manager edits itself.
+
+## Board agents
+
+A board's agents carry the preset and model each of its conversations starts on, as [Workflows](workflows.md) describes. The main agent is always present and cannot be removed, and it is the conversation every stage that names no agent uses. **Configuration → Boards → Edit → Defaults** edits the agents beside the board's default model and MCP allowlist, and the main agent's preset and model are the same controls described as the board defaults.
 
 ## How a role receives its tools
 
