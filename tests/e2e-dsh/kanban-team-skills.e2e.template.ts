@@ -474,6 +474,23 @@ it('publishes append-only catalog updates and keeps a genuine delegate on its ca
     await activation.dispose().catch(() => undefined);
   }
 
+  // A native workspace removal leaves the live chat and its cwd intact. Warm
+  // the real selector cache and check the first list after the durable removal,
+  // without a turn, Team Files write, or Kanban link change in between.
+  const workspace = scaffold.ctx.workspaceRegistry.list().find(item => item.path === scaffold.workspaceCwd);
+  expect(workspace).toBeDefined();
+  const ordinaryChat = await scaffold.ctx.sessionController.create({ workspaceId: workspace!.id });
+  const ordinaryId = String(ordinaryChat.sessionId);
+  const ordinaryBefore = await selectorList(scaffold, ordinaryId);
+  expect(ordinaryBefore.some(entry => entry.name === 'release-notes')).toBe(true);
+  expect(ordinaryBefore.find(entry => entry.name === 'review')?.description).toBe('Project review skill');
+  expect(await scaffold.ctx.workspaceRegistry.delete(workspace!.id)).toBe(true);
+  expect(scaffold.ctx.agents.get(ordinaryChat.sessionId)).toBeDefined();
+  const ordinaryAfter = await selectorList(scaffold, ordinaryId);
+  expect(ordinaryAfter.some(entry => entry.name === 'release-notes')).toBe(false);
+  expect(ordinaryAfter.find(entry => entry.name === 'review')?.description).toBe('Project review skill');
+  expect((await selectorList(scaffold, cardSession!)).some(entry => entry.name === 'release-notes')).toBe(true);
+
   // Disconnect while the skill is still available: the contribution is lost and
   // the ordinary project skill remains.
   await page.getByRole('button', { name: 'Close task details' }).click();

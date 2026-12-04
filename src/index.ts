@@ -352,6 +352,11 @@ export async function apply(ctx:Context):Promise<void>{
  });
  const offSchedules=hubs.subscribe(()=>{scheduleCoordinator.sync();void scheduleRuns.pruneHubs(new Set(hubs.list().map(hub=>hub.id))).catch(report);void hubSkills.observeEligibility(hubSkillEligibility());});
  void hubSkills.observeEligibility(hubSkillEligibility());
+ // The native Workspace feed observes the same committed records. Invalidate
+ // before a fresh selector request can reuse a live chat's previous Hub.
+ const offHubSkillWorkspace=ctx.on('domain/changed',change=>{
+  if(change.domain==='workspace'&&change.table==='workspaces')hubSkills.refreshAll();
+ });
  app.attachScheduleRuntime({
   runNow:async(hubId,scheduleId)=>{scheduleCoordinator.runNow(hubId,scheduleId);},
   scheduleDeleted:async scheduleId=>{await scheduleRuns.remove(scheduleId);},
@@ -360,7 +365,7 @@ export async function apply(ctx:Context):Promise<void>{
  });
  let offTools:(()=>void)|undefined;let offWire:(()=>void)|undefined;let offDownload:(()=>Promise<void>)|undefined;let offGuards:(()=>void)|undefined;let offContext:(()=>void)|undefined;let offHandoff:(()=>void)|undefined;let offSignals:(()=>void)|undefined;let offAdoption:(()=>void)|undefined;let offScheduleStatus:(()=>void)|undefined;let offBoardPolicy:(()=>void)|undefined;let offHubSkills:(()=>void)|undefined;
  ctx.effect(()=>async()=>{
-  lifetime.abort();offBoardPolicy?.();offHubSkills?.();await hubSkills.dispose();boardToolPolicy.dispose();offTools?.();offWire?.();void offDownload?.();offGuards?.();offContext?.();offHandoff?.();offSignals?.();offAdoption?.();offScheduleStatus?.();offSchedules();
+  lifetime.abort();offBoardPolicy?.();offHubSkills?.();offHubSkillWorkspace();await hubSkills.dispose();boardToolPolicy.dispose();offTools?.();offWire?.();void offDownload?.();offGuards?.();offContext?.();offHandoff?.();offSignals?.();offAdoption?.();offScheduleStatus?.();offSchedules();
   scheduleCoordinator.dispose();
   try{await scheduleCoordinator.settle();}finally{
    scheduleWatcher.dispose();
