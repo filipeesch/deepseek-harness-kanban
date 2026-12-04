@@ -23,6 +23,19 @@ function tooLarge(relative: string, size: number, maxBytes: number): KanbanError
   return new KanbanError('TEAM_FILE_TOO_LARGE', 'The team file "' + relative + '" is ' + size + ' bytes, over the ' + maxBytes + '-byte limit for a text file.', { path: relative, size, maxBytes });
 }
 
+/** The reserved skills tree: `skills/<name>/...` is one skill's own directory. */
+function reservedSkillPath(relative: string): { name: string } | undefined {
+  const segments = relative.split('/');
+  if (segments[0] !== 'skills') return undefined;
+  const name = segments[1];
+  if (name === undefined || segments.length < 3) return undefined;
+  return { name };
+}
+
+function reservedRefusal(relative: string, detail: string): KanbanError {
+  return new KanbanError('TEAM_FILE_PATH_INVALID', 'The team file "' + relative + '" is inside the reserved skills layout and ' + detail + '.', { path: relative });
+}
+
 /**
  * The filesystem mechanics of one owned team files directory: recursive
  * listing, byte reads, an atomic replace, and a non-overwriting move. It works
@@ -99,7 +112,30 @@ export class TeamFileDirectory {
     }
   }
 
+  /**
+   * Keep every path under the reserved `skills/<name>/` tree inside that one
+   * skill directory. Ordinary team files keep their existing semantics; only
+   * the reserved layout refuses a redirected skill directory or a resource that
+   * resolves outside it.
+   */
+  private async assertReservedContainment(relative: string): Promise<void> {
+    const reserved = reservedSkillPath(relative);
+    if (reserved === undefined) return;
+    const skillDirectory = await this.root.canonical('skills/' + reserved.name);
+    if (skillDirectory === null) return;
+    const lexicalDirectory = path.join(await this.root.canonicalRoot(), 'skills', reserved.name);
+    if (folderIdentity(skillDirectory) !== folderIdentity(lexicalDirectory)) {
+      throw reservedRefusal(relative, 'its skill directory is a redirect');
+    }
+    const entry = await this.root.canonical(relative);
+    if (entry === null) return;
+    if (!isWithinPath(skillDirectory, entry)) {
+      throw reservedRefusal(relative, 'it resolves outside its skill directory');
+    }
+  }
+
   async read(relative: string, options: TeamFileReadOptions = {}): Promise<TeamFileContent | null> {
+    await this.assertReservedContainment(relative);
     const canonical = await this.root.canonical(relative);
     if (canonical === null) return null;
     let info;
@@ -120,6 +156,7 @@ export class TeamFileDirectory {
    * same entry can never be overwritten.
    */
   async create(relative: string, content: string): Promise<TeamFileWrite> {
+    await this.assertReservedContainment(relative);
     const target = await this.root.resolveForWrite(relative);
     const parent = path.dirname(target);
     let canonicalParent: string;
@@ -146,6 +183,7 @@ export class TeamFileDirectory {
   }
 
   async write(relative: string, content: string): Promise<TeamFileWrite> {
+    await this.assertReservedContainment(relative);
     // Every existing ancestor is validated before a directory is created, so a
     // symlink that escapes the directory never receives a new entry.
     const target = await this.root.resolveForWrite(relative);
@@ -224,6 +262,9 @@ export class DirectoryTeamFileStore implements TeamFileStore {
 
   /** The owned directory this store reads and writes. */
   get path(): string { return this.directory.path; }
+
+  /** The owned directory, which is already local by definition. */
+  async localRoot(): Promise<string> { return this.directory.path; }
 
   ensure(): Promise<void> { return this.directory.ensure(); }
   list(): Promise<TeamFileEntry[]> { return this.directory.list(); }

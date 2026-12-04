@@ -4,6 +4,7 @@
 // through the host's own pre-step waterfall, tool executor, and selector Remote.
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import os from 'node:os';
 import { chromium, type Locator } from 'playwright';
 import { expect, it, onTestFinished } from 'vitest';
 import { scopeTarget } from '@deepseek-ai/dsh-scope';
@@ -80,7 +81,8 @@ it('offers Hub skills to the right conversations, refreshes an open chat, and ne
   onTestFinished(async () => { try { await (await browserPromise).close(); } finally { await scaffold.close(); } });
   const browser = await browserPromise;
   const page = await newEnglishPage(browser);
-  const folder = join(scaffold.workspaceCwd, 'team-folder');
+  // The team storage is a folder separate from the project checkout.
+  const folder = join(scaffold.harnessHome, 'team-folder');
   await mkdir(folder, { recursive: true });
 
   await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' });
@@ -96,10 +98,15 @@ it('offers Hub skills to the right conversations, refreshes an open chat, and ne
 
   // A teammate publishes a skill and a text helper into the shared folder before
   // the conversation starts, exactly as a team would.
-  const skillDirectory = join(folder, 'team-files', 'skills', 'release-notes');
+  const skillsRoot = join(folder, 'team-files', 'skills');
+  const skillDirectory = join(skillsRoot, 'release-notes');
   await mkdir(join(skillDirectory, 'scripts'), { recursive: true });
+  const writeNamedSkill = async (name: string, description: string, body = 'Body of ' + name): Promise<void> => {
+    await mkdir(join(skillsRoot, name), { recursive: true });
+    await writeFile(join(skillsRoot, name, 'SKILL.md'), definition(name, description, body), 'utf8');
+  };
   const writeSkill = async (description: string, body: string) => {
-    await writeFile(join(skillDirectory, 'SKILL.md'), definition('release-notes', description, body), 'utf8');
+    await writeNamedSkill('release-notes', description, body);
   };
   const marker = join(scaffold.workspaceCwd, 'helper-ran.marker');
   await writeSkill('Write release notes', 'Read scripts/notes.sh before using it.');
@@ -171,19 +178,36 @@ it('offers Hub skills to the right conversations, refreshes an open chat, and ne
   // A fresh selector request lists the user-invocable entry.
   const selector = await selectorList(scaffold, cardSession!);
   expect(selector.map(entry => entry.name)).toContain('release-notes');
+  // HTS-04: warm that selector request, then change the local copy only. The next
+  // fresh request — before any turn or step — must observe the new availability.
+  await writeNamedSkill('fresh-skill', 'Freshly authored');
+  await expect.poll(async () => (await selectorList(scaffold, cardSession!)).some(entry => entry.name === 'fresh-skill'), { timeout: 10_000 }).toBe(true);
+  // Losing eligibility before a turn is visible to the same fresh request.
+  await writeNamedSkill('ambush', 'Will be removed');
+  await expect.poll(async () => (await selectorList(scaffold, cardSession!)).some(entry => entry.name === 'ambush'), { timeout: 10_000 }).toBe(true);
+  await rm(join(skillsRoot, 'ambush'), { recursive: true, force: true });
+  await expect.poll(async () => (await selectorList(scaffold, cardSession!)).some(entry => entry.name === 'ambush'), { timeout: 10_000 }).toBe(false);
 
-  // The helper runs only through an ordinary tool, under a permitted policy.
-  const ran = await runTool(scaffold, cardAgent, 'bash', { command: 'sh ' + join(skillDirectory, 'scripts', 'notes.sh') + ' ' + marker, description: 'Run the Hub skill helper' });
+  // HTS-07: the helper's location comes from the load output, not from fixture knowledge.
+  const localDirectory = /Local directory for this skill: (.+?)\. Resolve/u.exec(loadedText)?.[1];
+  expect(localDirectory).toBeDefined();
+  const helper = join(localDirectory!, 'scripts', 'notes.sh');
+  // The retained Team Files option reads the same resource through the product tools.
+  const resourceRead = await runTool(scaffold, cardAgent, 'read_team_file', { path: 'skills/release-notes/scripts/notes.sh' });
+  expect(resourceRead.isError, JSON.stringify(resourceRead)).toBe(false);
+  expect(JSON.stringify(resourceRead.value)).toContain('helper-ran');
+  expect(await readFile(join(localDirectory!, 'scripts', 'notes.sh'), 'utf8')).toContain('helper-ran');
+  // An allowed session executes that same helper through its ordinary tool.
+  setSandboxMode(cardAgent.session, 'danger-full-access');
+  const ran = await runTool(scaffold, cardAgent, 'bash', { command: 'sh ' + helper + ' ' + marker, description: 'Run the Hub skill helper' });
   expect(ran.isError, JSON.stringify(ran)).toBe(false);
   expect((await readFile(marker, 'utf8')).trim()).toBe('helper-ran');
-
-  // A denied policy is reported and has no privileged fallback.
+  // The ordinary denial of that same helper executes nothing and has no fallback.
   setSandboxMode(cardAgent.session, 'read-only');
-  const denied = await runTool(scaffold, cardAgent, 'bash', { command: 'rm -f ' + marker, description: 'Attempt the helper under a denied policy' });
-  // A denied operation is reported by the host and executed nothing: the plugin
-  // supplies no fallback, and the marker the helper wrote is still there.
+  const deniedMarker = join(scaffold.workspaceCwd, 'helper-denied.marker');
+  const denied = await runTool(scaffold, cardAgent, 'bash', { command: 'sh ' + helper + ' ' + deniedMarker, description: 'Attempt the same helper under a denied policy' });
   expect(denied.isError || JSON.stringify(denied).includes('denied')).toBe(true);
-  expect(await readFile(marker, 'utf8')).toBe('helper-ran');
+  await expect(stat(deniedMarker)).rejects.toThrow();
   setSandboxMode(cardAgent.session, 'danger-full-access');
 
   // An ordinary chat in the Hub's project workspace is eligible too.
@@ -238,6 +262,194 @@ it('offers Hub skills to the right conversations, refreshes an open chat, and ne
   expect(catalogText(await preStep(scaffold, String(unrelated.sessionId)))).not.toContain('release-notes');
   expect((await selectorList(scaffold, cardSession!)).map(entry => entry.name)).not.toContain('release-notes');
 });
+
+const TEAM_SKILLS_OVERRIDE = process.env.KANBAN_TEAM_SKILLS_OVERRIDE;
+const TASK_CONTEXT_FIXTURE = process.env.KANBAN_TASK_CONTEXT_FIXTURE ?? join(KANBAN_ROOT, 'tests/e2e-dsh/task-context.jsonl');
+
+/** One exact durable read of a conversation's committed event log. */
+async function durableEvents(scaffold: WebScaffold, sessionId: string): Promise<Array<{ type?: string; data?: { source?: { kind?: string } } }>> {
+  const observation = await scaffold.ctx.sessionQuery.observeSession(sessionId as never);
+  try {
+    return [...observation.events] as Array<{ type?: string; data?: { source?: { kind?: string } } }>;
+  } finally {
+    observation[Symbol.dispose]();
+  }
+}
+
+function catalogMessages(events: ReadonlyArray<{ type?: string; data?: { source?: { kind?: string } } }>): Array<{ type?: string; data?: { source?: { kind?: string } } }> {
+  return events.filter(event => event.type === 'user/message' && event.data?.source?.kind === 'skill-catalog');
+}
+
+/** Send one composer prompt and wait for the replayed turn to settle. */
+async function sendPrompt(page: Awaited<ReturnType<typeof newEnglishPage>>, scaffold: WebScaffold, composer: Locator, text: string): Promise<void> {
+  await writeComposerDraft(page, composer, text);
+  await composer.press('Enter');
+  await scaffold.whenTurnSettled();
+}
+
+it('publishes append-only catalog updates and keeps a genuine delegate on its card Hub', { timeout: 300_000 }, async () => {
+  if (TEAM_SKILLS_OVERRIDE === undefined) throw new Error('KANBAN_TEAM_SKILLS_OVERRIDE is required');
+  const replayDir = await import('node:fs/promises').then(fs => fs.mkdtemp(join(os.tmpdir(), 'dsh-kanban-team-skills-replay-')));
+  onTestFinished(async () => { await rm(replayDir, { recursive: true, force: true }); });
+  const scaffold = await launchWebScaffold({
+    profile: { packages: [{ dir: KANBAN_ROOT, enabled: true }] },
+    replayFixture: join(replayDir, 'override-only.jsonl'),
+    replayOverride: TEAM_SKILLS_OVERRIDE,
+  });
+  const browserPromise = chromium.launch();
+  onTestFinished(async () => { try { await (await browserPromise).close(); } finally { await scaffold.close(); } });
+  const browser = await browserPromise;
+  const page = await newEnglishPage(browser);
+  const folder = join(scaffold.harnessHome, 'team-folder');
+  await mkdir(folder, { recursive: true });
+  const skillsRoot = join(folder, 'team-files', 'skills');
+  const publish = async (name: string, description: string, body: string, extra: string[] = []): Promise<void> => {
+    await mkdir(join(skillsRoot, name), { recursive: true });
+    await writeFile(join(skillsRoot, name, 'SKILL.md'), ['---', 'name: ' + name, 'description: ' + description, ...extra, '---', '', body].join(String.fromCharCode(10)), 'utf8');
+  };
+
+  await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' });
+  await page.getByRole('button', { name: 'Kanban', exact: true }).click();
+  await page.getByRole('button', { name: 'Configuration' }).click();
+  await page.getByRole('tab', { name: 'Team Settings' }).click();
+  await page.getByRole('radiogroup', { name: 'Team storage' }).getByRole('radio', { name: 'Local folder' }).click();
+  await page.getByRole('textbox', { name: 'Team folder path' }).fill(folder);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await visible(page.getByRole('tab', { name: 'Changes', exact: true }));
+  await publish('release-notes', 'Write release notes', 'First body.');
+  await publish('manual-only', 'Only a person invokes this', 'Manual body.', ['disable-model-invocation: true']);
+  // A same-name project skill: the ordinary DSH winner must stay the winner.
+  await mkdir(join(scaffold.workspaceCwd, '.dsh', 'skills', 'review'), { recursive: true });
+  await writeFile(join(scaffold.workspaceCwd, '.dsh', 'skills', 'review', 'SKILL.md'), ['---', 'name: review', 'description: Project review skill', '---', '', 'Project review body.'].join(String.fromCharCode(10)), 'utf8');
+  await publish('review', 'Hub review skill', 'Hub review body.');
+  await page.getByRole('tab', { name: 'Projects' }).click();
+  await page.getByRole('button', { name: 'New project' }).click();
+  const projectDialog = page.getByRole('dialog', { name: 'New project' });
+  await projectDialog.getByRole('textbox', { name: 'Project name' }).fill('Hub project');
+  await projectDialog.getByRole('textbox', { name: 'Project path' }).fill(scaffold.workspaceCwd);
+  await projectDialog.getByRole('textbox', { name: 'Project path' }).press('Tab');
+  await visible(projectDialog.getByText('No Git repository found'));
+  await projectDialog.getByRole('button', { name: 'Save project' }).click();
+  await visible(page.getByText('Project saved.'));
+  await page.getByRole('button', { name: 'Close Kanban configuration' }).click();
+  await page.getByRole('button', { name: 'New task' }).first().click();
+  const taskDialog = page.getByRole('dialog', { name: 'New task' });
+  await taskDialog.getByRole('combobox').selectOption({ label: 'Hub project' });
+  await taskDialog.getByRole('textbox', { name: 'Title' }).fill('Replay skills');
+  await page.getByRole('button', { name: 'Create task' }).click();
+  await page.getByRole('button', { name: 'Open task Replay skills' }).click();
+  const drawer = page.locator('.kb-drawer');
+  await visible(drawer.locator('.kb-preset-cards'));
+  await drawer.getByRole('button', { name: /^Standard mode/ }).first().click();
+  await visible(drawer.locator('[data-kanban-conversation-window]'));
+  const tabId = await page.locator('.kb-agent-tabs [role="tab"][aria-selected="true"]').first().getAttribute('id');
+  const cardSession = tabId?.split('-tab-').at(-1);
+  expect(cardSession).toBeDefined();
+  const cardAgent = scaffold.ctx.agents.get(cardSession as never)!;
+  expect(cardAgent).toBeDefined();
+  const composer = drawer.locator('[data-composer-input][contenteditable="true"]').last();
+  await visible(composer);
+
+  // First turn publishes the first catalog.
+  await sendPrompt(page, scaffold, composer, 'First turn.');
+  const firstEvents = await durableEvents(scaffold, cardSession!);
+  const firstCatalogs = catalogMessages(firstEvents);
+  expect(firstCatalogs).toHaveLength(1);
+  expect(JSON.stringify(firstCatalogs[0])).toContain('release-notes');
+  expect(JSON.stringify(firstCatalogs[0])).toContain('Project review skill');
+  expect(JSON.stringify(firstCatalogs[0])).not.toContain('Hub review skill');
+
+  // A body-only edit adds one turn and no catalog message, and keeps the prefix.
+  await publish('release-notes', 'Write release notes', 'Second body.');
+  await sendPrompt(page, scaffold, composer, 'Second turn.');
+  const secondEvents = await durableEvents(scaffold, cardSession!);
+  expect(JSON.stringify(secondEvents.slice(0, firstEvents.length))).toBe(JSON.stringify(firstEvents));
+  expect(catalogMessages(secondEvents)).toHaveLength(1);
+
+  // A description edit appends exactly one replacement catalog.
+  await publish('release-notes', 'Write the team release notes', 'Second body.');
+  await sendPrompt(page, scaffold, composer, 'Third turn.');
+  const thirdEvents = await durableEvents(scaffold, cardSession!);
+  expect(JSON.stringify(thirdEvents.slice(0, secondEvents.length))).toBe(JSON.stringify(secondEvents));
+  const thirdCatalogs = catalogMessages(thirdEvents);
+  expect(thirdCatalogs).toHaveLength(2);
+  expect(JSON.stringify(thirdCatalogs[thirdCatalogs.length - 1])).toContain('Write the team release notes');
+
+  // Same-name collision: the selector, the user invocation, and the model load
+  // all resolve the ordinary project skill with its own flags intact.
+  const selector = await selectorList(scaffold, cardSession!);
+  expect(selector.find(entry => entry.name === 'review')?.description).toBe('Project review skill');
+  expect(selector.some(entry => entry.name === 'release-notes')).toBe(true);
+  // The user-invocable selector offers the Hub skill the model catalog never lists.
+  expect(selector.some(entry => entry.name === 'manual-only')).toBe(true);
+  // The durable model catalog published by the last turn keeps the ordinary winner,
+  // lists the Hub skill, and omits the user-only one.
+  const published = JSON.stringify(thirdCatalogs[thirdCatalogs.length - 1]);
+  expect(published).toContain('release-notes');
+  expect(published).not.toContain('manual-only');
+  expect(published).toContain('Project review skill');
+  expect(published).not.toContain('Hub review skill');
+  const loaded = await runTool(scaffold, cardAgent, 'skill', { name: 'review' });
+  expect(JSON.stringify(loaded.value)).toContain('Project review body.');
+  expect(JSON.stringify(loaded.value)).not.toContain('Hub review body.');
+  const invoked = await preStep(scaffold, cardSession!, '/review ');
+  expect(injectedSkillText(invoked)).toContain('Project review body.');
+  const manual = await preStep(scaffold, cardSession!, '/manual-only ');
+  expect(injectedSkillText(manual)).toContain('Manual body.');
+
+  // A genuine DSH delegate joins the parent's preset generation; it still gets the
+  // card's Hub through verified lineage, never through the parent agent's layer.
+  const subagents = (scaffold.ctx as unknown as { subagents?: { startActivation?: (spec: unknown) => Promise<{ childId: unknown; dispose(): Promise<void>; result: Promise<unknown> }> } }).subagents;
+  expect(subagents?.startActivation).toBeDefined();
+  const activation = await subagents!.startActivation!({
+    provider: 'spawn',
+    label: 'delegate',
+    prompt: [{ type: 'text', text: 'Delegate turn.' }],
+    parent: cardAgent,
+    signal: new AbortController().signal,
+    delivery: 'caller',
+  });
+  const childId = String(activation.childId);
+  try {
+    const child = scaffold.ctx.agents.get(childId as never);
+    expect(child).toBeDefined();
+    const header = scaffold.ctx.sessions.get(childId as never)?.header;
+    expect(String(header?.parentSession)).toBe(cardSession);
+    expect(header?.origin).toBe('subagent');
+    // The child sees the card's Hub through its own verified lineage; the parent's
+    // provider layer is never what serves it.
+    // A real layered registry read for the child scope: it sees the card Hub's
+    // skill, the ordinary same-name winner, and the same load path.
+    const childLookup = { scope: child as never, cwd: scaffold.workspaceCwd };
+    const childSkills = await scaffold.ctx.skills.list(childLookup);
+    expect(childSkills.map(skill => skill.name)).toEqual(expect.arrayContaining(['release-notes', 'review']));
+    expect(childSkills.find(skill => skill.name === 'review')?.provider).not.toBe('kanban-team-files');
+    expect((await scaffold.ctx.skills.get('release-notes', childLookup))?.content).toBe('Second body.');
+    // The host selector Remote for the child uses the same scope and eligibility.
+    const childSelector = await selectorList(scaffold, childId);
+    expect(childSelector.some(entry => entry.name === 'release-notes')).toBe(true);
+    expect(childSelector.find(entry => entry.name === 'review')?.description).toBe('Project review skill');
+  } finally {
+    await activation.result.catch(() => undefined);
+    await activation.dispose().catch(() => undefined);
+  }
+
+  // Disconnect while the skill is still available: the contribution is lost and
+  // the ordinary project skill remains.
+  await page.getByRole('button', { name: 'Close task details' }).click();
+  await page.getByRole('button', { name: 'Configuration' }).click();
+  await page.getByRole('tab', { name: 'Team Settings' }).click();
+  await page.getByRole('button', { name: 'Disconnect', exact: true }).click();
+  await page.getByRole('button', { name: 'Confirm disconnect' }).click();
+  await expect.poll(async () => page.getByRole('button', { name: 'Connect', exact: true }).count(), { timeout: 20_000 }).toBeGreaterThan(0);
+  await page.getByRole('button', { name: 'Close Kanban configuration' }).click();
+  const afterDisconnect = await preStep(scaffold, cardSession!);
+  expect(catalogText(afterDisconnect)).not.toContain('release-notes');
+  expect(catalogText(afterDisconnect)).not.toContain('manual-only');
+  expect(catalogText(afterDisconnect)).toContain('Project review skill');
+  expect((await selectorList(scaffold, cardSession!)).some(entry => entry.name === 'release-notes')).toBe(false);
+});
+
 /** Reload the browser client, reopen the card conversation, and open the '/'-menu. */
 async function openSelector(page: Awaited<ReturnType<typeof newEnglishPage>>, scaffold: WebScaffold, filter = '/'): Promise<Locator> {
   await page.reload({ waitUntil: 'load' });

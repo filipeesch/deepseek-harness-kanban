@@ -14,4 +14,9 @@ export class GuardedTeamFileStore implements TeamFileStore {
   async create(relative: string, content: string): Promise<TeamFileWrite> { await this.guard(); return this.inner.create(relative, content); }
   async write(relative: string, content: string, options: TeamFileWriteOptions): Promise<TeamFileWrite> { await this.guard(); return this.inner.write(relative, content, options); }
   async move(from: string, to: string, options: TeamFileWriteOptions): Promise<{ path: string }> { await this.guard(); return this.inner.move(from, to, options); }
+  /** A read-only local view is only offered while this storage still proves its location. */
+  async localRoot(): Promise<string | undefined> {
+    await this.guard();
+    return this.inner.localRoot === undefined ? undefined : await this.inner.localRoot();
+  }
 }

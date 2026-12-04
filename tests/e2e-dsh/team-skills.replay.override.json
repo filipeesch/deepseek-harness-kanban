@@ -1,0 +1,113 @@
+[
+  {
+    "kind": "chunks",
+    "chunks": [
+      {
+        "type": "block-start",
+        "index": 0,
+        "blockType": "text"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "First turn acknowledges the catalog."
+      },
+      {
+        "type": "block-end",
+        "index": 0,
+        "block": {
+          "type": "text",
+          "text": "First turn acknowledges the catalog."
+        }
+      },
+      {
+        "type": "usage",
+        "usage": {
+          "inputTokens": 64,
+          "outputTokens": 6,
+          "totalTokens": 70
+        }
+      },
+      {
+        "type": "finish",
+        "reason": {
+          "kind": "stop"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "chunks",
+    "chunks": [
+      {
+        "type": "block-start",
+        "index": 0,
+        "blockType": "text"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "Second turn acknowledges the body-only edit."
+      },
+      {
+        "type": "block-end",
+        "index": 0,
+        "block": {
+          "type": "text",
+          "text": "Second turn acknowledges the body-only edit."
+        }
+      },
+      {
+        "type": "usage",
+        "usage": {
+          "inputTokens": 64,
+          "outputTokens": 6,
+          "totalTokens": 70
+        }
+      },
+      {
+        "type": "finish",
+        "reason": {
+          "kind": "stop"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "chunks",
+    "chunks": [
+      {
+        "type": "block-start",
+        "index": 0,
+        "blockType": "text"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "Third turn acknowledges the description edit."
+      },
+      {
+        "type": "block-end",
+        "index": 0,
+        "block": {
+          "type": "text",
+          "text": "Third turn acknowledges the description edit."
+        }
+      },
+      {
+        "type": "usage",
+        "usage": {
+          "inputTokens": 64,
+          "outputTokens": 6,
+          "totalTokens": 70
+        }
+      },
+      {
+        "type": "finish",
+        "reason": {
+          "kind": "stop"
+        }
+      }
+    ]
+  }
+]

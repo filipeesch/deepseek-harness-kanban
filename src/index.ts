@@ -235,6 +235,8 @@ export async function apply(ctx:Context):Promise<void>{
  // A team file write is a local change the Hub skill catalog must observe; the
  // service is composed below, once the task lookup exists.
  let teamFileWritten:(hubId:string)=>void=()=>undefined;
+ // A binding change (connect, rebind, disconnect) invalidates the same catalogs.
+ let sharingChanged:()=>void=()=>undefined;
  const teamFiles=new TeamFiles({store:hubId=>sharing.service.fileStoreFor(hubId),exclusive:(hubId,operation)=>sharing.service.exclusive(hubId,operation)},{onWrite:hubId=>teamFileWritten(hubId)});
  const sessionModels=createSessionModelPort(ctx);
  const sessionPresets=createSessionPresetPort(ctx);
@@ -276,6 +278,7 @@ export async function apply(ctx:Context):Promise<void>{
   report,
  });
  teamFileWritten=()=>hubSkills.refreshAll();
+ sharingChanged=()=>hubSkills.refreshAll();
  // The repair is composed here so the app keeps no file-system or format dependency:
  // it delegates to a pipeline whose safety rules are its own.
  app.attachSessionRepair(createHostSessionRepair({
@@ -312,7 +315,7 @@ export async function apply(ctx:Context):Promise<void>{
   ctx.effect(()=>()=>runtimeFiber.dispose(),'kanban.optionalScriptedRuntime');
  }
  const taskMessages=new InterCardMessaging({locateBySession:id=>app.locator.bySession(id),locate:id=>app.locator.byTask(id),prepare:id=>app.prepareMessageConversation(id),delivery:createNativeTaskMessageDelivery(ctx,history),activity:task=>app.taskActivity(task)});
- sharing.setNotify(()=>app.sharingChanged());
+ sharing.setNotify(()=>{app.sharingChanged();sharingChanged();});
  const scheduleRuns=new ScheduleRunRegistry({storage:schedules.storage,now:()=>new Date().toISOString(),onChange:()=>app.activityChanged(),report});
  const scheduleWatcher=new ScheduleArchiveWatcher({
   facts:id=>app.conversationFacts(id),

@@ -95,6 +95,7 @@ describe('Hub skill scope', () => {
 
   it('accepts an ordinary chat whose workspace belongs to exactly one Hub', async () => {
     const context = ports({
+      lineage: { 'chat-1': {} },
       workspaces: [{ id: 'workspace-1', sessionIds: ['chat-1'] }],
       hubs: [
         { id: 'hub-a', projects: [{ workspaceId: 'workspace-1' }, { workspaceId: 'workspace-1' }] },
@@ -106,6 +107,7 @@ describe('Hub skill scope', () => {
 
   it('accepts several linked projects that all belong to one Hub', async () => {
     const context = ports({
+      lineage: { 'chat-1': {} },
       workspaces: [{ id: 'workspace-1', sessionIds: ['chat-1'] }],
       hubs: [
         { id: 'hub-a', projects: [{ workspaceId: 'workspace-1' }, { workspaceId: 'workspace-1' }, { workspaceId: 'workspace-3' }] },
@@ -115,13 +117,54 @@ describe('Hub skill scope', () => {
     expect(await resolveHubSkillScope(context, 'chat-1')).toEqual({ hubId: 'hub-a', via: 'workspace' });
   });
 
-  it('refuses a session the workspace registry cannot account for', async () => {
-    const context = ports({ failWorkspaces: true });
-    await expect(resolveHubSkillScope(context, 'chat-1')).rejects.toThrow('workspace registry unavailable');
+  it('fails closed when the workspace registry cannot be read', async () => {
+    const context = ports({ lineage: { 'chat-1': {} }, failWorkspaces: true });
+    expect(await resolveHubSkillScope(context, 'chat-1')).toBeUndefined();
+  });
+
+  it('requires no Hub when a known workspace membership has unverifiable lineage', async () => {
+    const context = ports({
+      failLineage: true,
+      workspaces: [{ id: 'workspace-1', sessionIds: ['chat-1'] }],
+      hubs: [{ id: 'hub-a', projects: [{ workspaceId: 'workspace-1' }] }],
+    });
+    expect(await resolveHubSkillScope(context, 'chat-1')).toBeUndefined();
+  });
+
+  it('requires no Hub for a delegate whose parent cannot be read', async () => {
+    const context = ports({
+      lineage: { child: { parentSessionId: 'missing', origin: 'subagent', }, },
+      workspaces: [{ id: 'workspace-1', sessionIds: ['child', 'missing'] }],
+      hubs: [{ id: 'hub-a', projects: [{ workspaceId: 'workspace-1' }] }],
+    });
+    expect(await resolveHubSkillScope(context, 'child')).toBeUndefined();
+  });
+
+  it('uses the verified ordinary root workspace for a delegate of an ordinary chat', async () => {
+    const context = ports({
+      lineage: {
+        child: { parentSessionId: 'chat-1', origin: 'subagent' },
+        'chat-1': {},
+      },
+      workspaces: [{ id: 'workspace-1', sessionIds: ['chat-1'] }],
+      hubs: [{ id: 'hub-a', projects: [{ workspaceId: 'workspace-1' }] }],
+    });
+    expect(await resolveHubSkillScope(context, 'child')).toEqual({ hubId: 'hub-a', via: 'workspace' });
+  });
+
+  it('keeps the card Hub for a verified delegate even when a workspace maps elsewhere', async () => {
+    const context = ports({
+      cards: { 'card-session': 'hub-a' },
+      lineage: { child: { parentSessionId: 'card-session', origin: 'subagent' } },
+      workspaces: [{ id: 'workspace-1', sessionIds: ['child'] }],
+      hubs: [{ id: 'hub-b', projects: [{ workspaceId: 'workspace-1' }] }],
+    });
+    expect(await resolveHubSkillScope(context, 'child')).toEqual({ hubId: 'hub-a', via: 'lineage' });
   });
 
   it('refuses two Hubs that share the same workspace', async () => {
     const context = ports({
+      lineage: { 'chat-1': {} },
       workspaces: [{ id: 'shared', sessionIds: ['chat-1'] }],
       hubs: [
         { id: 'hub-a', projects: [{ workspaceId: 'shared' }] },
@@ -141,6 +184,7 @@ describe('Hub skill scope', () => {
 
   it('refuses a workspace no registered project claims', async () => {
     const context = ports({
+      lineage: { 'chat-1': {} },
       workspaces: [{ id: 'workspace-9', sessionIds: ['chat-1'] }],
       hubs: [{ id: 'hub-a', projects: [{ workspaceId: 'workspace-1' }, {}] }],
     });

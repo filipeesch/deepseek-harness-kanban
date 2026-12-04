@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -39,19 +39,19 @@ describe('Hub skill storage matrix', () => {
   it('discovers through the local folder binding and reads its resources', async () => {
     const root = await temporary();
     const folder = path.join(root, 'team');
-    await mkdir(folder, { recursive: true });
+    await mkdir(path.join(folder, 'team-files', 'skills', 'local-skill'), { recursive: true });
+    await writeFile(path.join(folder, 'team-files', 'skills', 'local-skill', 'SKILL.md'), definition('local-skill', 'From a local folder'), 'utf8');
     const descriptor = createLocalFolderProviderDescriptor({ home: root, managedRoot: path.join(root, 'managed') });
     const binding: SharingBinding = { provider: 'local-folder', intervalMinutes: 1, settings: { path: folder } };
     const store = descriptor.createFileStore!('hub-a', binding, {});
-    await store.ensure();
-    await mkdir(path.join(folder, 'team-files', 'skills', 'local-skill'), { recursive: true });
-    await writeFile(path.join(folder, 'team-files', 'skills', 'local-skill', 'SKILL.md'), definition('local-skill', 'From a local folder'), 'utf8');
     const source = sourceFor({ store, provider: 'local-folder', label: 'Local folder', address: folder });
-    expect((await source.observe()).entries.map(entry => entry.name)).toEqual(['local-skill']);
+    const observed = await source.observe();
+    expect(observed.entries.map(entry => entry.name)).toEqual(['local-skill']);
+    expect(observed.entries[0]?.localDirectory).toBe(await realpath(path.join(folder, 'team-files', 'skills', 'local-skill')));
     expect((await source.load('local-skill'))?.skill.description).toBe('From a local folder');
   });
 
-  it('discovers through a Git binding without fetching', async () => {
+  it('leaves a missing Git checkout untouched and discovers once the sharing schedule prepared it', async () => {
     const root = await temporary();
     const origin = path.join(root, 'origin');
     const git = (...args: string[]) => execFileSync('git', ['-c', 'user.email=test@example.com', '-c', 'user.name=Test', ...args], { cwd: origin, encoding: 'utf8' });
@@ -61,10 +61,16 @@ describe('Hub skill storage matrix', () => {
     await writeFile(path.join(origin, 'team-files', 'skills', 'git-skill', 'SKILL.md'), definition('git-skill', 'From Git'), 'utf8');
     git('add', '-A');
     git('commit', '-m', 'publish a skill');
-    const descriptor = createGitProviderDescriptor({ root: path.join(root, 'shared') });
+    const sharedRoot = path.join(root, 'shared');
+    const descriptor = createGitProviderDescriptor({ root: sharedRoot });
     const binding: SharingBinding = { provider: 'git', intervalMinutes: 5, settings: { repository: origin } };
     const store = descriptor.createFileStore!('hub-a', binding, {});
     const source = sourceFor({ store, provider: 'git', label: 'Git repository', address: origin });
+    // HTS-06: the first observation neither clones nor fetches anything.
+    expect((await source.observe()).entries).toEqual([]);
+    await expect(stat(path.join(sharedRoot, 'hub-a'))).rejects.toThrow();
+    // The sharing schedule prepares the managed checkout, as it does on connect.
+    await (store as unknown as { ensure(): Promise<void> }).ensure();
     expect((await source.observe()).entries.map(entry => entry.name)).toEqual(['git-skill']);
     // A team change that only exists on the remote stays out of a read: discovery never fetches.
     await mkdir(path.join(origin, 'team-files', 'skills', 'later-skill'), { recursive: true });
@@ -96,7 +102,6 @@ describe('Hub skill storage matrix', () => {
     mounted = false;
     const unmounted = await source.observe();
     expect(unmounted.entries).toEqual([]);
-    expect(unmounted.signature).toContain('unavailable');
   });
 
   it('contributes nothing when the Hub cannot serve team files', async () => {

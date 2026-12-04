@@ -18,6 +18,7 @@ import { scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope';
 import { HubTeamSkillProvider } from './provider.js';
 import { HUB_SKILL_PROVIDER } from './layout.js';
 import { HubSkillSource, type HubSkillScope } from './source.js';
+import { HubSkillWatchers } from './watchers.js';
 import type { TeamFileStoreResolution } from '../sharing/team-file-store.js';
 
 /** The minimal agent surface a mount needs; the host Agent satisfies it. */
@@ -51,9 +52,13 @@ interface MountedProvider {
 export class HubTeamSkills {
   /** The mounts of this plugin instance, keyed by the agent that owns each one. */
   private readonly mounted = new Map<object, MountedProvider>();
+  /** Local binding watchers shared by every mount that reads the same location. */
+  private readonly watchers: HubSkillWatchers;
   private disposed = false;
 
-  constructor(private readonly options: HubTeamSkillsOptions) {}
+  constructor(private readonly options: HubTeamSkillsOptions) {
+    this.watchers = new HubSkillWatchers(() => { this.refreshAll(); }, options.report);
+  }
 
   /**
    * Mount the provider for one agent. It is a no-op for an agent that already
@@ -116,6 +121,7 @@ export class HubTeamSkills {
   async dispose(): Promise<void> {
     this.disposed = true;
     for (const agent of [...this.mounted.keys()]) await this.release(agent);
+    this.watchers.dispose();
   }
 
   /** How many conversations this instance currently serves. */
@@ -124,14 +130,17 @@ export class HubTeamSkills {
   }
 
   private mount(agentKey: object, sessionId: string, child: Context, agentContext: Context): void {
+    const mountScope = scopeOf(agentContext);
     const source = new HubSkillSource({
       sessionId,
       scope: this.options.scope,
       binding: this.options.binding,
+      observed: root => { this.watchers.observe(root); },
       ...(this.options.report === undefined ? {} : { report: this.options.report }),
     });
     const provider = new HubTeamSkillProvider({
       source,
+      mountScope,
       inherited: options => this.inheritedNames(child, agentContext, options),
       ...(this.options.report === undefined ? {} : { report: this.options.report }),
     });

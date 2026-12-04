@@ -1,4 +1,4 @@
-import { mkdir, readdir, rm, lstat } from 'node:fs/promises';
+import { mkdir, readdir, rm, lstat, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { isDomainId } from '../../domain/validation.js';
 import { KanbanError } from '../../shared/errors.js';
@@ -71,6 +71,19 @@ export class GitClone {
     const result = await this.run(args, timeoutMs);
     if (result.exitCode !== 0) throw gitFailure(args[0] ?? 'git', result);
     return result.stdout;
+  }
+
+  /**
+   * The clone path when this machine already holds a usable checkout, without
+   * cloning, fetching, or otherwise preparing anything.
+   */
+  async settledPath(): Promise<string | undefined> {
+    try {
+      const [worktree, git] = await Promise.all([stat(this.path), stat(path.join(this.path, '.git'))]);
+      return worktree.isDirectory() && git.isDirectory() ? this.path : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   ensure(): Promise<void> {

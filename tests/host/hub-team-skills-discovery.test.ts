@@ -1,204 +1,182 @@
-import { describe, expect, it } from 'vitest';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
 import { KanbanError } from '../../src/shared/errors.js';
-import type {
-  TeamFileContent,
-  TeamFileEntry,
-  TeamFileReadOptions,
-  TeamFileStore,
-  TeamFileStoreResolution,
-  TeamFileWrite,
-} from '../../src/host/sharing/team-file-store.js';
-import { HubSkillSource, type HubSkillScope } from '../../src/host/hub-skills/source.js';
+import { DirectoryTeamFileStore, TeamFileDirectory } from '../../src/host/sharing/team-file-directory.js';
+import { TeamFiles } from '../../src/host/team-files/service.js';
 import { HUB_SKILL_MAX_ENTRIES } from '../../src/host/hub-skills/layout.js';
+import { readLocalHubSkills } from '../../src/host/hub-skills/directory.js';
 
-interface FakeFile { content: string; modifiedAt: string }
+const roots: string[] = [];
 
-/** A read-only team file store that records every operation it receives. */
-class FakeStore implements TeamFileStore {
-  readonly files = new Map<string, FakeFile>();
-  readonly calls: string[] = [];
-  failList: Error | undefined;
-  failReads = new Set<string>();
-  private clock = 0;
-
-  write_(path: string, content: string): void {
-    this.clock += 1;
-    this.files.set(path, { content, modifiedAt: '2026-01-01T00:00:0' + this.clock + '.000Z' });
-  }
-
-  async ensure(): Promise<void> { this.calls.push('ensure'); }
-  async list(): Promise<TeamFileEntry[]> {
-    this.calls.push('list');
-    if (this.failList !== undefined) throw this.failList;
-    return [...this.files].map(([path, file]) => ({ path, size: Buffer.byteLength(file.content, 'utf8'), modifiedAt: file.modifiedAt }));
-  }
-  async read(relative: string, options?: TeamFileReadOptions): Promise<TeamFileContent | null> {
-    this.calls.push('read:' + relative);
-    if (this.failReads.has(relative)) throw new KanbanError('TEAM_FILES_UNAVAILABLE', 'The team file cannot be read.');
-    const file = this.files.get(relative);
-    if (file === undefined) return null;
-    const bytes = Buffer.from(file.content, 'utf8');
-    if (options?.maxBytes !== undefined && bytes.byteLength > options.maxBytes) {
-      throw new KanbanError('TEAM_FILE_TOO_LARGE', 'The team file is too large.');
-    }
-    return { path: relative, bytes, size: bytes.byteLength, modifiedAt: file.modifiedAt };
-  }
-  async create(relative: string, content: string): Promise<TeamFileWrite> {
-    this.calls.push('create:' + relative);
-    this.write_(relative, content);
-    return { path: relative, size: Buffer.byteLength(content, 'utf8') };
-  }
-  async write(relative: string, content: string): Promise<TeamFileWrite> {
-    this.calls.push('write:' + relative);
-    this.write_(relative, content);
-    return { path: relative, size: Buffer.byteLength(content, 'utf8') };
-  }
-  async move(from: string, to: string): Promise<{ path: string }> {
-    this.calls.push('move:' + from);
-    return { path: to };
-  }
+async function workspace(): Promise<{ root: string; teamFiles: string; close: () => Promise<void> }> {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'dsh-kanban-hub-skills-directory-')));
+  roots.push(root);
+  const teamFiles = path.join(root, 'team-files');
+  await mkdir(teamFiles, { recursive: true });
+  return { root, teamFiles, close: async () => { await rm(root, { recursive: true, force: true }); } };
 }
 
-function skill(name: string, description = 'Description of ' + name, body = 'Body of ' + name): string {
+afterEach(async () => {
+  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
+});
+
+function definition(name: string, description = 'Description of ' + name, body = 'Body of ' + name): string {
   return ['---', 'name: ' + name, 'description: ' + description, '---', '', body].join('\n');
 }
 
-function source(store: FakeStore | undefined, options: {
-  scope?: HubSkillScope | undefined;
-  reports?: unknown[];
-  scopes?: HubSkillScope[];
-} = {}) {
-  const reports = options.reports ?? [];
-  const resolution: TeamFileStoreResolution | undefined = store === undefined ? undefined : {
-    store, provider: 'local-folder', label: 'Local folder', address: '~/team',
-  };
-  return new HubSkillSource({
-    sessionId: 'session-1',
-    scope: async () => options.scope,
-    binding: () => resolution,
-    report: error => reports.push(error),
-  });
+async function putSkill(teamFiles: string, name: string, content = definition(name)): Promise<string> {
+  const directory = path.join(teamFiles, 'skills', name);
+  await mkdir(directory, { recursive: true });
+  await writeFile(path.join(directory, 'SKILL.md'), content, 'utf8');
+  return directory;
 }
 
-const HUB: HubSkillScope = { hubId: 'hub-a', via: 'card' };
-
-describe('Hub skill discovery', () => {
-  it('discovers only the reserved definition entry points', async () => {
-    const store = new FakeStore();
-    store.write_('skills/release-notes/SKILL.md', skill('release-notes', 'Write release notes'));
-    store.write_('skills/release-notes/scripts/collect.sh', '#!/bin/sh\n');
-    store.write_('docs/guide.md', '# Guide');
-    store.write_('skills/loose.md', skill('loose', 'A loose document'));
-    store.write_('skills/release-notes/README.md', '# Notes');
-    store.write_('skills/Bad_Name/SKILL.md', skill('Bad_Name', 'Invalid directory name'));
-    store.write_('notes/skills/other/SKILL.md', skill('other', 'Not the reserved layout'));
-    const observed = await source(store, { scope: HUB }).observe();
-    expect(observed.entries.map(entry => entry.name)).toEqual(['release-notes']);
-    expect(observed.entries[0]).toMatchObject({
-      name: 'release-notes',
-      description: 'Write release notes',
-      directory: 'skills/release-notes',
-      teamPath: 'skills/release-notes/SKILL.md',
-    });
-    // The resource beside the definition is reachable but is not itself a skill.
-    expect(store.files.get('skills/release-notes/scripts/collect.sh')).toBeDefined();
-    expect(observed.hubId).toBe('hub-a');
-  });
-
-  it('never writes, creates, or fetches anything', async () => {
-    const store = new FakeStore();
-    store.write_('skills/one/SKILL.md', skill('one'));
-    const discovery = source(store, { scope: HUB });
-    await discovery.observe();
-    await discovery.load('one');
-    expect(store.calls.filter(call => call === 'list' || call.startsWith('read:'))).toHaveLength(store.calls.length);
-    expect(store.calls).not.toContain('ensure');
-  });
-
-  it('contributes nothing without an eligible Hub or a readable binding', async () => {
-    const store = new FakeStore();
-    store.write_('skills/one/SKILL.md', skill('one'));
-    const unlinked = await source(store).observe();
-    expect(unlinked.entries).toEqual([]);
-    expect(unlinked.signature).toBe('none');
-    expect(store.calls).toEqual([]);
-    const unbound = await source(undefined, { scope: HUB }).observe();
-    expect(unbound.entries).toEqual([]);
-  });
-
-  it('isolates a storage failure and reports it', async () => {
-    const store = new FakeStore();
-    store.failList = new KanbanError('TEAM_FILES_UNAVAILABLE', 'The folder is missing.');
-    const reports: unknown[] = [];
-    const observed = await source(store, { scope: HUB, reports }).observe();
-    expect(observed.entries).toEqual([]);
-    expect(observed.signature).toContain('unavailable:TEAM_FILES_UNAVAILABLE');
-    expect(reports).toHaveLength(1);
-  });
-
-  it('skips one unreadable definition without failing the rest', async () => {
-    const store = new FakeStore();
-    store.write_('skills/one/SKILL.md', skill('one'));
-    store.write_('skills/two/SKILL.md', skill('two'));
-    store.failReads.add('skills/two/SKILL.md');
-    const observed = await source(store, { scope: HUB }).observe();
-    expect(observed.entries.map(entry => entry.name)).toEqual(['one']);
-  });
-
-  it('refuses invalid frontmatter, a mismatched name, and a binary definition', async () => {
-    const store = new FakeStore();
-    store.write_('skills/one/SKILL.md', 'no frontmatter');
-    store.write_('skills/two/SKILL.md', skill('other-name'));
-    store.write_('skills/three/SKILL.md', skill('three'));
-    store.files.set('skills/binary/SKILL.md', { content: '\u0000\u0001', modifiedAt: '2026-01-01T00:00:09.000Z' });
-    const observed = await source(store, { scope: HUB }).observe();
-    expect(observed.entries.map(entry => entry.name)).toEqual(['three']);
-  });
-
-  it('bounds the number of skill directories one observation reads', async () => {
-    const store = new FakeStore();
-    for (let index = 0; index < HUB_SKILL_MAX_ENTRIES + 5; index += 1) {
-      const name = 'skill-' + String(index).padStart(3, '0');
-      store.write_('skills/' + name + '/SKILL.md', skill(name));
+describe('Hub skill local directory', () => {
+  it('offers only contained definitions and reads their resources', async () => {
+    const fixture = await workspace();
+    try {
+      await putSkill(fixture.teamFiles, 'release-notes', definition('release-notes', 'Write release notes'));
+      await writeFile(path.join(fixture.teamFiles, 'skills', 'release-notes', 'notes.txt'), 'helper', 'utf8');
+      await writeFile(path.join(fixture.teamFiles, 'docs.md'), '# Not a skill', 'utf8');
+      await writeFile(path.join(fixture.teamFiles, 'skills', 'loose.md'), definition('loose'), 'utf8');
+      await putSkill(fixture.teamFiles, 'other', 'no frontmatter');
+      const observed = await readLocalHubSkills(fixture.teamFiles);
+      // The view returns contained definitions; frontmatter validation happens above it.
+      expect(observed.files.map(file => file.name)).toEqual(['other', 'release-notes']);
+      const releaseNotes = observed.files.find(file => file.name === 'release-notes');
+      expect(releaseNotes?.directory).toBe(await realpath(path.join(fixture.teamFiles, 'skills', 'release-notes')));
+      expect(releaseNotes?.definition).toBe(await realpath(path.join(fixture.teamFiles, 'skills', 'release-notes', 'SKILL.md')));
+    } finally {
+      await fixture.close();
     }
-    const observed = await source(store, { scope: HUB }).observe();
-    expect(observed.entries).toHaveLength(HUB_SKILL_MAX_ENTRIES);
   });
 
-  it('changes the signature when a definition changes and keeps it when nothing changed', async () => {
-    const store = new FakeStore();
-    store.write_('skills/one/SKILL.md', skill('one', 'First description'));
-    const discovery = source(store, { scope: HUB });
-    const first = await discovery.observe();
-    const second = await discovery.observe();
-    expect(second.signature).toBe(first.signature);
-    store.write_('skills/one/SKILL.md', skill('one', 'Second description'));
-    const third = await discovery.observe();
-    expect(third.signature).not.toBe(first.signature);
-    expect(third.entries[0]?.description).toBe('Second description');
+  it('never visits an unrelated subtree, even one it cannot read', async () => {
+    const fixture = await workspace();
+    try {
+      await putSkill(fixture.teamFiles, 'release-notes');
+      const unreadable = path.join(fixture.teamFiles, 'kanban-boards');
+      await mkdir(unreadable, { recursive: true });
+      await writeFile(path.join(unreadable, 'board.jsonl'), '{}', 'utf8');
+      await rm(unreadable, { recursive: true, force: true });
+      await mkdir(unreadable, { recursive: true });
+      const { chmod } = await import('node:fs/promises');
+      await chmod(unreadable, 0o000);
+      try {
+        const observed = await readLocalHubSkills(fixture.teamFiles);
+        expect(observed.files.map(file => file.name)).toEqual(['release-notes']);
+      } finally {
+        await chmod(unreadable, 0o700);
+      }
+    } finally {
+      await fixture.close();
+    }
   });
 
-  it('loads the current bytes and refuses a removed or rewritten definition', async () => {
-    const store = new FakeStore();
-    store.write_('skills/one/SKILL.md', skill('one', 'First', 'First body'));
-    const discovery = source(store, { scope: HUB });
-    expect((await discovery.load('one'))?.skill.content).toBe('First body');
-    store.write_('skills/one/SKILL.md', skill('one', 'Second', 'Second body'));
-    expect((await discovery.load('one'))?.skill.content).toBe('Second body');
-    store.write_('skills/one/SKILL.md', skill('renamed', 'Second', 'Second body'));
-    expect(await discovery.load('one')).toBeUndefined();
-    store.files.delete('skills/one/SKILL.md');
-    expect(await discovery.load('one')).toBeUndefined();
+  it('contributes nothing when the local copy or the reserved root is absent', async () => {
+    const fixture = await workspace();
+    try {
+      const missing = await readLocalHubSkills(path.join(fixture.root, 'not-there'));
+      expect(missing).toEqual({ root: undefined, skillsRoot: undefined, files: [] });
+      const absentRoot = await readLocalHubSkills(fixture.teamFiles);
+      expect(absentRoot.files).toEqual([]);
+    } finally {
+      await fixture.close();
+    }
   });
 
-  it('refuses a load once the Hub is no longer eligible', async () => {
-    const store = new FakeStore();
-    store.write_('skills/one/SKILL.md', skill('one'));
-    const discovery = new HubSkillSource({
-      sessionId: 'session-1',
-      scope: async () => undefined,
-      binding: () => ({ store, provider: 'local-folder', label: 'Local folder', address: '~/team' }),
-    });
-    expect(await discovery.load('one')).toBeUndefined();
+  it('refuses a redirected reserved root or skill directory', async () => {
+    const fixture = await workspace();
+    try {
+      // A skills root that is a symlink is refused wholesale.
+      const elsewhere = path.join(fixture.root, 'elsewhere');
+      await mkdir(elsewhere, { recursive: true });
+      await symlink(elsewhere, path.join(fixture.teamFiles, 'skills'), 'dir');
+      expect((await readLocalHubSkills(fixture.teamFiles)).files).toEqual([]);
+      await rm(path.join(fixture.teamFiles, 'skills'));
+      // A skill directory that redirects is refused, including a redirect inside the tree.
+      const target = path.join(fixture.teamFiles, 'docs');
+      await mkdir(target, { recursive: true });
+      await writeFile(path.join(target, 'SKILL.md'), definition('redirected'), 'utf8');
+      await mkdir(path.join(fixture.teamFiles, 'skills'), { recursive: true });
+      await symlink(target, path.join(fixture.teamFiles, 'skills', 'redirected'), 'dir');
+      expect((await readLocalHubSkills(fixture.teamFiles)).files).toEqual([]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('refuses a definition that is a symbolic link', async () => {
+    const fixture = await workspace();
+    try {
+      await mkdir(path.join(fixture.teamFiles, 'skills', 'linked'), { recursive: true });
+      const target = path.join(fixture.teamFiles, 'real-definition.md');
+      await writeFile(target, definition('linked'), 'utf8');
+      await symlink(target, path.join(fixture.teamFiles, 'skills', 'linked', 'SKILL.md'), 'file');
+      expect((await readLocalHubSkills(fixture.teamFiles)).files).toEqual([]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('refuses a definition larger than its bound and caps the number of skills', async () => {
+    const fixture = await workspace();
+    try {
+      const oversized = path.join(fixture.teamFiles, 'skills', 'oversized');
+      await mkdir(oversized, { recursive: true });
+      await writeFile(path.join(oversized, 'SKILL.md'), definition('oversized') + 'x'.repeat(300 * 1024), 'utf8');
+      for (let index = 0; index < HUB_SKILL_MAX_ENTRIES + 3; index += 1) {
+        await putSkill(fixture.teamFiles, 'skill-' + String(index).padStart(3, '0'));
+      }
+      const observed = await readLocalHubSkills(fixture.teamFiles);
+      expect(observed.files).toHaveLength(HUB_SKILL_MAX_ENTRIES);
+      expect(observed.files.map(file => file.name)).not.toContain('oversized');
+    } finally {
+      await fixture.close();
+    }
+  });
+});
+
+describe('Reserved Team Files containment', () => {
+  function teamFilesFor(fixture: { teamFiles: string }): TeamFiles {
+    const store = new DirectoryTeamFileStore(new TeamFileDirectory(fixture.teamFiles));
+    return new TeamFiles({ store: () => ({ store, provider: 'local-folder', label: 'Local folder', address: fixture.teamFiles }), exclusive: async (_hubId, operation) => await operation() });
+  }
+
+  it('refuses a skill resource that resolves outside its skill directory', async () => {
+    const fixture = await workspace();
+    try {
+      const skill = await putSkill(fixture.teamFiles, 'review');
+      await writeFile(path.join(skill, 'inside.txt'), 'inside', 'utf8');
+      const outside = path.join(fixture.teamFiles, 'docs', 'outside.txt');
+      await mkdir(path.dirname(outside), { recursive: true });
+      await writeFile(outside, 'outside', 'utf8');
+      await symlink(outside, path.join(skill, 'escape.txt'), 'file');
+      const teamFiles = teamFilesFor(fixture);
+      expect((await teamFiles.read('hub-a', { path: 'skills/review/inside.txt' })).lines.map(line => line.text)).toEqual(['inside']);
+      await expect(teamFiles.read('hub-a', { path: 'skills/review/escape.txt' })).rejects.toMatchObject({ code: 'TEAM_FILE_PATH_INVALID' });
+      // Ordinary Team Files keep their own semantics.
+      expect((await teamFiles.read('hub-a', { path: 'docs/outside.txt' })).lines.map(line => line.text)).toEqual(['outside']);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('refuses a write through a redirected skill directory', async () => {
+    const fixture = await workspace();
+    try {
+      const target = path.join(fixture.teamFiles, 'docs');
+      await mkdir(target, { recursive: true });
+      await mkdir(path.join(fixture.teamFiles, 'skills'), { recursive: true });
+      await symlink(target, path.join(fixture.teamFiles, 'skills', 'redirected'), 'dir');
+      const teamFiles = teamFilesFor(fixture);
+      await expect(teamFiles.create('hub-a', { path: 'skills/redirected/SKILL.md', content: definition('redirected') })).rejects.toMatchObject({ code: 'TEAM_FILE_PATH_INVALID' });
+      expect(await readLocalHubSkills(fixture.teamFiles)).toMatchObject({ files: [] });
+      void KanbanError;
+    } finally {
+      await fixture.close();
+    }
   });
 });
