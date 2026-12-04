@@ -76,6 +76,20 @@ Deleting a team file moves it into `team-files/.trash/` under its original path 
 
 On a Git binding a read never fetches. The automatic check fetches and brings the checked-out team files to the fetched head, so a read can be up to one check interval behind and the result names the commit the clone is at. A write fetches first and compares the file with the fetched remote; a difference is refused and leaves the clone holding the team's content, so reading again shows what changed. Otherwise the clone adopts the fetched head, commits, and pushes immediately, so an unrelated team change does not reject the write. A refused push returns the clone to the fetched head and reports a rollback that could not be completed, and the document publish and a team file write never run against the clone at the same time: a whole create, edit, or delete holds the Hub's lane.
 
+### Skills in team files
+
+A Hub offers reusable skills from `team-files/skills/<name>/SKILL.md`. The directory name is the skill name, the file is a DSH skill definition with `name` and `description` frontmatter, and any other UTF-8 file beside it is a resource the skill may reference, such as a script. The declared name must match the directory. A document outside that layout, a definition without valid frontmatter, and a file that is not UTF-8 text are ignored instead of offered as skills. Discovery reads at most 100 skill directories and refuses a definition larger than 256 KiB.
+
+A skill becomes available without a publication step: the next interaction of a conversation in that Hub lists it in the ordinary skill catalog, and invoking it loads the current instructions. A card conversation and its delegated subagents use the card's Hub whatever their working directory is. An ordinary chat uses a Hub only when its workspace is the recorded workspace of that Hub's projects and exactly one Hub matches; an unlinked, ambiguous, or unverifiable chat receives no Hub skills, and no conversation falls back to another Hub.
+
+An ordinary DSH skill always wins a name. When a project, user, or packaged skill and a Hub skill share a name, the catalog and both invocation paths resolve the ordinary skill, and the Hub skill of that name is not offered.
+
+The reserved `skills/` directory is a trusted place to author agent instructions: anyone who can write the Hub's team files can change what the skill makes an agent do. Authoring uses the existing team file tools, on an explicit request, and a Hub skill grants no permission by itself: the conversation's tools, preset, and sandbox policy still decide what an agent may do.
+
+The catalog refreshes at the next interaction of an open conversation. A creation, a rename, a description change, or a removal that is available locally before that interaction is reflected in the catalog, a removed skill cannot be loaded afterwards, and a body-only edit is loaded from the current bytes without adding a catalog update. Git content follows the automatic check's fetch, while a local folder or Google Drive Local folder follows the files saved to it. Earlier messages are never rewritten, and a Hub that disconnects or a chat that loses its workspace stops contributing at the next interaction while ordinary DSH skills keep working.
+
+Loading a skill never runs anything. A text helper stays an ordinary text file: an agent can read it and, when the conversation's tool policy and sandbox allow it, run it with a normal tool. Discovery, catalog refresh, and loading add no execution path, widen no tool availability, and supply no fallback when a policy denies a read or an execution.
+
 The team file tools are described in [Agent tools](agent-tools.md).
 
 ## Published layout
