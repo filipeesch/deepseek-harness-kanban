@@ -17,7 +17,7 @@ if (args.includes('--only') && only === undefined) {
   process.exit(2);
 }
 if (!checkoutArg) {
-  console.error('Usage: node scripts/e2e-dsh.mjs --checkout /path/to/deepseek-harness [--check] [--only background-delete|board|conversation|decision|question-notice|question-scroll|deletion|hubs|schedules|override|native-drawer|sidebar|auto-run|auto-mode|declared|create-start|prepare|board-model|project|messages|history|workflow-architect|scripted|sharing|transit] [--skip-build]');
+  console.error('Usage: node scripts/e2e-dsh.mjs --checkout /path/to/deepseek-harness [--check] [--only background-delete|board|conversation|decision|question-notice|question-scroll|deletion|hubs|schedules|override|native-drawer|sidebar|auto-run|auto-mode|declared|create-start|prepare|board-model|project|messages|history|workflow-architect|scripted|sharing|team-skills|transit] [--skip-build]');
   process.exit(2);
 }
 const checkout = resolve(checkoutArg);
@@ -54,6 +54,7 @@ function verify() {
   if (!existsSync(join(root, 'tests/e2e-dsh/native-drawer.replay.override.json'))) fail('missing native-drawer replay override');
   if (!existsSync(join(root, 'tests/e2e-dsh/native-drawer-tabs.replay.override.json'))) fail('missing native-drawer streaming tabs replay override');
   if (!existsSync(join(root, 'tests/e2e-dsh/decision.replay.override.json'))) fail('missing decision replay override');
+  if (!existsSync(join(root, 'tests/e2e-dsh/team-skills.replay.override.json'))) fail('missing team-skills replay override');
   if (!existsSync(join(root, 'tests/e2e-dsh/question-notice.replay.override.json'))) fail('missing question-notice replay override');
   if (!existsSync(join(root, 'tests/e2e-dsh/messages-stage-entry.replay.override.json'))) fail('missing messages stage-entry replay override');
   const pinned = pluginDshVersion();
@@ -96,6 +97,7 @@ const scenarioTemplates = new Map([
   ['question-scroll', ['kanban-question-scroll.e2e.template.ts', 'kanban-question-scroll.e2e.ts']],
   ['planner', ['kanban-planner.e2e.template.ts', 'kanban-planner.e2e.ts']],
   ['sharing', ['kanban-sharing.e2e.template.ts', 'kanban-sharing.e2e.ts']],
+  ['team-skills', ['kanban-team-skills.e2e.template.ts', 'kanban-team-skills.e2e.ts']],
 ]);
 if (only !== undefined && !scenarioTemplates.has(only)) fail('unknown --only value: ' + only);
 // A group is one [template, target] pair or a list of them, so one selector can
@@ -187,7 +189,7 @@ try {
       KANBAN_ORDINARY_CHAT_FIXTURE: join(root, 'tests/e2e-dsh/ordinary-chat.jsonl'),
       KANBAN_AUTORUN_OVERRIDE: join(root, 'tests/e2e-dsh/auto-run.replay.override.json'), KANBAN_AUTOMODE_OVERRIDE: join(root, 'tests/e2e-dsh/auto-mode.replay.override.json'),
       KANBAN_DECLARED_OVERRIDE: join(root, 'tests/e2e-dsh/declared-transition.replay.override.json'), KANBAN_CREATESTART_OVERRIDE: join(root, 'tests/e2e-dsh/create-start.replay.override.json'),
-      KANBAN_NATIVE_OVERRIDE: join(root, 'tests/e2e-dsh/native-drawer.replay.override.json'), KANBAN_NATIVE_TABS_OVERRIDE: join(root, 'tests/e2e-dsh/native-drawer-tabs.replay.override.json'), KANBAN_DECISION_OVERRIDE: join(root, 'tests/e2e-dsh/decision.replay.override.json'),
+      KANBAN_NATIVE_OVERRIDE: join(root, 'tests/e2e-dsh/native-drawer.replay.override.json'), KANBAN_NATIVE_TABS_OVERRIDE: join(root, 'tests/e2e-dsh/native-drawer-tabs.replay.override.json'), KANBAN_DECISION_OVERRIDE: join(root, 'tests/e2e-dsh/decision.replay.override.json'), KANBAN_TEAM_SKILLS_OVERRIDE: join(root, 'tests/e2e-dsh/team-skills.replay.override.json'),
       KANBAN_QUESTION_NOTICE_OVERRIDE: join(root, 'tests/e2e-dsh/question-notice.replay.override.json'),
       KANBAN_QUESTION_SCROLL_FIXTURE: join(root, 'tests/e2e-dsh/question-scroll.jsonl'),
       KANBAN_QUESTION_SCROLL_OVERRIDE: join(root, 'tests/e2e-dsh/question-scroll.replay.override.json'),

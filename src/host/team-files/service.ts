@@ -50,6 +50,12 @@ export interface TeamFileWriteResult { path: string; size: number; head?: string
 
 export interface TeamFileDeleteResult { path: string; trashPath: string; head?: string }
 
+/** Host reactions to a team file write, such as refreshing a derived catalog. */
+export interface TeamFilesOptions {
+  /** Called after a write that changed the Hub's team files; never on a read. */
+  readonly onWrite?: (hubId: string) => void;
+}
+
 function notFound(relative: string): KanbanError {
   return new KanbanError('TEAM_FILE_NOT_FOUND', 'The team file "' + relative + '" does not exist.', { path: relative });
 }
@@ -124,7 +130,10 @@ async function withHead(store: TeamFileStore): Promise<{ head?: string }> {
  * callers can never both pass the same existence or uniqueness check.
  */
 export class TeamFiles {
-  constructor(private readonly source: TeamFileStoreSource) {}
+  constructor(
+    private readonly source: TeamFileStoreSource,
+    private readonly options: TeamFilesOptions = {},
+  ) {}
 
   async search(hubId: string, request: TeamFileSearchRequest = {}): Promise<TeamFileSearchResult> {
     const resolved = this.source.store(hubId);
@@ -216,6 +225,7 @@ export class TeamFiles {
       // never showed cannot be overwritten.
       const written = await resolved.store.create(relative, request.content);
       const head = written.head ?? (await headOf(resolved.store));
+      this.options.onWrite?.(hubId);
       return { path: relative, size: written.size, ...(head === undefined ? {} : { head }) };
     });
   }
@@ -235,6 +245,7 @@ export class TeamFiles {
       await resolved.store.ensure();
       const written = await resolved.store.write(relative, next, { operation: 'edit' });
       const head = written.head ?? (await headOf(resolved.store));
+      this.options.onWrite?.(hubId);
       return { path: relative, size: written.size, replacements: edits.length, ...(head === undefined ? {} : { head }) };
     });
   }
@@ -247,6 +258,7 @@ export class TeamFiles {
       const resolved = this.source.store(hubId);
       // The move is the existence check: a deletion never loads the file.
       const moved = await resolved.store.move(relative, trashPath, { operation: 'delete' });
+      this.options.onWrite?.(hubId);
       return { path: relative, trashPath: moved.path, ...(await withHead(resolved.store)) };
     });
   }

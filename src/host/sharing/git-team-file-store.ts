@@ -51,6 +51,16 @@ export class GitTeamFileStore implements TeamFileStore {
 
   get path(): string { return this.directoryStore.path; }
 
+  /**
+   * The team files directory of the managed clone, only while that clone is
+   * already usable on disk. Preparing or fetching belongs to the sharing
+   * schedule, never to a read-only observation.
+   */
+  async localRoot(): Promise<string | undefined> {
+    const clone = await this.clone.settledPath();
+    return clone === undefined ? undefined : this.directoryStore.path;
+  }
+
   async ensure(): Promise<void> {
     await this.clone.ensure();
     await this.directoryStore.ensure();

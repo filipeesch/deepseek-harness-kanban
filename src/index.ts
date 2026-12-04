@@ -52,6 +52,8 @@ import { registerQuestionNotice } from './host/question-notice.js';
 import { registerScriptedHandoffInjection } from './host/scripted-handoff.js';
 import { registerHeldMessageBatch } from './host/held-message-batch.js';
 import { createSessionHistory } from './host/session-history.js';
+import { HubTeamSkills } from './host/hub-skills/mount.js';
+import { resolveHubSkillScope, type HubSkillLineageFacts } from './host/hub-skill-scope.js';
 import { createHostSessionRepair } from './host/session-repair-host.js';
 import { openScheduleRunStorage } from './host/schedule-run-storage.js';
 import { ScheduleRunRegistry } from './host/schedule-runs.js';
@@ -233,7 +235,12 @@ export async function apply(ctx:Context):Promise<void>{
  try{schedules=await openScheduleRunStorage(ctx);}catch(error){await hubs.close();await questions.close();await storage.close();throw error;}
  let sharing:HubSharingRuntime;
  try{sharing=await openHubSharing(ctx,hubs,{report,revisions});}catch(error){await revisionStore.close();await schedules.close();await hubs.close();await questions.close();await storage.close();throw error;}
- const teamFiles=new TeamFiles({store:hubId=>sharing.service.fileStoreFor(hubId),exclusive:(hubId,operation)=>sharing.service.exclusive(hubId,operation)});
+ // A team file write is a local change the Hub skill catalog must observe; the
+ // service is composed below, once the task lookup exists.
+ let teamFileWritten:(hubId:string)=>void=()=>undefined;
+ // A binding change (connect, rebind, disconnect) invalidates the same catalogs.
+ let sharingChanged:()=>void=()=>undefined;
+ const teamFiles=new TeamFiles({store:hubId=>sharing.service.fileStoreFor(hubId),exclusive:(hubId,operation)=>sharing.service.exclusive(hubId,operation)},{onWrite:hubId=>teamFileWritten(hubId)});
  const sessionModels=createSessionModelPort(ctx);
  const sessionPresets=createSessionPresetPort(ctx);
  // What this host reports about agents, read once per workflow review. An unavailable
@@ -265,6 +272,37 @@ export async function apply(ctx:Context):Promise<void>{
  // preparation. One holder closes the cycle: preparation is only requested after startup.
  let heldBatch:import('./host/held-message-batch.js').HeldMessageBatch|undefined;
  const app=new KanbanApp(hubs,native.sessions,new GitAdapter(native.executor),{signal:lifetime.signal,stageBatch:{prepare:async(taskId,columnId,sessionId,instructionId)=>heldBatch===undefined?'deliver':heldBatch.prepare(taskId,columnId,sessionId,instructionId),abandon:(taskId,columnId,sessionId)=>{heldBatch?.abandon(taskId,columnId,sessionId);}},...(scriptedLease===undefined?{}:{scriptedLease}),...(profile&&isAbsolute(profile.dir)?{taskAttachments:new TaskAttachmentStore(join(profile.dir,"kanban-private","attachments")),answerAttachments:new TaskAttachmentStore(join(profile.dir,"kanban-private","answer-files"))}:{}),models:sessionModels,presets:sessionPresets,taskMessageDelivery,turnBoundary:{boundary:id=>{const agent=ctx.agents.get(SessionId(id));return agent?ctx.agents.turnBoundaryOf(agent.session):undefined;}},tools:{apply:sessionId=>applyBoardToolPolicy(sessionId)},mcpServers:()=>{const manager=ctx.get('mcpManager') as {list?:()=>ReadonlyArray<{name:string}>}|undefined;try{return manager?.list?.().map(server=>server.name)??[];}catch{return [];}},report,revisions,agentAvailability,history:async id=>(await history.read(id,{signal:lifetime.signal})).events,questionStore:questions.storage,questionDraftStore:questions.drafts,probe:native.probe,sharing:sharing.service,sharingAuth:sharing.auth,localDrive:sharing.discovery,scheduler:sharing.scheduler,teamFiles},native.workspaces);
+// Hub skills ride the native DSH skill registry: one provider per conversation,
+ // mounted in that agent's own scope and scoped to the Hub the conversation
+ // actually belongs to. An unverifiable conversation contributes nothing.
+ const hubSkillLineage=async(id:string):Promise<HubSkillLineageFacts|undefined>=>{
+  const live=ctx.sessions.get(SessionId(id));
+  try{
+   const header=live?.header??(await history.read(id,{signal:AbortSignal.any([lifetime.signal,AbortSignal.timeout(30_000)])})).header;
+   return {
+    ...(header.parentSession===undefined?{}:{parentSessionId:String(header.parentSession)}),
+    ...(header.origin===undefined?{}:{origin:header.origin}),
+   };
+  }catch{return undefined;}
+ };
+ const hubSkills=new HubTeamSkills({
+  scope:async sessionId=>{
+   try{
+    return await resolveHubSkillScope({
+     locator:{bySession:id=>{const located=app.locator.bySession(id);return located===undefined?undefined:{hubId:located.hubId};}},
+     lineage:hubSkillLineage,
+     workspaces:async()=>ctx.workspaceRegistry.list().map(workspace=>({id:String(workspace.id),sessionIds:workspace.sessionIds.map(String)})),
+     hubs:()=>hubs.list().map(hub=>({id:hub.id,projects:hub.projects.map(project=>({...(project.workspaceId===undefined?{}:{workspaceId:project.workspaceId})}))})),
+    },sessionId);
+   }catch(error){report(error);return undefined;}
+  },
+  // A Hub this installation cannot read team files from contributes nothing; the
+  // service refuses an unbound or unsupported storage, which is not an error here.
+  binding:hubId=>{try{return sharing.service.fileStoreFor(hubId);}catch{return undefined;}},
+  report,
+ });
+ teamFileWritten=()=>hubSkills.refreshAll();
+ sharingChanged=()=>hubSkills.refreshAll();
  // The repair is composed here so the app keeps no file-system or format dependency:
  // it delegates to a pipeline whose safety rules are its own.
  app.attachSessionRepair(createHostSessionRepair({
@@ -301,7 +339,7 @@ export async function apply(ctx:Context):Promise<void>{
   ctx.effect(()=>()=>runtimeFiber.dispose(),'kanban.optionalScriptedRuntime');
  }
  const taskMessages=new InterCardMessaging({locateBySession:id=>app.locator.bySession(id),locate:id=>app.locator.byTask(id),prepare:id=>app.prepareMessageConversation(id),hold:(taskId,message)=>app.holdMessage(taskId,message),agentConversation:(taskId,agent)=>app.conversationForAgent(taskId,agent),delivery:taskMessageDelivery,activity:task=>app.taskActivity(task)});
- sharing.setNotify(()=>app.sharingChanged());
+ sharing.setNotify(()=>{app.sharingChanged();sharingChanged();});
  const scheduleRuns=new ScheduleRunRegistry({storage:schedules.storage,now:()=>new Date().toISOString(),onChange:()=>app.activityChanged(),report});
  const scheduleWatcher=new ScheduleArchiveWatcher({
   facts:id=>app.conversationFacts(id),
@@ -330,16 +368,28 @@ export async function apply(ctx:Context):Promise<void>{
   isRunning:id=>scheduleRuns.isRunning(id),
   report,
  });
- const offSchedules=hubs.subscribe(()=>{scheduleCoordinator.sync();void scheduleRuns.pruneHubs(new Set(hubs.list().map(hub=>hub.id))).catch(report);});
+ // Hub skill eligibility reads durable Hub and task state, so a project link
+ // change invalidates only the conversations whose resolved Hub changed.
+ const hubSkillEligibility=()=>({
+  hubs:hubs.list().map(hub=>({id:hub.id,projects:hub.projects.map(project=>({...(project.workspaceId===undefined?{}:{workspaceId:project.workspaceId})}))})),
+  tasks:app.locator.summaries().map(summary=>({hubId:summary.hubId,sessionIds:summary.sessionIds})),
+ });
+ const offSchedules=hubs.subscribe(()=>{scheduleCoordinator.sync();void scheduleRuns.pruneHubs(new Set(hubs.list().map(hub=>hub.id))).catch(report);void hubSkills.observeEligibility(hubSkillEligibility());});
+ void hubSkills.observeEligibility(hubSkillEligibility());
+ // The native Workspace feed observes the same committed records. Invalidate
+ // before a fresh selector request can reuse a live chat's previous Hub.
+ const offHubSkillWorkspace=ctx.on('domain/changed',change=>{
+  if(change.domain==='workspace'&&change.table==='workspaces')hubSkills.refreshAll();
+ });
  app.attachScheduleRuntime({
   runNow:async(hubId,scheduleId)=>{scheduleCoordinator.runNow(hubId,scheduleId);},
   scheduleDeleted:async scheduleId=>{await scheduleRuns.remove(scheduleId);},
   runtime:()=>scheduleRuns.runtimeByHub(),
   modelCatalog:refresh=>sessionModels.catalog(refresh),
  });
- let offTools:(()=>void)|undefined;let offWire:(()=>void)|undefined;let offDownload:(()=>Promise<void>)|undefined;let offGuards:(()=>void)|undefined;let offContext:(()=>void)|undefined;let offStageNotice:(()=>void)|undefined;let offQuestionNotice:(()=>void)|undefined;let offHandoff:(()=>void)|undefined;let offHeldBatch:(()=>void)|undefined;let offSignals:(()=>void)|undefined;let offAdoption:(()=>void)|undefined;let offScheduleStatus:(()=>void)|undefined;let offBoardPolicy:(()=>void)|undefined;
+ let offTools:(()=>void)|undefined;let offWire:(()=>void)|undefined;let offDownload:(()=>Promise<void>)|undefined;let offGuards:(()=>void)|undefined;let offContext:(()=>void)|undefined;let offStageNotice:(()=>void)|undefined;let offQuestionNotice:(()=>void)|undefined;let offHandoff:(()=>void)|undefined;let offHeldBatch:(()=>void)|undefined;let offSignals:(()=>void)|undefined;let offAdoption:(()=>void)|undefined;let offScheduleStatus:(()=>void)|undefined;let offBoardPolicy:(()=>void)|undefined;let offHubSkills:(()=>void)|undefined;
  ctx.effect(()=>async()=>{
-  lifetime.abort();offBoardPolicy?.();boardToolPolicy.dispose();offTools?.();offWire?.();void offDownload?.();offGuards?.();offContext?.();offStageNotice?.();offQuestionNotice?.();offHandoff?.();offHeldBatch?.();offSignals?.();offAdoption?.();offScheduleStatus?.();offSchedules();
+  lifetime.abort();offBoardPolicy?.();offHubSkills?.();offHubSkillWorkspace();await hubSkills.dispose();boardToolPolicy.dispose();offTools?.();offWire?.();void offDownload?.();offGuards?.();offContext?.();offStageNotice?.();offQuestionNotice?.();offHandoff?.();offHeldBatch?.();offSignals?.();offAdoption?.();offScheduleStatus?.();offSchedules();
   scheduleCoordinator.dispose();
   try{await scheduleCoordinator.settle();}finally{
    scheduleWatcher.dispose();
@@ -385,6 +435,11 @@ offTools=registerProductTools(ctx,app,taskMessages,{revisions,images:createWorkf
  const offToolsChanged=ctx.on('tools/change',()=>boardToolPolicy.refresh(),{global:true});
  const offAgentDisposed=ctx.on('agent/disposed',({agent})=>boardToolPolicy.forget(agent),{global:true});
  offBoardPolicy=()=>{offAgentCreated();offToolsChanged();offAgentDisposed();};
+ // Hub skills mount on every agent lifecycle edge, and a delegated child joins
+ // under its own scope, so an inherited provider never serves another session.
+ const offHubSkillAgent=ctx.on('agent/created',({agent})=>{hubSkills.attach(agent);return undefined;},{global:true});
+ const offHubSkillReleased=ctx.on('agent/disposed',({agent})=>{void hubSkills.release(agent);},{global:true});
+ offHubSkills=()=>{offHubSkillAgent();offHubSkillReleased();};
  ctx.on('session/event',(session,event)=>{app.observe(session.id,event);if(event.type==='turn/end')scheduleWatcher.observe(String(session.id));});
  offScheduleStatus=ctx.on('agent/status',({agent})=>scheduleWatcher.observe(String(agent.id)));
  offSignals=registerAttentionSignals(ctx,app);
