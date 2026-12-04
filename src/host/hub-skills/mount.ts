@@ -19,6 +19,7 @@ import { HubTeamSkillProvider } from './provider.js';
 import { HUB_SKILL_PROVIDER } from './layout.js';
 import { HubSkillSource, type HubSkillScope } from './source.js';
 import { HubSkillWatchers } from './watchers.js';
+import { hubSkillEligibilityFingerprint, type HubSkillEligibilityFacts } from './eligibility.js';
 import type { TeamFileStoreResolution } from '../sharing/team-file-store.js';
 
 /** The minimal agent surface a mount needs; the host Agent satisfies it. */
@@ -39,6 +40,7 @@ export interface HubTeamSkillsOptions {
 
 /** One mounted provider and the plugin's handle on it. */
 interface MountedProvider {
+  readonly sessionId: string;
   fiber: Fiber;
   control?: SkillProviderControl;
 }
@@ -54,6 +56,12 @@ export class HubTeamSkills {
   private readonly mounted = new Map<object, MountedProvider>();
   /** Local binding watchers shared by every mount that reads the same location. */
   private readonly watchers: HubSkillWatchers;
+  /** The Hub each mounted conversation last resolved to, keyed by its agent. */
+  private readonly resolvedHubs = new Map<object, string | undefined>();
+  /** The eligibility fingerprint last observed, so unrelated edits do not invalidate. */
+  private eligibility: string | undefined;
+  /** Serializes eligibility passes so two durable changes cannot interleave. */
+  private eligibilityTail: Promise<void> = Promise.resolve();
   private disposed = false;
 
   constructor(private readonly options: HubTeamSkillsOptions) {
@@ -84,7 +92,7 @@ export class HubTeamSkills {
       });
       const mounted = this.mounted.get(agentKey);
       if (mounted !== undefined) mounted.fiber = fiber;
-      else this.mounted.set(agentKey, { fiber });
+      else this.mounted.set(agentKey, { sessionId, fiber });
     } catch (error) {
       this.options.report?.(error);
     }
@@ -99,11 +107,27 @@ export class HubTeamSkills {
     const mounted = this.mounted.get(agent);
     if (mounted === undefined) return;
     this.mounted.delete(agent);
+    this.resolvedHubs.delete(agent);
     try {
       await mounted.fiber.dispose();
     } catch (error) {
       this.options.report?.(error);
     }
+  }
+
+  /**
+   * Invalidate the catalogs whose Hub eligibility a durable Kanban change
+   * altered. The fingerprint covers only the facts the resolver reads, so an
+   * unrelated card or board edit performs no invalidation, and only a
+   * conversation whose resolved Hub actually changed is invalidated.
+   * @param facts - the current Hubs and task ownership.
+   * @returns a promise that settles after every affected catalog was invalidated.
+   */
+  observeEligibility(facts: HubSkillEligibilityFacts): Promise<void> {
+    this.eligibilityTail = this.eligibilityTail
+      .then(async () => { await this.applyEligibility(facts); })
+      .catch((error: unknown) => { this.options.report?.(error); });
+    return this.eligibilityTail;
   }
 
   /** Invalidate every mounted catalog, for a local Team Files write the host applied. */
@@ -129,6 +153,31 @@ export class HubTeamSkills {
     return this.mounted.size;
   }
 
+  /** One serialized eligibility pass. */
+  private async applyEligibility(facts: HubSkillEligibilityFacts): Promise<void> {
+    if (this.disposed) return;
+    const fingerprint = hubSkillEligibilityFingerprint(facts);
+    if (fingerprint === this.eligibility) return;
+    this.eligibility = fingerprint;
+    for (const [agentKey, mounted] of [...this.mounted]) {
+      if (this.mounted.get(agentKey) !== mounted) continue;
+      let hubId: string | undefined;
+      try {
+        hubId = (await this.options.scope(mounted.sessionId))?.hubId;
+      } catch (error) {
+        this.options.report?.(error);
+        continue;
+      }
+      if (hubId === this.resolvedHubs.get(agentKey)) continue;
+      this.resolvedHubs.set(agentKey, hubId);
+      try {
+        mounted.control?.invalidate();
+      } catch (error) {
+        this.options.report?.(error);
+      }
+    }
+  }
+
   private mount(agentKey: object, sessionId: string, child: Context, agentContext: Context): void {
     const mountScope = scopeOf(agentContext);
     const source = new HubSkillSource({
@@ -136,6 +185,7 @@ export class HubTeamSkills {
       scope: this.options.scope,
       binding: this.options.binding,
       observed: root => { this.watchers.observe(root); },
+      resolved: hubId => { this.resolvedHubs.set(agentKey, hubId); },
       ...(this.options.report === undefined ? {} : { report: this.options.report }),
     });
     const provider = new HubTeamSkillProvider({
@@ -148,7 +198,7 @@ export class HubTeamSkills {
       provider.bind(control);
       const mounted = this.mounted.get(agentKey);
       if (mounted !== undefined) mounted.control = control;
-      else this.mounted.set(agentKey, { fiber: child.fiber, control });
+      else this.mounted.set(agentKey, { sessionId, fiber: child.fiber, control });
       return provider;
     });
     child.on('agent/pre-step', async (_payload, next) => {

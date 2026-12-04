@@ -216,6 +216,46 @@ it('offers Hub skills to the right conversations, refreshes an open chat, and ne
   const chat = await scaffold.ctx.sessionController.create({ workspaceId: workspace!.id });
   expect(catalogText(await preStep(scaffold, String(chat.sessionId)))).toContain('release-notes');
 
+  // A durable project link change makes the same workspace ambiguous without
+  // touching cwd or Team Files. A fresh native list and the next pre-step must
+  // observe the new eligibility before any turn, and the card keeps its Hub.
+  await page.getByRole('button', { name: 'Create Hub' }).click();
+  await page.getByRole('dialog', { name: 'Create Hub' }).getByRole('textbox', { name: 'Hub name' }).fill('Second Hub');
+  await page.getByRole('dialog', { name: 'Create Hub' }).getByRole('button', { name: 'Create Hub', exact: true }).click();
+  await expect.poll(async () => page.getByRole('tab', { name: 'Second Hub' }).getAttribute('aria-selected'), { timeout: 20_000 }).toBe('true');
+  await page.getByRole('button', { name: 'Configuration' }).click();
+  await page.getByRole('tab', { name: 'Projects' }).click();
+  await page.getByRole('button', { name: 'New project' }).click();
+  const secondProject = page.getByRole('dialog', { name: 'New project' });
+  await secondProject.getByRole('textbox', { name: 'Project name' }).fill('Second Hub project');
+  await secondProject.getByRole('textbox', { name: 'Project path' }).fill(scaffold.workspaceCwd);
+  await secondProject.getByRole('textbox', { name: 'Project path' }).press('Tab');
+  await visible(secondProject.getByText('No Git repository found'));
+  await secondProject.getByRole('button', { name: 'Save project' }).click();
+  await visible(page.getByText('Project saved.'));
+  await page.getByRole('button', { name: 'Close Kanban configuration' }).click();
+  // The project records its workspace when its first conversation starts, so the
+  // real product link is completed through a board, a task, and a conversation.
+  await page.locator('.kb-empty').getByRole('button', { name: 'Create board' }).click();
+  await page.getByRole('dialog', { name: 'Create board' }).getByRole('textbox', { name: 'Board name' }).fill('Second Hub board');
+  await page.getByRole('dialog', { name: 'Create board' }).getByRole('button', { name: 'Create board', exact: true }).click();
+  await page.getByRole('button', { name: 'New task' }).first().click();
+  const secondTask = page.getByRole('dialog', { name: 'New task' });
+  await secondTask.getByRole('combobox').selectOption({ label: 'Second Hub project' });
+  await secondTask.getByRole('textbox', { name: 'Title' }).fill('Second Hub task');
+  await page.getByRole('button', { name: 'Create task' }).click();
+  await page.getByRole('button', { name: 'Open task Second Hub task' }).click();
+  await visible(page.locator('.kb-drawer').locator('.kb-preset-cards'));
+  await page.locator('.kb-drawer').getByRole('button', { name: /^Standard mode/ }).first().click();
+  await expect.poll(async () => page.locator('.kb-drawer [data-kanban-conversation-window]').count(), { timeout: 20_000 }).toBeGreaterThan(0);
+  await page.getByRole('button', { name: 'Close task details' }).click();
+  await expect.poll(async () => (await selectorList(scaffold, String(chat.sessionId))).some(entry => entry.name === 'release-notes'), { timeout: 20_000 }).toBe(false);
+  const ambiguousStep = await preStep(scaffold, String(chat.sessionId));
+  expect(catalogText(ambiguousStep)).not.toContain('release-notes');
+  expect(catalogText(ambiguousStep)).toContain('dsh-doc');
+  // The card conversation keeps the card Hub, unaffected by workspace ambiguity.
+  expect((await selectorList(scaffold, cardSession!)).some(entry => entry.name === 'release-notes')).toBe(true);
+
   // A chat in no linked workspace receives nothing.
   const unrelated = await scaffold.ctx.sessionController.create({ cwd: scaffold.harnessHome });
   expect(catalogText(await preStep(scaffold, String(unrelated.sessionId)))).not.toContain('release-notes');
@@ -455,6 +495,11 @@ async function openSelector(page: Awaited<ReturnType<typeof newEnglishPage>>, sc
   await page.reload({ waitUntil: 'load' });
   await page.evaluate(() => { try { localStorage.setItem('dsh-kanban.drawer.width', '620'); } catch { /* storage is optional */ } });
   await page.getByRole('button', { name: 'Kanban', exact: true }).click();
+  // The scenario creates a second Hub, so return to the first Hub's board first.
+  await expect.poll(async () => page.getByRole('tab').count(), { timeout: 20_000 }).toBeGreaterThan(0);
+  const firstHub = page.getByRole('tab', { name: 'My Hub' });
+  if (await firstHub.count() > 0) await firstHub.click();
+  await expect.poll(async () => page.getByRole('button', { name: 'Open task Team skills' }).count(), { timeout: 20_000 }).toBeGreaterThan(0);
   await page.getByRole('button', { name: 'Open task Team skills' }).click();
   const drawer = page.locator('.kb-drawer');
   const conversation = drawer.locator('[data-kanban-conversation-window]');

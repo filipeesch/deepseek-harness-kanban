@@ -344,7 +344,14 @@ export async function apply(ctx:Context):Promise<void>{
   isRunning:id=>scheduleRuns.isRunning(id),
   report,
  });
- const offSchedules=hubs.subscribe(()=>{scheduleCoordinator.sync();void scheduleRuns.pruneHubs(new Set(hubs.list().map(hub=>hub.id))).catch(report);});
+ // Hub skill eligibility reads durable Hub and task state, so a project link
+ // change invalidates only the conversations whose resolved Hub changed.
+ const hubSkillEligibility=()=>({
+  hubs:hubs.list().map(hub=>({id:hub.id,projects:hub.projects.map(project=>({...(project.workspaceId===undefined?{}:{workspaceId:project.workspaceId})}))})),
+  tasks:app.locator.summaries().map(summary=>({hubId:summary.hubId,sessionIds:summary.sessionIds})),
+ });
+ const offSchedules=hubs.subscribe(()=>{scheduleCoordinator.sync();void scheduleRuns.pruneHubs(new Set(hubs.list().map(hub=>hub.id))).catch(report);void hubSkills.observeEligibility(hubSkillEligibility());});
+ void hubSkills.observeEligibility(hubSkillEligibility());
  app.attachScheduleRuntime({
   runNow:async(hubId,scheduleId)=>{scheduleCoordinator.runNow(hubId,scheduleId);},
   scheduleDeleted:async scheduleId=>{await scheduleRuns.remove(scheduleId);},

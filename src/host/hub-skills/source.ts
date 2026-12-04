@@ -75,6 +75,8 @@ export interface HubSkillSourceOptions {
   readonly report?: (error: unknown) => void;
   /** Report the local directory an observation read, so its changes can be watched. */
   readonly observed?: (root: string | undefined) => void;
+  /** Report the Hub the conversation currently resolves to, so a link change can invalidate it. */
+  readonly resolved?: (hubId: string | undefined) => void;
 }
 
 /** One resolved binding with the local directory its content already occupies. */
@@ -161,7 +163,11 @@ export class HubSkillSource {
       return undefined;
     }
     signal?.throwIfAborted();
-    if (scope === undefined) return undefined;
+    if (scope === undefined) {
+      this.options.resolved?.(undefined);
+      return undefined;
+    }
+    this.options.resolved?.(scope.hubId);
     let resolved: TeamFileStoreResolution | undefined;
     try {
       resolved = this.options.binding(scope.hubId);
