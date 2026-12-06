@@ -60,6 +60,15 @@ function alreadyRecorded(events: readonly unknown[], sourceKind: string, request
 }
 
 /**
+ * Whether the conversation's durable log records this exact delivery identity,
+ * either as an inbox insertion or as a displayed message. Restart recovery reads
+ * this rule so it cannot mistake an unrelated prompt for the queued attempt.
+ */
+export function deliveryRecorded(events: readonly unknown[], sourceKind: string, requestId: string): boolean {
+  return alreadyRecorded(events, sourceKind, requestId);
+}
+
+/**
  * The one delivery rule for a plugin-sourced message: at most once per conversation
  * and delivery identity. A concurrent call joins the delivery already in flight,
  * and a replayed delivery is skipped when the resolved inbox still holds it or when

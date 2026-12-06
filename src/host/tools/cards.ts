@@ -8,6 +8,7 @@ import { compactCard, detailCard, detailRelations, directChildren, plainCard, ty
 import { flag, normal, text } from './support.js';
 import { assertAttachmentRemoval } from '../../domain/task-attachment.js';
 import { hubScope, requireTask, resolveBoard, taskContext, type ToolArgs } from './scope.js';
+import { firstExecutionOutcome } from '../../domain/first-start.js';
 
 /** The largest card read a batch accepts; a larger request is truncated, not refused. */
 const BATCH_CARD_LIMIT = 100;
@@ -87,14 +88,19 @@ export function cardTools(app: KanbanApp, activity: TaskActivitySource = { activ
     normal('get_card', 'Read one task in full: its description, project, board and Hub, its relations with the other card, its activity, and the direct children of an epic. The description and the epic roll-up are only available through this read.', {
       task_id: text('Task ID. Optional in a task conversation.'),
     }, async (args, exec) => {
+      // A status read is also the supported recovery edge for an accepted first start
+      // whose guarded local write has not landed yet; it never waits on the start itself.
+      await app.recoverFirstStart(requireTask(app, args as ToolArgs, exec).task.id);
       const located = requireTask(app, args as ToolArgs, exec);
       const { task, hub, hubId } = located;
       const relations = relationsOf(hub, task.id);
       const children = directChildren(hub, task.id);
       // The card's own activity is a durable read; each child is read from the facts the
       // host already resolved, so a large roll-up never waits on that many native reads.
+      // A card whose first start is still running reports activity from facts the host
+      // already resolved: its own durable read must not wait on that startup I/O.
       const [ownActivity, childActivities] = await Promise.all([
-        readActivity(activity, task, { wait: true }),
+        readActivity(activity, task, { wait: task.firstStart?.status !== 'pending' }),
         activityByTask(activity, children.tasks, { wait: false }),
       ]);
       const epicRollup: EpicRollup | undefined = children.total === 0 ? undefined : {
@@ -116,6 +122,7 @@ export function cardTools(app: KanbanApp, activity: TaskActivitySource = { activ
         relations,
         activity: ownActivity,
         relationDetails: detailRelations(hub, relations, task.id),
+        firstExecution: firstExecutionOutcome(task),
         // Each attachment reports the path an agent reads with its own file tools,
         // so a file added after the conversation began is still discoverable.
         attachmentDetails: app.taskAttachmentPaths(task).map(entry => ({
@@ -152,20 +159,24 @@ export function cardTools(app: KanbanApp, activity: TaskActivitySource = { activ
         ...(dropped.length === 0 ? {} : { dropped }),
       };
     }, true),
-    normal('create_card', intent + 'Create in the board\'s initial column. When that stage has an entry instruction, prepare the first execution and dispatch its instruction in the same call; use auto_mode to enable automatic advance after completed turns. Use list_hubs, list_boards, and list_projects to select scope.', {
-      board_id: text('Board ID. Optional in a task conversation.'),
+    normal('create_card', intent + 'Create in the board\'s initial column. The destination board and a nonblank Markdown description are required in every conversation. When that stage has an entry instruction, the host queues the first execution in the background and the call returns the saved card without waiting for it; read get_card to learn whether that start is pending, dispatched, failed, or not applicable. Use auto_mode to enable automatic advance after completed turns. Use list_hubs, list_boards, and list_projects to select scope.', {
+      board_id: text('Board ID. Required in every conversation; never inferred from the calling task.', true),
       project_id: text('Registered project ID from the board\'s Hub.', true),
       title: text('Task title.', true),
-      description: text('Markdown task description.'),
+      description: text('Markdown task description. Required and nonblank.', true),
       auto_mode: flag('Enable automatic stage advance for the created task.'),
       attachments: { type: 'array' as const, items: { type: 'string' as const }, description: 'Absolute host paths to attach. Every path is resolved before the task is created, so one unreadable path creates no task.' },
     }, async (args, exec) => {
-      const { board, hub } = resolveBoard(app, args as ToolArgs, exec);
+      const boardId = args.board_id;
+      invariant(typeof boardId === 'string' && boardId.trim().length > 0, 'INVALID_INPUT', 'Pass an explicit nonblank board_id; discover one with list_hubs and list_boards. It is never inferred from the calling task or the interface selection.');
+      const description = args.description;
+      invariant(typeof description === 'string' && description.trim().length > 0, 'INVALID_INPUT', 'Pass a nonblank Markdown description for the new task.');
+      const { board, hub } = resolveBoard(app, { ...args, board_id: boardId } as ToolArgs, exec);
       const { task: current, firstExecution } = await app.createTaskAndStart({
         boardId: board.id,
         projectId: args.project_id,
         title: args.title,
-        description: args.description ?? '',
+        description,
         ...(args.auto_mode === true ? { autoMode: true } : {}),
         ...(args.attachments === undefined || args.attachments.length === 0 ? {} : { attachments: args.attachments }),
       }, true);

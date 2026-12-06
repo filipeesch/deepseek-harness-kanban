@@ -77,7 +77,7 @@ describe('Hub-scoped host commands', () => {
     expect(boards).toEqual([expect.objectContaining({ id: second.boardId, hubId: second.hubId, name: 'Second board' })]);
     const projects = await tool(f, 'list_projects').execute({ board_id: second.boardId }, execution());
     expect(projects).toEqual([expect.objectContaining({ id: second.project.id })]);
-    const created = await tool(f, 'create_card').execute({ board_id: second.boardId, project_id: second.project.id, title: 'Tool task', description: '' }, execution()) as { id: string; boardId: string; projectId: string; title: string };
+    const created = await tool(f, 'create_card').execute({ board_id: second.boardId, project_id: second.project.id, title: 'Tool task', description: 'Tool task body' }, execution()) as { id: string; boardId: string; projectId: string; title: string };
     expect(created).toMatchObject({ boardId: second.boardId, projectId: second.project.id, title: 'Tool task' });
     const listed = await tool(f, 'list_cards').execute({ board_id: second.boardId }, execution()) as Array<{ id: string; hubId: string }>;
     expect(listed).toEqual([expect.objectContaining({ id: created.id, hubId: second.hubId })]);

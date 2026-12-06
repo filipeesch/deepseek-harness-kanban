@@ -691,6 +691,62 @@ describe('task lineage and destructive sharing', () => {
     expect(f.sessions.archiveCalls).toEqual(['a', 'b']);
   });
 
+  it('settles a caller waiting on an admitted job when a later per-task tail follows it', async () => {
+    const f = await setup();
+    let entered!: () => void; const atGate = new Promise<void>(resolve => { entered = resolve; });
+    let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
+    const create = f.adapter.create.bind(f.adapter);
+    // The admitted job is gated inside Git, while a native activity edge resumes
+    // pending work and registers a newer per-task tail behind the same operation.
+    const port = wrapped(f.adapter, { create: async (...args) => { entered(); await gate; return create(...args); } });
+    const coordinator = new WorktreeCoordinator(f.store, f.sessions, port);
+    await coordinator.request('task', { kind: 'create', mode: 'new', path: f.tree, branchName: 'feature' }, { background: true });
+    await atGate;
+    const settled = coordinator.whenSettled('task');
+    const resumed = coordinator.resumePending();
+    release();
+    await resumed;
+    await settled;
+    expect(f.store.snapshot().tasks[0]!.worktree?.status).toBe('ready');
+    expect(f.store.snapshot().tasks[0]!.operation).toBeNull();
+    expect(adds(f.executor)).toBe(1);
+  });
+
+  it('preserves a recorded failure for a caller waiting behind a later per-task tail', async () => {
+    const f = await setup();
+    let entered!: () => void; const atGate = new Promise<void>(resolve => { entered = resolve; });
+    let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
+    const port = wrapped(f.adapter, { create: async () => { entered(); await gate; throw new KanbanError('GIT_FAILED', 'No checkout.'); } });
+    const coordinator = new WorktreeCoordinator(f.store, f.sessions, port);
+    await coordinator.request('task', { kind: 'create', mode: 'new', path: f.tree, branchName: 'feature' }, { background: true });
+    await atGate;
+    const settled = coordinator.whenSettled('task');
+    const resumed = coordinator.resumePending();
+    release();
+    await resumed;
+    await expect(settled).rejects.toMatchObject({ code: 'GIT_FAILED' });
+    expect(f.store.snapshot().tasks[0]!.operation?.phase).toBe('failed');
+  });
+
+  it('releases an outstanding settlement wait when the coordinator is disposed', async () => {
+    const f = await setup();
+    let entered!: () => void; const atGate = new Promise<void>(resolve => { entered = resolve; });
+    f.sessions.beforeSet = async (_id, _directory, signal) => {
+      entered();
+      await new Promise<void>((_resolve, reject) => signal!.addEventListener('abort', () => reject(signal!.reason), { once: true }));
+    };
+    const request = f.coordinator.request('task', { kind: 'create', mode: 'new', path: f.tree, branchName: 'feature' }, { background: true });
+    await atGate;
+    const settled = f.coordinator.whenSettled('task');
+    const resumed = f.coordinator.resumePending();
+    f.coordinator.dispose();
+    await expect(settled).resolves.toBeUndefined();
+    await request.catch(() => {});
+    await resumed.catch(() => {});
+    await f.coordinator.settle();
+    expect(f.store.snapshot().tasks[0]!.operation?.phase).toBe('failed');
+  });
+
   it('keeps an interrupted destructive operation resumable after shutdown', async () => {
     const f = await setup(); await create(f);
     let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });

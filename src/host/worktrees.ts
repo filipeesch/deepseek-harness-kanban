@@ -164,7 +164,15 @@ export class WorktreeCoordinator {
     const result = previous.then(action);
     const tail = result.then(() => {}, () => {});
     this.tails.set(taskId, tail);
-    void tail.then(() => { if (this.tails.get(taskId) === tail) this.tails.delete(taskId); });
+    void tail.then(() => {
+      if (this.tails.get(taskId) !== tail) return;
+      this.tails.delete(taskId);
+      // The admitted job releases its waiters in its own finally, but that release is
+      // skipped while a newer per-task tail exists. The tail that clears last is the
+      // real settlement boundary, so it must notify too; otherwise a caller that
+      // waited through an activity-triggered resume never wakes up.
+      this.releaseSettled(taskId);
+    });
     return result;
   }
 

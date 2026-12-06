@@ -205,12 +205,12 @@ export const baseTask = z.strictObject({
   worktreeDismissed: z.boolean().optional(),
   unclaimedWorktrees: z.array(z.strictObject({ path: absolutePath, branch: nonempty, error: problem })).optional(),
   worktreeWorkspaceId: id.optional(), worktreeWorkspaceOwned: z.boolean().optional(),
-  operation: operation.nullable(), pendingTransition: pendingTransition.optional(), instructionPending: z.strictObject({ columnId: id, enteredAt: z.number().finite() }).optional(), autoMode: autoMode.optional(),
+  operation: operation.nullable(), pendingTransition: pendingTransition.optional(), instructionPending: z.strictObject({ columnId: id, enteredAt: z.number().finite() }).optional(), firstStart: z.strictObject({ columnId: id, enteredAt: z.number().finite(), instruction: nonempty, deliveryId: id, status: z.enum(['pending', 'dispatched', 'failed']), sessionId: id.optional(), error: problem.optional(), at: timestamp }).optional(), autoMode: autoMode.optional(),
   recordedTransition: z.strictObject({ fromColumnId: id, columnId: id, at: timestamp, reason: nonempty.optional(), parameters: parameterValuesSchema.optional(), exception: z.strictObject({ id, sessionId: id, turn: z.number().int().nonnegative(), entryId: id }).optional() }).optional(), history: taskHistorySchema.optional(), createdAt: timestamp, updatedAt: timestamp,
 });
 
 /** The task fields the shared invariant check reads. */
-export type TaskCheckValue = Pick<Task, 'projectId' | 'columnId' | 'sessionIds' | 'closedSessionIds' | 'operation' | 'pendingTransition' | 'instructionPending' | 'recordedTransition'>;
+export type TaskCheckValue = Pick<Task, 'projectId' | 'columnId' | 'sessionIds' | 'closedSessionIds' | 'operation' | 'pendingTransition' | 'instructionPending' | 'recordedTransition' | 'firstStart'>;
 
 /** The authored connection layouts in a stable order, so identity does not depend on edit order. */
 function sortedConnections(value: readonly ConnectionLayout[] | undefined): ConnectionLayout[] {
@@ -316,6 +316,9 @@ export function createTaskInvariantChecker(projectIds: ReadonlySet<string>, issu
         if (!sessions.has(sessionId)) issue(['tasks', index, 'closedSessionIds'], 'Closed sessions must belong to the task.');
       }
       if (value.instructionPending && !columnIds.has(value.instructionPending.columnId)) issue(['tasks', index, 'instructionPending', 'columnId'], 'Instruction entry column does not exist.');
+      // The first-start record is history, not a live workflow or conversation
+      // reference: a later stage removal, rename, or conversation close must stay
+      // editable, and the settled outcome stays readable on the card.
       // A recorded transition is routing intent, not a reference the workflow must
       // still satisfy: a workflow edit may remove its target, and that is exactly
       // the stale recording the advance must report instead of refusing the edit.

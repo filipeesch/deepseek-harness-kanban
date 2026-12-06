@@ -143,8 +143,32 @@ export interface CreateWorktreeInput { mode: 'new' | 'existing'; path?: string; 
 export type WorktreeDefaults =
   | { kind: 'derived'; branchName: string; path: string; sourceBranch?: string }
   | { kind: 'unavailable'; reason: Problem };
-/** The outcome of a tool-created task's automatic first execution. */
-export interface FirstExecutionOutcome { status: 'not-applicable' | 'sent' | 'failed'; error?: Problem }
+/**
+ * The start a tool-created card queued for its initial instructed entry. It is
+ * linked to the persisted entry the creation used, so a later move or instruction
+ * edit cannot make the host dispatch that instruction into a replacement entry.
+ */
+export interface FirstStartRecord {
+  columnId: string;
+  enteredAt: number;
+  /** The exact instruction the creation reviewed; a later edit is refused, not resent. */
+  instruction: string;
+  /** The native delivery identity exactly this attempt admitted, recorded before the send. */
+  deliveryId: string;
+  status: 'pending' | 'dispatched' | 'failed';
+  /** The conversation the instruction was admitted to; present after a dispatch. */
+  sessionId?: string;
+  error?: Problem;
+  /** When the record last changed. */
+  at: string;
+}
+/** What a creation receipt states about the first execution: it was queued, or none applies. */
+export interface FirstExecutionReceipt { status: 'queued' | 'not-applicable' }
+/**
+ * The creation-triggered start outcome a detailed card read reports. Dispatched
+ * means native prompt admission accepted the instruction, not that the agent finished.
+ */
+export interface FirstExecutionOutcome { status: 'not-applicable' | 'pending' | 'dispatched' | 'failed'; error?: Problem; sessionId?: string }
 export type OperationRequest =
   | ({ kind: 'create' } & CreateWorktree)
   | { kind: 'attach'; path: string }
@@ -210,6 +234,8 @@ export interface Task {
   worktreeDismissed?: boolean;
   /** The current instructed-stage entry whose card action has not been satisfied by a prompt. */
   instructionPending?: { columnId: string; enteredAt: number };
+  /** The first agent start a tool-created card queued for its initial instructed entry. */
+  firstStart?: FirstStartRecord;
   /** Opt-in host automatic advance; absent means disabled. */
   autoMode?: AutoModeState;
   /** The transition the model recorded for the current stage; discarded when the stage changes. */

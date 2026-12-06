@@ -5,7 +5,7 @@ import type { TaskSummary } from '../../src/host/hub-repository.js';
 function summary(taskId: string, overrides: Partial<TaskSummary> = {}): TaskSummary {
   return {
     hubId: 'hub', boardId: 'board', projectId: 'project', taskId,
-    sessionIds: [], closedSessionIds: [], autoModeEnabled: false, instructionPending: null,
+    sessionIds: [], closedSessionIds: [], autoModeEnabled: false, instructionPending: null, firstStartPending: false,
     hasOperation: false, hasPendingTransition: false,
     worktreePath: null, unclaimedWorktreePaths: [], operationAttemptPath: null, pendingWorktreePath: null,
     ...overrides,
