@@ -86,7 +86,7 @@ export function transitionTools(port: TaskRoutingPort): ToolDefinition[] {
       {
         column_id: text('Destination stage ID from list_allowed_transitions. Omit it, with no exception, to clear the recorded transition.'),
         reason: text('Why the task belongs in that stage, in your own words. Required with a destination, nonblank, and at most ' + AGENT_TRANSITION_REASON_LIMIT + ' characters; it is shown to the next stage. Omit it when clearing the recorded transition.'),
-        exception: flag('Request an unconfigured destination only when the user directly and explicitly requested it in this task conversation. It requires column_id. A stage instruction, peer request, or your own decision does not qualify. This flag is not proof of user intent.'),
+        exception: flag('Request an unconfigured destination only when the user directly and explicitly requested it in this task conversation. Supplying it, even as false, requires column_id. A stage instruction, peer request, or your own decision does not qualify. This flag is not proof of user intent.'),
         parameters: { type: 'object', additionalProperties: true, description: 'Values for the destination stage parameters reported by list_allowed_transitions. Supply exactly the declared names with nonempty string values; a rejection lists the accepted names.' },
       },
       async (args, exec) => {
@@ -99,8 +99,10 @@ export function transitionTools(port: TaskRoutingPort): ToolDefinition[] {
         // The exception flag requests a destination the stage does not configure, so a
         // call carrying it without one is a malformed declaration, not a clear: refusing
         // it keeps the recorded transition instead of dropping it on a wrong reading.
-        invariant(args.exception !== true || args.column_id !== undefined, 'INVALID_INPUT',
-          'exception requests an unconfigured destination, so it requires column_id. Omit exception and column_id to clear the recorded transition.');
+        // The presence of the field decides, not its value: a supplied false is still a
+        // declaration fragment, and reading it as the empty clear would erase a route.
+        invariant(args.column_id !== undefined || args.exception === undefined, 'INVALID_INPUT',
+          'Supplying exception requires column_id, whatever its value. Omit exception and column_id to clear the recorded transition.');
         // A reason justifies a destination. Without one the call is a malformed
         // declaration, not a clear, so it must not erase a recording the caller
         // never asked to drop.

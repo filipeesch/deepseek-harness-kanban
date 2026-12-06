@@ -129,7 +129,7 @@ describe('emitted write declarations', () => {
     const transition = f.named('set_next_transition');
     expect(transition.description).toContain('Only the task owning this conversation can be affected');
     expect(transition.description).toContain('omit column_id, reason, parameters, and exception to clear the declaration');
-    expect(JSON.stringify(transition.parameters)).toContain('It requires column_id');
+    expect(JSON.stringify(transition.parameters)).toContain('Supplying it, even as false, requires column_id');
     expect(JSON.stringify(transition.parameters)).toContain('Supply exactly the declared names with nonempty string values');
     const message = f.named('send_task_message');
     expect(message.description).toContain('Name another task of the same Hub with task_id');

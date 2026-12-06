@@ -288,13 +288,23 @@ describe('agent-declared transition reason limit', () => {
     expect((await set.execute({ column_id: 'done', reason: 'The work is complete.' }, f.exec()) as Record<string, unknown>).recorded).toMatchObject({ columnId: 'done' });
   });
 
-  it('refuses parameters and an exception flag without a destination and keeps the recording', async () => {
+  it('refuses parameters and a supplied exception flag without a destination and keeps the recording', async () => {
     const f = await setup(BRANCHED_WORKFLOW + '  - id: extra\n    label: Extra\n');
     const set = f.named('set_next_transition');
     await set.execute({ column_id: 'plan', reason: 'The work needs a plan.' }, f.exec());
     await expect(set.execute({ parameters: { tone: 'brief' } }, f.exec())).rejects.toMatchObject({ code: 'INVALID_PARAMETERS' });
-    await expect(set.execute({ exception: true }, f.exec())).rejects.toMatchObject({ code: 'INVALID_INPUT' });
-    expect(f.app.hubs.requireTask(f.task.id).task.recordedTransition).toMatchObject({ columnId: 'plan' });
+    // The presence of the field decides, not its value: a supplied false is still a
+    // declaration fragment, so it cannot erase the route as the empty clear would.
+    for (const exception of [true, false]) {
+      await expect(set.execute({ exception }, f.exec())).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+      expect(f.app.hubs.requireTask(f.task.id).task.recordedTransition).toMatchObject({ columnId: 'plan' });
+    }
+    // An explicit false with a destination still follows the ordinary declaration path.
+    await set.execute({ column_id: 'done', reason: 'Ship it.', exception: false }, f.exec());
+    expect(f.app.hubs.requireTask(f.task.id).task.recordedTransition).toMatchObject({ columnId: 'done' });
+    // The empty call remains the intentional clear.
+    await set.execute({}, f.exec());
+    expect(f.app.hubs.requireTask(f.task.id).task.recordedTransition).toBeUndefined();
   });
 
   it('states the limit in the tool description and in the reason parameter', async () => {

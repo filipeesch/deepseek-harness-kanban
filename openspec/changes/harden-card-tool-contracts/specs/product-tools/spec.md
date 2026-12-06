@@ -35,7 +35,7 @@ The `create_card` declaration SHALL describe an explicit destination board, an e
 
 #### Scenario: Refuse a declaration fragment that carries no destination
 
-- **WHEN** a call supplies a reason, parameters, or the exception flag without a destination stage
+- **WHEN** a call supplies a reason, parameters, or the exception flag — in either value — without a destination stage
 - **THEN** the transition tool rejects the request with an actionable error
 - **AND** the recorded transition is unchanged, while a clear that carries none of them still clears it
 
