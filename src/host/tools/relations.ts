@@ -18,11 +18,11 @@ function assertBoundedCount(value: readonly unknown[], label: string): void {
 
 export function relationTools(app: KanbanApp): ToolDefinition[] {
   return [
-    normal('create_relation', 'Record relations between cards of one Hub, all or nothing. An epic relation is directed: the source is the epic and the target belongs to it, and epic relations cannot form a cycle. A related relation has no direction and is stored once for the pair. Use it when the user explicitly requests the relation, a stage instruction delivered to this conversation directs it, or a cross-card message explicitly asks for it. Never create relations merely to record the agent\'s own progress.', {
+    normal('create_relation', 'Record relations between cards of one Hub, all or nothing: one refusal stores none of the batch. Supply one or more relations, at most ' + MAX_RELATIONS_PER_WRITE + ' per call, and name existing cards of the same Hub only. An epic relation is directed: the source is the epic and the target belongs to it, and epic relations cannot form a cycle. A related relation has no direction and is stored once for the pair. Use it when the user explicitly requests the relation, a stage instruction delivered to this conversation directs it, or a cross-card message explicitly asks for it. Never create relations merely to record the agent\'s own progress.', {
       relations: {
         type: 'array',
         required: true,
-        description: 'Relations to record, at most 100 per call.',
+        description: 'Relations to record. One or more, at most ' + MAX_RELATIONS_PER_WRITE + ' per call; every endpoint must be a card of the same Hub.',
         items: {
           type: 'object',
           additionalProperties: false,
@@ -48,11 +48,11 @@ export function relationTools(app: KanbanApp): ToolDefinition[] {
       const hubId = [...hubIds][0]!;
       return { relations: await app.hubs.hub(hubId).createRelations(inputs) };
     }),
-    normal('delete_relation', 'Remove relations between cards by identifier, all or nothing. Use it when the user explicitly requests the removal, a stage instruction delivered to this conversation directs it, or a cross-card message explicitly asks for it.', {
+    normal('delete_relation', 'Remove relations between cards by identifier, all or nothing: one unknown identifier removes none of the batch. Supply one or more relation IDs, at most ' + MAX_RELATIONS_PER_WRITE + ' per call, from a single Hub. Use it when the user explicitly requests the removal, a stage instruction delivered to this conversation directs it, or a cross-card message explicitly asks for it.', {
       relation_ids: {
         type: 'array',
         required: true,
-        description: 'Relation IDs to remove, at most 100 per call.',
+        description: 'Relation IDs to remove. One or more, at most ' + MAX_RELATIONS_PER_WRITE + ' per call; every relation must belong to the same Hub.',
         items: { type: 'string' },
       },
     }, async (args) => {

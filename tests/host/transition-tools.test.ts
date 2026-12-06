@@ -285,7 +285,7 @@ describe('agent-declared transition reason limit', () => {
     const f = await setup();
     const definition = f.named('set_next_transition');
     expect(definition.description).toContain('at most 200 characters');
-    expect(JSON.stringify(definition.parameters)).toContain('at most 200 characters; omitted only when clearing');
+    expect(JSON.stringify(definition.parameters)).toContain('Required, nonblank, and at most 200 characters');
   });
 
   it('leaves the stored ceiling to reasons the host composes', async () => {

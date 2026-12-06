@@ -58,6 +58,11 @@ export class InterCardMessaging {
   async send(input: SendTaskMessageInput): Promise<TaskMessageResult> {
     const sender = this.deps.locateBySession(input.senderSessionId);
     invariant(sender, 'MISSING_TASK_CONTEXT', 'Task messages are available only inside a task conversation.');
+    // Omitting the target is the one documented way to address the sending task; a
+    // blank identifier is a mistake, and reading it as that omission would deliver to
+    // the conversation the caller was trying to address beyond.
+    invariant(input.targetTaskId === undefined || input.targetTaskId.trim().length > 0, 'INVALID_INPUT',
+      'A task ID cannot be blank. Omit task_id to address the sending task.');
     const body = input.body.trim();
     invariant(body.length > 0, 'EMPTY_MESSAGE', 'A task message requires a non-empty body.');
     const sameTask = input.targetTaskId === undefined || input.targetTaskId === sender.task.id;
