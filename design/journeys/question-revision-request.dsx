@@ -1,0 +1,25 @@
+<Journey id="question-revision-request" start="question-revision" breakpoint="narrow" theme="dark">
+  <ExpectVisible target="choice-3" visible={true} />
+  <Tap target="revise" />
+  <ExpectScreen screen="revision-request" />
+  <ExpectValue target="answer-notes" value="What counts as one team?" />
+  <Choose target="revision-reason" value="Different options" />
+  <ExpectValue target="revision-reason" value="Different options" />
+  <Tap target="cancel-request" />
+  <ExpectScreen screen="question-revision" />
+  <Navigate screen="revision-request" />
+  <Tap target="send-request" />
+  <ExpectScreen screen="revision-waiting" />
+  <ExpectVisible target="request-in-chat" visible={true} />
+  <ExpectVisible target="round-status" visible={true} />
+  <ExpectValue target="answer-notes" value="What counts as one team?" />
+  <Type target="revision-chat-draft" value="I’ll check the rollout calendar." />
+  <ExpectValue target="revision-chat-draft" value="I’ll check the rollout calendar." />
+  <Navigate screen="revision-failed" />
+  <ExpectVisible target="draft-attachment" visible={true} />
+  <ExpectValue target="answer-notes" value="What counts as one team?" />
+  <Tap target="retry-revision" />
+  <ExpectScreen screen="revision-retry" />
+  <Tap target="cancel-request" />
+  <ExpectScreen screen="revision-failed" />
+</Journey>

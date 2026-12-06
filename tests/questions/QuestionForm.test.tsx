@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { QuestionForm, QuestionIndex } from '../../src/questions/index.js';
-import { call, choice, end, free, human, multi, ptcResult, ptcStart, result, round } from './fixtures.js';
+import { call, choice, end, free, human, multi, ptcResult, ptcStart, result, round, roundPage } from './fixtures.js';
 
 afterEach(cleanup);
 const nextButton = () => screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement;
@@ -102,10 +102,10 @@ describe('QuestionForm strip', () => {
 
   it('retains the active slide and its answer when incremental pages reorder', async () => {
     const user = userEvent.setup();
-    const initial = { ...round([free], false), pages: [{ callId: 'original', sequence: 5, page: free }] };
+    const initial = { ...round([free], false), pages: [roundPage('original', free, 5)] };
     const view = render(<QuestionForm round={initial} onSubmit={vi.fn()} />);
     await user.type(screen.getByRole('textbox', { name: 'Your answer' }), 'Already entered.');
-    view.rerender(<QuestionForm round={{ ...initial, pages: [{ callId: 'earlier', sequence: 1, page: free }, ...initial.pages, { callId: 'later', sequence: 8, page: multi }] }} onSubmit={vi.fn()} />);
+    view.rerender(<QuestionForm round={{ ...initial, pages: [roundPage('earlier', free, 1), ...initial.pages, roundPage('later', multi, 8)] }} onSubmit={vi.fn()} />);
     expect(screen.getByText('2 / 4')).toBeTruthy();
     expect((screen.getByRole('textbox', { name: 'Your answer' }) as HTMLTextAreaElement).value).toBe('Already entered.');
     await user.click(backButton());
@@ -129,18 +129,29 @@ describe('QuestionForm strip', () => {
     expect(screen.getByRole('heading', { name: 'Choose storage' })).toBeTruthy();
   });
 
-  it('reports an answered round and cannot submit it', async () => {
+  it('reports a retired round and cannot submit it', async () => {
     const user = userEvent.setup();
     const index = new QuestionIndex();
     for (const event of [call(1, 3, 'root', 'run_code'), ptcStart(2, 'root', 'page'), ptcResult(3, 'root', 'page'), end(4, 3)]) index.apply('a', event);
     const restored = new QuestionIndex(JSON.parse(JSON.stringify(index.serialize())));
-    restored.apply('a', human(5));
+    restored.dismiss('a', [restored.getRounds('a')[0]!.id]);
     const view = render(<QuestionForm round={restored.getRounds('a')[0]!} onSubmit={vi.fn()} />);
     expect(screen.getByText('This round has been answered in the conversation.')).toBeTruthy();
     expect(nextButton().disabled).toBe(true);
     expect(screen.queryByRole('button', { name: 'Close question form' })).toBeNull();
     view.rerender(<QuestionForm round={restored.getRounds('a')[0]!} onSubmit={vi.fn()} />);
     expect(restored.pending('a')).toBe(false);
+  });
+
+  it('keeps a round answerable after an ordinary chat reply retires nothing', async () => {
+    const index = new QuestionIndex();
+    for (const event of [call(1, 3, 'root', 'run_code'), ptcStart(2, 'root', 'page'), ptcResult(3, 'root', 'page'), end(4, 3), human(5)]) index.apply('a', event);
+    const round = index.getRounds('a')[0]!;
+    expect(round.answered).toBe(false);
+    render(<QuestionForm round={round} onSubmit={vi.fn()} />);
+    // The form keeps presenting the round instead of reporting it as answered.
+    expect(screen.queryByText('This round has been answered in the conversation.')).toBeNull();
+    expect(index.pending('a')).toBe(true);
   });
 
   it('restores a stored draft on the recorded page without submitting it', async () => {
@@ -204,7 +215,7 @@ describe('QuestionForm strip', () => {
       updatedAt: '2026-11-12T10:00:00.000Z',
     };
     const view = render(<QuestionForm round={initial} storedDraft={storedDraft} onSubmit={onSubmit} />);
-    const withEarlier = { ...initial, pages: [{ callId: 'earlier', sequence: -1, page: choice }, ...initial.pages] };
+    const withEarlier = { ...initial, pages: [roundPage('earlier', choice, -1), ...initial.pages] };
     view.rerender(<QuestionForm round={withEarlier} storedDraft={storedDraft} onSubmit={onSubmit} />);
     expect(screen.getByText('2 / 3')).toBeTruthy();
     expect((screen.getByRole('textbox', { name: 'Your answer' }) as HTMLTextAreaElement).value).toBe('Answered earlier.');
@@ -225,7 +236,7 @@ describe('QuestionForm strip', () => {
     const view = render(<QuestionForm round={initial} storedDraft={storedDraft} onSubmit={onSubmit} />);
     expect(screen.getByRole('heading', { name: 'Additional Notes' })).toBeTruthy();
     expect((screen.getByRole('textbox', { name: 'Additional Notes' }) as HTMLTextAreaElement).value).toBe('Stay local.');
-    const withNewPage = { ...initial, pages: [...initial.pages, { callId: 'new-page', sequence: 2, page: { question: 'A newly arrived question', type: 'freetext' as const } }] };
+    const withNewPage = { ...initial, pages: [...initial.pages, roundPage('new-page', { question: 'A newly arrived question', type: 'freetext' as const }, 2)] };
     view.rerender(<QuestionForm round={withNewPage} storedDraft={storedDraft} onSubmit={onSubmit} />);
     expect(screen.getByText('New question received.')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Answer new question' }));
@@ -399,8 +410,8 @@ describe('QuestionForm strip', () => {
 
   it('announces a page inserted before a page the user already visited', async () => {
     const user = userEvent.setup();
-    const pageA = { callId: 'a', sequence: 2, page: choice };
-    const pageC = { callId: 'c', sequence: 1, page: free };
+    const pageA = roundPage('a', choice, 2);
+    const pageC = roundPage('c', free, 1);
     const first = { ...round([choice]), pages: [pageA] };
     const view = render(<QuestionForm round={first} onSubmit={vi.fn()} />);
     await user.click(screen.getByRole('radio', { name: 'Local' }));

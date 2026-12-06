@@ -36,6 +36,13 @@ export interface TeamFileStore {
   move(from: string, to: string, options: TeamFileWriteOptions): Promise<{ path: string }>;
   /** The version the last read observed, when the transport has one. */
   head?(): Promise<string | undefined>;
+  /**
+   * The canonical local directory whose files this store already exposes, when
+   * its content is on this machine right now. A store that would have to
+   * initialize a checkout, fetch, or mount reports undefined instead of doing
+   * that work, so a read-only consumer can observe without side effects.
+   */
+  localRoot?(): Promise<string | undefined>;
 }
 
 /** A bound Hub's team file surface, resolved by the sharing layer. */

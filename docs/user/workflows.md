@@ -75,7 +75,7 @@ Groups present real columns, not extra destinations. A column's omitted `allowed
 
 The root accepts `name`, `description`, `initial_column`, `default_view`, `columns`, `groups`, `model`, `agent_preset`, `mcp`, and `connections`; a stage accepts `id`, `label`, `description`, transitions, an instruction, a script, placement, and size. Unsupported fields, invalid YAML, unknown stage references, and updates that orphan an existing card's stage are rejected without replacing the last valid workflow.
 
-Workflow and stage descriptions are optional authored context, distinct from `on_enter_prompt`. A root `description` and a column `description` are preserved character for character, a missing or blank description stays absent, and no length limit is imposed on other authors. The workflow architect's guidance asks it to write and maintain a description of at most 150 characters for the workflow and for every stage. Descriptions participate in semantic comparison, revision, diff, replay, restore, and sharing conflict detection, and a peer that cannot preserve them reports incompatibility instead of dropping them.
+Workflow and stage descriptions are optional authored context, distinct from `on_enter_prompt`. A root `description` and a column `description` are preserved character for character, a missing or blank description stays absent, and no length limit is imposed on other authors. The workflow architect's guidance asks it to write and maintain a description of at most 300 characters for the workflow and for every stage, and to make each stage description the stage's responsibility, the work it owns, written for the agent that reads it. The condition under which a stage exits is the `when` of its transition, not part of the description. Descriptions participate in semantic comparison, revision, diff, replay, restore, and sharing conflict detection, and a peer that cannot preserve them reports incompatibility instead of dropping them.
 
 ```yaml
 description: Delivery flow for one product slice
@@ -86,6 +86,44 @@ columns:
 ``` The parser lives in [the workflow domain](<../../src/domain/workflow.ts>) and the durable store in [the store](<../../src/domain/store.ts>).
 
 A stage can run code instead of an agent instruction; see [Scripted steps](scripted-steps.md) for the fields that replace a stage's instruction and transitions.
+
+## Coordinated changes through the workflow architect
+
+The workflow architect can change a board from chat with the same exact-document and focused tools the editor uses. For a change that couples an agent, the stage that binds it, its instruction, and its routes, it reviews one candidate first: the exact YAML, a textual diff, the candidate's SHA-256, the validation findings, the reviewed authorization of each scripted stage, and the cards and routes the change would affect — cards in changed stages, cards whose agent definition or binding changes, a declaration the change makes stale, an admitted advance whose destination was already captured, and an advance whose placement the change would block. It shows that review before asking for approval, and states what it inspected, validated, or exercised; a validation pass or a layout measurement is not a claim that a stage will run.
+
+Applying saves exactly the reviewed document in one local change. When the Hub moved after the review, or the candidate does not match the reviewed digest, nothing is saved and the review is repeated; a change is never rebased onto a board the architect did not review. A review is kept for a bounded time and belongs to the conversation that made it. Publishing stays manual, as for every other workflow write.
+
+## Agents and stage conversations
+
+A board declares the agents its stages run with: an `agents` list at the document root, and an optional `agent` on each stage. The `main` agent is always available and cannot be removed; a document that declares none keeps the board default preset and model described in [Presets](presets.md).
+
+```yaml
+agents:
+  - id: main
+    name: Main
+    preset: kanban-workflow-operator
+  - id: designer
+    name: UX Design
+    preset: ux-design
+    model: { provider: anthropic, model: claude-sonnet-5 }
+columns:
+  - id: design
+    label: Design
+    agent: designer
+    on_enter_prompt: |
+      Design the feature and record the result in a shared note.
+      Then read list_allowed_transitions and declare the next stage with set_next_transition.
+```
+
+Each agent carries an `id`, a display `name` used as the conversation tab title, an optional `preset`, and an optional `model`. A stage that names an agent runs its entry instruction in that agent's own conversation; a stage that names none runs in the main conversation. Several stages may name the same agent, and they share one conversation and its history. A scripted or decision stage cannot name an agent. An agent change is a change to the workflow's meaning, not to its layout.
+
+The specialist routes like any agent stage: its instruction asks it to declare the transition, otherwise auto mode or your own move carries the task forward. The host never advances on its own. Its preset must not hide the Kanban product tools it needs to declare that transition and to send a message.
+
+When the agent's preset is not installed on this host, the stage does not start: no conversation is created, the card names the missing preset, and its run action retries once the preset is available. When the preset exists but its model does not, the conversation runs on the main agent's model and then on the deployment default, and the fallback is reported on the card and in the conversation. A conversation keeps the preset it started with.
+
+**Configuration → Boards → Edit → Defaults** lists the board's agents: the main agent first and pinned, with the preset and model controls below it, then every other agent with its identifier, name, preset, and model, plus the actions that add and remove one. The main agent and an agent a stage still names cannot be removed. Saving that surface writes the `agents` section, materializes the effective main-agent choice, and retires the legacy root `agent_preset` and `model` fields; a board migrates the first time you edit its agents or defaults, and no other edit rewrites the document's shape. A stored preset or model the host does not offer is presented as unavailable and is never rewritten. [Conversations](conversations.md) describes the surface the specialist works in and [Agent tools](agent-tools.md) the tools it uses.
+
+A workflow document that declares agents requires a build that understands the section. An older installation blocks that board with its validation problem rather than dropping the fields, so every installation on a team must be updated before such a board is published.
 
 ## Decision gates
 
@@ -107,7 +145,11 @@ columns:
           to: released
 ```
 
-A task in the gate stays in its stage until the person answers. The card presents the awaiting-input tint, a **Decision needed** mark, and a status line; the drawer presents the gate above its sections, in every section and without requiring a conversation. Select one option, optionally add an **Observation** (up to 776 characters), and activate **Confirm choice**; selecting alone does nothing.
+A task in the gate stays in its stage until the person answers. The card presents the awaiting-input tint, a **Decision needed** mark, and a status line. The gate is presented above the composer of every conversation of the task, in the task drawer and in the main chat, the same place a structured question waits; a conversation that belongs to no task, and a task with no conversation open, present no gate. When a question round is waiting in the same conversation, the gate sits above it.
+
+The gate is titled **Decision needed**, or **Confirmation needed** when the stage authors a single option. Select one option, optionally add an **Observation** (up to 776 characters), and activate **Confirm choice**; selecting alone does nothing. Collapsing the gate keeps its header above the composer and preserves what you entered.
+
+The gate keeps its header, its confirm action, and the composer reachable and scrolls its content when the conversation is short; a refusal is presented beside **Confirm choice**, so a scrolled body cannot hide why the task did not move. The answer belongs to the task, so every open conversation presents the same choice while it counts, and a new decision stage starts unanswered.
 
 Confirming opens a cancelable five-second window on the card and in the panel. The task moves only when the window closes; **Cancel**, a reload, or closing the app applies nothing and leaves the gate waiting. The choice moves the task to the option's destination and records it in **History** with the option and the observation. When the destination authors an instruction, that instruction is sent with the choice as its reason, reading `Decision: <title>` and the observation; a scripted destination starts its own execution instead.
 
@@ -186,9 +228,8 @@ Cards stay clickable and keyboard reachable: activating one opens the task drawe
 
 **Import workflows** reads such a document and states, for every workflow it carries, what it would do here: create a board, replace an existing one, add a copy, be skipped, or be blocked with the reason. A file that is not gzip, not JSON, written by a newer plugin, or larger than 4 MB is refused as soon as it is chosen. Reading a file writes nothing.
 
-A name the Hub already holds is a conflict. Settle every conflict with one shared choice — **Replace**, **Create a copy**, or **Skip** — and override any single one. A copy is proposed a free name like `Delivery (imported)`, then `Delivery (imported 2)`, and the name stays editable; an emptied name, a name another board holds, and two copies sharing a name each keep **Import** unavailable. **Import** applies at once, with no second confirmation.
+A name the Hub already holds is a conflict. Settle every conflict with one shared choice — **Replace**, **Create a copy**, or **Skip** — and override any single one. A copy is proposed a free name like `Delivery (imported)`, then `Delivery (imported 2)`, and the name stays editable; an emptied name, a name another board holds, and two copies sharing a name each keep **Import** unavailable. **Import** applies at once, with no second confirmation. When a project no imported board names any more cannot be cleaned up afterwards, the report still lists the boards that landed and states the cleanup problem beside them.
 
 Replacing a board's workflow keeps every card in the stage it occupies. A stage the incoming document renamed keeps its cards when the incoming stage carries the same stage identity. A stage that truly disappeared blocks that board, and the report names the stage and how many cards it holds; every other board is still applied. An import is therefore not atomic: the result lists each entry as created, replaced, skipped, or failed, and the list behind the dialog already reflects what landed.
 
-The document carries each board's name, exact authored workflow YAML, recorded default-preset choice, project scope, and local stage identities. Tasks, notes, conversations, worktrees, project registrations, schedules, relations, and Hub settings are never carried. A project scope entry that names a project the destination Hub does not hold is dropped and reported, and a scope that loses every entry accepts every project of the destination Hub.
-
+The document carries each board's name, exact authored workflow YAML, recorded default-preset choice, project scope, and local stage identities. Tasks, notes, conversations, worktrees, project registrations, schedules, relations, and Hub settings are never carried. An imported project scope is kept exactly as the document states it: an identity the destination Hub does not answer becomes a placeholder awaiting adoption in **Configuration → Projects**, and the read names each one, so an exported scope survives the trip. [Team sharing](team-sharing.md) owns how a received identity is answered.

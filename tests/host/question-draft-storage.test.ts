@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Context } from '@deepseek-ai/cordis';
-import { openQuestionStorage, QuestionDraftSessionRecordSchema, type QuestionDraftSessionRecord } from '../../src/host/question-storage.js';
+import { openQuestionStorage, QuestionDraftSessionRecordSchema, QuestionRevisionSessionRecordSchema, type QuestionDraftSessionRecord } from '../../src/host/question-storage.js';
 
 interface FakeSpec { name: string; version: number; layout?: string; tables: Record<string, unknown> }
 
@@ -67,9 +67,10 @@ describe('conversation question draft storage', () => {
     expect(facility.specs.map(spec => ({ name: spec.name, version: spec.version, layout: spec.layout }))).toEqual([
       { name: 'kanban_questions', version: 1, layout: 'per-record' },
       { name: 'kanban_question_drafts', version: 1, layout: 'per-record' },
+      { name: 'kanban_question_revisions', version: 1, layout: 'per-record' },
     ]);
     await opened.close();
-    expect(facility.closed).toEqual(['kanban_questions', 'kanban_question_drafts']);
+    expect(facility.closed).toEqual(['kanban_questions', 'kanban_question_drafts', 'kanban_question_revisions']);
   });
 
   it('round-trips, lists, and removes one conversation draft record', async () => {
@@ -91,6 +92,24 @@ describe('conversation question draft storage', () => {
     const second = await openQuestionStorage({ storageDomain: facility } as unknown as Context);
     expect(second.drafts.load('t')?.sessionId).toBe('t');
     await second.close();
+  });
+
+  it('round-trips one conversation revision attempt record and rejects a malformed one', async () => {
+    const facility = fakeFacility();
+    const opened = await openQuestionStorage({ storageDomain: facility } as unknown as Context);
+    const attempt = {
+      version: 1 as const,
+      sessionId: 's',
+      attempts: [{ roundId: 'round-1', questionId: 'question:call-1', requestId: 'request-1', admitted: true, createdAt: '2026-11-12T10:00:00.000Z' }],
+      updatedAt: '2026-11-12T10:00:00.000Z',
+    };
+    expect(opened.revisions.load('s')).toBeUndefined();
+    await opened.revisions.save('s', attempt);
+    expect(opened.revisions.load('s')).toEqual(attempt);
+    expect(() => QuestionRevisionSessionRecordSchema.parse({ version: 1, sessionId: 'bad', attempts: [{ roundId: 'round-1' }], updatedAt: 'now' })).toThrow();
+    expect(await opened.revisions.remove('s')).toBe(true);
+    expect(opened.revisions.load('s')).toBeUndefined();
+    await opened.close();
   });
 
   it('removes a conversation projection record without touching its drafts', async () => {

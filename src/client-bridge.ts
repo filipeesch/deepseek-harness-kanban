@@ -8,7 +8,9 @@ import { mergeSnapshotFrame, type MergedHostSnapshot } from './client/snapshot-m
 import { ConversationReadState } from './client/conversation-read-state.js';
 import type { KeyValueStorage } from './client/key-value-storage.js';
 import type { KanbanRemote } from './remote.js';
-import type { ClientApi, Command, HostSnapshot, KanbanSnapshot, Outcome, Problem, QuestionFeedFrame, QuestionRound, SharingCommand, SnapshotRequest, WorkflowExportRequest, WorkflowImportReadRequest } from './shared/types.js';
+import type { ClientApi, Command, HostSnapshot, KanbanSnapshot, Outcome, Problem, QuestionDraftContent, QuestionFeedFrame, QuestionPageVersion, QuestionRound, SharingCommand, SnapshotRequest, WorkflowExportRequest, WorkflowImportReadRequest } from './shared/types.js';
+import type { RevisionReason } from './shared/question-revision.js';
+import type { QuestionAnswerContent } from './remote.js';
 import { QuestionRoundCache, type QuestionRoundView } from './client/question-round-cache.js';
 import { QuestionDraftState, type QuestionDraftPort } from './client/question-draft-state.js';
 import { asProblem } from './client/problem.js';
@@ -69,6 +71,7 @@ export class ClientBridge {
     this.questions = new QuestionRoundCache({
       feed: { open: (sessionId, onFrame, onError) => this.openQuestionFeed(sessionId, onFrame, onError) },
       dismissal: { dismiss: async (sessionId, roundId) => unwrap(await this.remote.kanban.dismissQuestions({ sessionId, roundId })) },
+      answerer: { answer: async (sessionId, roundId) => unwrap(await this.remote.kanban.answerQuestionRound({ sessionId, roundId })) },
     });
     this.questionsView = this.questions.view;
     this.control = this.makeControl();
@@ -262,15 +265,59 @@ export class ClientBridge {
   settleSubmission(id: string): void {
     if (!this.disposed) this.questions.settle(id);
   }
-  /** Dismiss the displayed round and every other unresolved round in that conversation. */
+  /** Record that a round's own answer was admitted, so it leaves the stack for good. */
+  async answerQuestions(sessionId: string, roundId: string): Promise<readonly QuestionRound[]> {
+    if (this.disposed) return [];
+    let remaining: readonly QuestionRound[];
+    try {
+      remaining = await this.questions.answer(sessionId, roundId);
+    } catch (error) {
+      // The reply is already admitted; keep the retry with the conversation even if the
+      // dock unmounts before the rejection reaches it.
+      this.questions.noteRetirementFailure(sessionId, roundId, error instanceof Error ? error.message : String(error));
+      throw error;
+    }
+    this.questions.clearRetirementFailure(roundId);
+    // The round is retired, so its draft can never be restored or submitted again.
+    this.draftState.retire([roundId]);
+    return remaining;
+  }
+  /** Record a failed retirement with the conversation, so its dock can offer a retry. */
+  noteRetirementFailure(sessionId: string, roundId: string, message: string): void {
+    if (!this.disposed) this.questions.noteRetirementFailure(sessionId, roundId, message);
+  }
+  /** Drop a failed retirement once the same round retired. */
+  clearRetirementFailure(roundId: string): void {
+    if (!this.disposed) this.questions.clearRetirementFailure(roundId);
+  }
+  /**
+   * Admit one revision request through the host.
+   *
+   * The host validates the open round and page, persists the latest draft and a durable
+   * attempt, and only then sends the ordinary message. Resolving means the attempt is
+   * durable, so a reload before the native queue consumes it still shows the wait.
+   */
+  /**
+   * Admit one structured answer through the host, which decides before the native prompt
+   * is sent and then records the answer. The returned rounds exclude the retired one.
+   */
+  async admitQuestionAnswer(request: { sessionId: string; roundId: string; content: QuestionAnswerContent; pageVersions: readonly QuestionPageVersion[] }): Promise<readonly QuestionRound[]> {
+    if (this.disposed) throw new Error('The Kanban client is not available.');
+    return unwrap(await this.remote.kanban.admitQuestionAnswer(request));
+  }
+  async requestQuestionRevision(request: { sessionId: string; roundId: string; questionId: string; reason: RevisionReason; draft: QuestionDraftContent }): Promise<string> {
+    if (this.disposed) throw new Error('The Kanban client is not available.');
+    // The page call identity belongs to the form's presentation, not to the host contract.
+    const wire = { sessionId: request.sessionId, roundId: request.roundId, questionId: request.questionId, reason: request.reason, draft: request.draft };
+    return unwrap(await this.remote.kanban.requestQuestionRevision(wire)).requestId;
+  }
+  /** Dismiss the displayed round and leave every other unresolved round in the stack. */
   async dismissQuestions(sessionId: string, roundId: string): Promise<readonly QuestionRound[]> {
     if (this.disposed) return [];
     const remaining = await this.questions.dismiss(sessionId, roundId);
-    // A successful dismissal retires every unresolved round, but a stale target only
-    // retires the displayed one; keep exactly the rounds the cache still presents so a
-    // newer round's draft survives.
-    const live = this.questions.view.getSnapshot().rounds.filter(round => round.sessionId === sessionId).map(round => round.id);
-    this.draftState.retainSession(sessionId, live);
+    // Only the dismissed round's draft retires; every other round keeps its draft, even
+    // one the feed delivered while the command was in flight.
+    this.draftState.retire([roundId]);
     return remaining;
   }
 

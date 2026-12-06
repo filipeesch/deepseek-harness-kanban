@@ -1,0 +1,13 @@
+.drawer-shell { margin-left: auto; min-height: 100vh; box-sizing: border-box; }
+.conversation-panel { min-height: 395px; }
+.message { align-self: flex-start; }
+.composer { margin-top: auto; }
+.conversation-tabs { width: 100%; padding: 8px 12px 0; box-sizing: border-box; background-color: var(--dsx-color-toolbar); overflow: auto; }
+.visual-toolbar { min-width: 0; }
+.visual-strip { overflow: auto; min-width: 0; flex-grow: 1; }
+.visual-tab { white-space: nowrap; min-height: 34px; padding: 0 12px; }
+.visual-tab-group { flex-shrink: 0; }
+.active-tab-indicator { height: 2px; background-color: var(--dsx-color-selection); }
+.ring-ink { padding: 2px; flex-shrink: 0; }
+.ring-fill { width: 5px; height: 5px; }
+.fixed-action { flex-shrink: 0; }

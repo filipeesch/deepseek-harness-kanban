@@ -2,7 +2,7 @@ import type { QuestionRound } from '../shared/types.js';
 
 /** One scripted answer to "may this form submit right now, and why not?". */
 export type SubmitState =
-  | { kind: 'blocked'; reason: 'invalid' | 'awaiting-turn' }
+  | { kind: 'blocked'; reason: 'invalid' | 'awaiting-turn' | 'revising' }
   | { kind: 'ready' }
   | { kind: 'submitting' }
   | { kind: 'failed'; message: string };
@@ -12,12 +12,15 @@ export interface SubmitStateInput {
   answersValid: boolean;
   busy: boolean;
   error: string | null;
+  /** Whether this round is waiting for the agent to publish an accepted revision. */
+  revisionPending?: boolean;
 }
 
-/** Busy wins, then invalid answers, then the turn-completion gate, then a stale admission error. */
+/** Busy wins, then invalid answers, then the revision gate, then the turn-completion gate, then a stale admission error. */
 export function submitState(input: SubmitStateInput): SubmitState {
   if (input.busy) return { kind: 'submitting' };
   if (!input.answersValid) return { kind: 'blocked', reason: 'invalid' };
+  if (input.revisionPending) return { kind: 'blocked', reason: 'revising' };
   if (!input.complete) return { kind: 'blocked', reason: 'awaiting-turn' };
   if (input.error) return { kind: 'failed', message: input.error };
   return { kind: 'ready' };
@@ -35,18 +38,15 @@ function compareRounds(left: QuestionRound, right: QuestionRound): number {
 }
 
 /**
- * The one round the composer dock shows. A rolled-back round wins so its retry is
- * visible, then an in-flight submitted round so its mounted form keeps the draft;
- * otherwise the newest unresolved round wins.
+ * Every round the composer dock must present, oldest first.
+ *
+ * The dock stacks all of them, so a round that arrives while another waits can never
+ * hide the earlier one. An in-flight submitted round is still returned until the feed
+ * confirms its retirement, which is what keeps its mounted form and draft alive for a
+ * rollback. A retired round stays out of the stack.
  */
-export function selectActiveRound(
-  rounds: readonly QuestionRound[],
-  sessionId: string,
-  isSubmitted: (roundId: string) => boolean,
-  focusedRoundId?: string,
-): QuestionRound | undefined {
-  const candidates = rounds.filter(round => round.sessionId === sessionId && !round.answered && round.pages.length > 0).sort(compareRounds);
-  const focused = focusedRoundId === undefined ? undefined : candidates.find(round => round.id === focusedRoundId);
-  if (focused) return focused;
-  return candidates.findLast(round => isSubmitted(round.id)) ?? candidates.at(-1);
+export function selectVisibleRounds(rounds: readonly QuestionRound[], sessionId: string): readonly QuestionRound[] {
+  return rounds
+    .filter(round => round.sessionId === sessionId && !round.answered && round.pages.length > 0)
+    .sort(compareRounds);
 }

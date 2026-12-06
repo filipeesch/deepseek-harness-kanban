@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { KanbanSnapshot, Task } from '../../src/shared/types.js';
 import { DrawerNavigationCoordinator, type DrawerNavigationPorts } from '../../src/client/drawer-navigation-coordinator.js';
-import { createBoardPageState, taskPageState } from '../../src/client/page-state.js';
+import { createBoardPageState, noteDrawerOpen, noteSelectionIntent, taskPageState } from '../../src/client/page-state.js';
 import type { DrawerSessionList } from '../../src/client/drawer-navigation.js';
 import { conversationOf } from '../../src/client/drawer-view.js';
+import { deferred } from './helpers.js';
 
 function task(overrides: Partial<Task> = {}): Task {
   return { id: 't1', title: 'Task', description: '', projectId: 'p1', columnId: 'c1', position: 1, sessionIds: ['s1', 's2'], closedSessionIds: [], effectiveCwd: '/repo', worktree: null, operation: null, createdAt: 'now', updatedAt: 'now', ...overrides };
@@ -320,6 +321,61 @@ describe('drawer navigation coordinator', () => {
     expect(f.page().claim).toBeNull();
   });
 
+  it('keeps a newer tab selection when a delayed classification completes', async () => {
+    const pending: Array<() => void> = [];
+    const f = harness({
+      tasks: [task({ sessionIds: ['s1', 's2', 's3'] })],
+      rows: {},
+      refresh: () => new Promise<void>(resolve => { pending.push(resolve); }),
+    });
+    f.navigate(null);
+    // The catalog is still refreshing when the person selects another conversation.
+    f.page().view = { kind: 'conversation', sessionId: 's2', selectionRequired: false };
+    noteSelectionIntent(f.page());
+    f.setRows({ s3: main });
+    pending[0]?.();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(f.page().view).toEqual({ kind: 'conversation', sessionId: 's2', selectionRequired: false });
+    expect(f.panelSelections).toEqual([]);
+  });
+
+  it('keeps a newer tab selection when a delayed fork classification completes', async () => {
+    const pending: Array<() => void> = [];
+    const f = harness({ rows: { s1: {}, fresh: main }, refresh: () => new Promise<void>(resolve => { pending.push(resolve); }) });
+    f.page().view = { kind: 'conversation', sessionId: 's1', selectionRequired: false };
+    f.navigate(null);
+    // The person moves on before the catalog reveals the branch lineage.
+    f.page().view = { kind: 'conversation', sessionId: 's2', selectionRequired: false };
+    noteSelectionIntent(f.page());
+    f.setRows({ s1: {}, fresh: { ...main, parentId: 's1' } });
+    pending[0]?.();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(f.page().view).toEqual({ kind: 'conversation', sessionId: 's2', selectionRequired: false });
+    expect(f.page().claim).toBeNull();
+    expect(f.panelSelections).toEqual([]);
+    expect(f.attachFork).not.toHaveBeenCalled();
+  });
+
+  it('does not retarget a drawer opened after the branch action began', async () => {
+    let resolveAttach: ((snapshot: KanbanSnapshot) => void) | undefined;
+    const f = harness({
+      rows: { s1: {}, fresh: main },
+      refresh: async () => {},
+      attach: () => new Promise(resolve => { resolveAttach = resolve; }),
+    });
+    f.page().view = { kind: 'conversation', sessionId: 's1', selectionRequired: false };
+    f.navigate(null);
+    await vi.waitFor(() => expect(f.attachFork).toHaveBeenCalled());
+    // The drawer closes and reopens on the same conversation while the host works: that
+    // is a new drawer lifetime, so the older attach no longer decides its tab.
+    noteDrawerOpen(f.page());
+    resolveAttach?.(snapshotOf([task({ id: 't1', sessionIds: ['s1', 's2', 'fresh'] })]));
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(f.page().view).toEqual({ kind: 'conversation', sessionId: 's1', selectionRequired: false });
+    expect(f.page().claim).toBeNull();
+    expect(f.panelSelections).toEqual([]);
+  });
+
   it('exposes a change count to subscribed surfaces', () => {
     const f = harness({ rows: { s2: main } });
     const listener = vi.fn();
@@ -330,5 +386,233 @@ describe('drawer navigation coordinator', () => {
     dispose();
     f.navigate(null);
     expect(f.coordinator.getSnapshot()).toBeGreaterThan(version);
+  });
+});
+
+describe('overlapping fork claims', () => {
+  const attachOf = (first: { promise: Promise<KanbanSnapshot> }, second: { promise: Promise<KanbanSnapshot> }) =>
+    (_taskId: string, _parent: string, sessionId: string): Promise<KanbanSnapshot> => sessionId === 'a' ? first.promise : second.promise;
+
+  function requestTwoForks(f: ReturnType<typeof harness>) {
+    f.page().view = { kind: 'conversation', sessionId: 's1', selectionRequired: false };
+    f.navigate(null);
+    f.setRows({ s1: {}, a: {}, b: { ...main, parentId: 's1' } });
+    f.navigate(null);
+  }
+
+  it('lets the later fork take the selection when it completes first', async () => {
+    const first = deferred<KanbanSnapshot>();
+    const second = deferred<KanbanSnapshot>();
+    const f = harness({ rows: { s1: {}, a: { ...main, parentId: 's1' } }, refresh: async () => {}, attach: attachOf(first, second) });
+    requestTwoForks(f);
+    await vi.waitFor(() => expect(f.attachFork).toHaveBeenCalledTimes(2));
+    expect(f.attachFork.mock.calls.map(call => call[2])).toEqual(['a', 'b']);
+    expect(f.page().claim).toEqual({ sessionId: 'b' });
+
+    // The older request completes first: the newer navigation keeps the claim.
+    first.resolve(snapshotOf([task({ id: 't1', sessionIds: ['s1', 'a'] })]));
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(conversationOf(f.page().view)).toBe('s1');
+    expect(f.page().claim).toEqual({ sessionId: 'b' });
+
+    second.resolve(snapshotOf([task({ id: 't1', sessionIds: ['s1', 'a', 'b'] })]));
+    await vi.waitFor(() => expect(conversationOf(f.page().view)).toBe('b'));
+    expect(f.page().claim).toBeNull();
+  });
+
+  it('keeps the later fork selected when the older one completes last', async () => {
+    const first = deferred<KanbanSnapshot>();
+    const second = deferred<KanbanSnapshot>();
+    const f = harness({ rows: { s1: {}, a: { ...main, parentId: 's1' } }, refresh: async () => {}, attach: attachOf(first, second) });
+    requestTwoForks(f);
+    await vi.waitFor(() => expect(f.attachFork).toHaveBeenCalledTimes(2));
+
+    second.resolve(snapshotOf([task({ id: 't1', sessionIds: ['s1', 'a', 'b'] })]));
+    await vi.waitFor(() => expect(conversationOf(f.page().view)).toBe('b'));
+    expect(f.page().claim).toBeNull();
+
+    first.resolve(snapshotOf([task({ id: 't1', sessionIds: ['s1', 'a'] })]));
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(conversationOf(f.page().view)).toBe('b');
+    expect(f.page().claim).toBeNull();
+  });
+
+  it('keeps the newer claim error when the older request fails afterwards', async () => {
+    const first = deferred<KanbanSnapshot>();
+    const second = deferred<KanbanSnapshot>();
+    const f = harness({ rows: { s1: {}, a: { ...main, parentId: 's1' } }, refresh: async () => {}, attach: attachOf(first, second) });
+    requestTwoForks(f);
+    await vi.waitFor(() => expect(f.attachFork).toHaveBeenCalledTimes(2));
+
+    second.reject({ code: 'TASK_BUSY', message: 'The later branch could not be attached yet.' });
+    await vi.waitFor(() => expect(f.page().claim?.error ?? '').toContain('later branch'));
+    expect(f.page().claim?.sessionId).toBe('b');
+
+    first.reject({ code: 'TASK_BUSY', message: 'The older branch could not be attached yet.' });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(f.page().claim?.sessionId).toBe('b');
+    expect(f.page().claim?.error ?? '').toContain('later branch');
+    expect(f.page().claim?.error ?? '').not.toContain('older branch');
+  });
+});
+
+describe('host panel departure during a fork', () => {
+  const cases = (['recognized', 'unproven'] as const).flatMap(kind =>
+    (['success', 'failure'] as const).flatMap(outcome =>
+      (['plugins', 'same main chat'] as const).map(destination => ({ kind, outcome, destination }))));
+
+  it.each(cases)('keeps the $kind fork $outcome from changing the drawer after moving to $destination', async ({ kind, outcome, destination }) => {
+    const attach = deferred<KanbanSnapshot>();
+    const rows = { a: kind === 'recognized' ? { ...main, parentId: 's1' } : main };
+    const f = harness({ rows, attach: () => attach.promise });
+    f.page().view = { kind: 'conversation', sessionId: 's1', selectionRequired: false };
+    f.navigate(null);
+    await vi.waitFor(() => expect(f.attachFork).toHaveBeenCalledWith('t1', 's1', 'a'));
+    expect(f.panel()).toBe(kind === 'recognized' ? 'kanban' : null);
+    expect(f.page().claim).toEqual(kind === 'recognized' ? { sessionId: 'a' } : null);
+
+    f.navigate('plugins');
+    if (destination === 'same main chat') f.navigate(null);
+    expect(f.pageState.selectedTaskId).toBe('t1');
+    if (outcome === 'success') attach.resolve(snapshotOf([task({ sessionIds: ['s1', 's2', 'a'] })]));
+    else attach.reject({ code: 'TASK_BUSY', message: 'A late attachment failure.' });
+    await attach.promise.catch(() => undefined);
+
+    expect(f.panel()).toBe(destination === 'plugins' ? 'plugins' : null);
+    expect(f.panelSelections).toEqual([]);
+    expect(conversationOf(f.page().view)).toBe('s1');
+    expect(f.page().claim).toBeNull();
+    expect(f.attachFork).toHaveBeenCalledOnce();
+  });
+});
+
+describe('repeat and departed claims', () => {
+  it('shares one attachment for a repeated fork and keeps the newer claim pending', async () => {
+    const attach = deferred<KanbanSnapshot>();
+    const f = harness({ rows: { s1: {}, a: { ...main, parentId: 's1' } }, refresh: async () => {}, attach: () => attach.promise });
+    f.page().view = { kind: 'conversation', sessionId: 's1', selectionRequired: false };
+    f.navigate(null);
+    // The person navigates to the same fork again while the first attachment is pending.
+    f.navigate(null);
+    await vi.waitFor(() => expect(f.attachFork).toHaveBeenCalledTimes(1));
+    expect(f.page().claim).toEqual({ sessionId: 'a' });
+
+    attach.resolve(snapshotOf([task({ id: 't1', sessionIds: ['s1', 'a'] })]));
+    await vi.waitFor(() => expect(conversationOf(f.page().view)).toBe('a'));
+    expect(f.page().claim).toBeNull();
+    // The admitted operation is shared, not attached twice.
+    expect(f.attachFork).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports one failure for a repeated fork without re-creating an older notice', async () => {
+    const attach = deferred<KanbanSnapshot>();
+    const f = harness({ rows: { s1: {}, a: { ...main, parentId: 's1' } }, refresh: async () => {}, attach: () => attach.promise });
+    f.page().view = { kind: 'conversation', sessionId: 's1', selectionRequired: false };
+    f.navigate(null);
+    f.navigate(null);
+    await vi.waitFor(() => expect(f.attachFork).toHaveBeenCalledTimes(1));
+
+    attach.reject({ code: 'TASK_BUSY', message: 'The branch could not be attached yet.' });
+    await vi.waitFor(() => expect(f.page().claim?.error ?? '').toContain('could not be attached'));
+    expect(f.page().claim?.sessionId).toBe('a');
+    expect(conversationOf(f.page().view)).toBe('s1');
+  });
+
+  it('does not retarget a task whose drawer was replaced by another task', async () => {
+    const attach = deferred<KanbanSnapshot>();
+    const f = harness({
+      tasks: [task(), task({ id: 't2', title: 'Second task' })],
+      rows: { s1: {}, a: main },
+      refresh: async () => {},
+      attach: () => attach.promise,
+    });
+    f.page().view = { kind: 'conversation', sessionId: 's1', selectionRequired: false };
+    f.navigate(null);
+    await vi.waitFor(() => expect(f.attachFork).toHaveBeenCalled());
+    // The person opens another task's drawer; the proof that was already admitted finishes.
+    f.pageState.selectedTaskId = 't2';
+
+    attach.resolve(snapshotOf([task({ id: 't1', sessionIds: ['s1', 'a'] }), task({ id: 't2', title: 'Second task' })]));
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(conversationOf(f.page().view)).toBe('s1');
+    expect(f.panelSelections).toEqual([]);
+    expect(f.attachFork).toHaveBeenCalledOnce();
+  });
+
+  it('does not present a departed proof failure or move the panel', async () => {
+    const attach = deferred<KanbanSnapshot>();
+    const f = harness({
+      tasks: [task(), task({ id: 't2', title: 'Second task' })],
+      rows: { s1: {}, a: main },
+      refresh: async () => {},
+      attach: () => attach.promise,
+    });
+    f.page().view = { kind: 'conversation', sessionId: 's1', selectionRequired: false };
+    f.navigate(null);
+    await vi.waitFor(() => expect(f.attachFork).toHaveBeenCalled());
+    f.pageState.selectedTaskId = 't2';
+
+    attach.reject({ code: 'TASK_BUSY', message: 'The branch could not be attached yet.' });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(f.page().claim).toBeNull();
+    expect(conversationOf(f.page().view)).toBe('s1');
+    expect(f.panelSelections).toEqual([]);
+  });
+
+  it.each(['success', 'failure'] as const)('retires the departed claim on %s while another task has a pending claim', async outcome => {
+    const first = deferred<KanbanSnapshot>();
+    const second = deferred<KanbanSnapshot>();
+    const a = task();
+    const b = task({ id: 't2', sessionIds: ['s3'] });
+    const f = harness({ tasks: [a, b], rows: { a: { ...main, parentId: 's1' } }, attach: (id) => id === a.id ? first.promise : second.promise });
+    f.page().view = { kind: 'conversation', sessionId: 's1', selectionRequired: false };
+    f.navigate(null);
+    expect(f.page().claim).toEqual({ sessionId: 'a' });
+
+    f.pageState.selectedTaskId = b.id;
+    const currentPage = taskPageState(f.pageState, b.id);
+    currentPage.view = { kind: 'conversation', sessionId: 's3', selectionRequired: false };
+    f.setRows({ b: { ...main, parentId: 's3' } });
+    f.navigate(null);
+    expect(f.attachFork).toHaveBeenCalledTimes(2);
+    expect(currentPage.claim).toEqual({ sessionId: 'b' });
+    f.panelSelections.length = 0;
+
+    if (outcome === 'success') first.resolve(snapshotOf([{ ...a, sessionIds: [...a.sessionIds, 'a'] }, b]));
+    else first.reject(new Error('The departed attachment failed.'));
+    await vi.waitFor(() => expect(f.page().claim).toBeNull());
+    expect(conversationOf(f.page().view)).toBe('s1');
+    expect(currentPage.claim).toEqual({ sessionId: 'b' });
+    expect(conversationOf(currentPage.view)).toBe('s3');
+    expect(f.panelSelections).toEqual([]);
+
+    second.resolve(snapshotOf([a, { ...b, sessionIds: ['s3', 'b'] }]));
+    await vi.waitFor(() => expect(conversationOf(currentPage.view)).toBe('b'));
+    expect(currentPage.claim).toBeNull();
+  });
+
+  it('settles an admitted fork without presenting it after the drawer departs', async () => {
+    const attach = deferred<KanbanSnapshot>();
+    const f = harness({
+      tasks: [task(), task({ id: 't2', title: 'Second task' })],
+      rows: { s1: {}, a: { ...main, parentId: 's1' } },
+      refresh: async () => {},
+      attach: () => attach.promise,
+    });
+    f.page().view = { kind: 'conversation', sessionId: 's1', selectionRequired: false };
+    f.navigate(null);
+    await vi.waitFor(() => expect(f.attachFork).toHaveBeenCalled());
+    expect(f.page().claim).toEqual({ sessionId: 'a' });
+    // The admission restored the panel already; only a restoration after departure counts.
+    f.panelSelections.length = 0;
+    f.pageState.selectedTaskId = 't2';
+
+    attach.resolve(snapshotOf([task({ id: 't1', sessionIds: ['s1', 'a'] }), task({ id: 't2', title: 'Second task' })]));
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(conversationOf(f.page().view)).toBe('s1');
+    // The admitted request retires its own pending claim; it presents nothing.
+    expect(f.page().claim).toBeNull();
+    expect(f.panelSelections).toEqual([]);
+    expect(f.attachFork).toHaveBeenCalledOnce();
   });
 });

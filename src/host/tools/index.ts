@@ -16,6 +16,8 @@ import { autoModeTools } from './auto-mode.js';
 import { teamFileTools } from './team-files.js';
 import { messageTools } from './messages.js';
 import { authoringTools } from './authoring.js';
+import { agentTools } from './agents.js';
+import { batchTools } from './batch.js';
 import { scriptedTools } from './scripted.js';
 import { validationTools } from './validation.js';
 import { sharingTools } from './sharing.js';
@@ -51,6 +53,8 @@ export function productToolDefinitions(app:KanbanApp,boards:BoardAdministration=
   ...noteTools(app),
   ...boardTools(app,boards),
   ...authoringTools(app,boards),
+  ...agentTools(app,boards),
+  ...batchTools(app,boards),
   ...scriptedTools(app),
   ...validationTools(),
   ...sharingTools(app),
@@ -61,7 +65,10 @@ export function productToolDefinitions(app:KanbanApp,boards:BoardAdministration=
   ...teamFileTools(app),
   ...(messaging===undefined?[]:messageTools(messaging)),
   ...(extras.plans===undefined?[]:planTools({source:app,plans:extras.plans,origin:extras.sessionOrigin??(()=>undefined),parentOf:extras.sessionParent??(()=>undefined)})),
-  ...questionTools(),
+  // A replacement is accepted only for a page whose round is waiting for the agent to
+  // revise it, so the tool reads the live conversation projection instead of trusting
+  // the caller's question identity.
+  ...questionTools({ open: sessionId => app.openQuestionRevisions(sessionId), callTurn: (sessionId, callId) => app.questionCallTurn(sessionId, callId) }),
  ];
 }
 
@@ -73,7 +80,7 @@ export const PROJECT_PLANNER_PRESET='kanban-project-planner';
 
 /** The tools only the workflow architect sees; every other agent never receives them. */
 export const WORKFLOW_DESIGN_TOOLS:readonly string[]=[
- 'get_board_yaml','get_stage','set_stage_prompt','set_stage_routes','set_stage_script','set_stage_decision','set_layout','add_stage','remove_stage','get_script_execution','test_script','validate_workflow','diff_published_board',
+ 'get_board_yaml','get_stage','set_stage_prompt','set_stage_routes','set_stage_script','set_stage_decision','set_layout','add_stage','remove_stage','set_agent','remove_agent','set_stage_agent','preview_workflow_batch','apply_workflow_batch','get_script_execution','test_script','validate_workflow','diff_published_board',
  'get_route_stats','render_workflow_diagram','layout_metrics','list_board_revisions','diff_board_revisions','revert_board',
 ];
 

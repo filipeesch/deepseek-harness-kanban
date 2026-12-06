@@ -1,0 +1,37 @@
+<Screen id="drawer" title="Conversation tabs" background="color.canvas" states={{ "main-selected": { tabs: { conversations: "main" }, values: { stage: "review" } }, "review-selected": { tabs: { conversations: "review" }, values: { stage: "review" } } }}>
+  <Box id="drawer-shell" styleClass="drawer-shell" width={{ narrow: "size.narrow", desktop: "size.desktop" }} background="color.surface">
+    <Stack id="drawer-header" direction={{ narrow: "column", desktop: "row" }} padding="spacing.toolbar" gap="spacing.sm" justify="between" align={{ narrow: "stretch", desktop: "center" }}>
+      <Text id="task-title" variant="heading" fontSize="font.size.lg" fontWeight="font.weight.semibold">Improve search filters</Text>
+      <Stack direction="row" align="center" justify="between" gap="spacing.sm">
+        <Text variant="caption" fontSize="font.size.xs" color="color.muted">Conversations</Text>
+        <Select id="stage" label="Stage" options={[{ label: "UX Designer", value: "design" }, { label: "Code Review", value: "review" }]} value="design" />
+      </Stack>
+    </Stack>
+    <Divider />
+    <Box>
+      <Tabs id="conversations" label="Agent conversations" value="design" styleClass="conversation-tabs">
+        <Tab id="main-tab" label="Main" value="main">
+          <Stack id="main-panel" styleClass="conversation-panel" gap="spacing.lg" padding="spacing.md">
+            <Text variant="heading" fontSize="font.size.md">Main</Text>
+            <Box styleClass="message" padding="spacing.toolbar" background="color.soft" radius="radius.md"><Text fontSize="font.size.sm">Keep the current filter choices when the panel reopens.</Text></Box>
+            <TextArea id="main-draft" label="Message" styleClass="composer" rows={2} placeholder="Send a message" value="Also keep the search query when returning." />
+          </Stack>
+        </Tab>
+        <Tab id="design-tab" label="UX Designer  ○" value="design">
+          <Stack id="design-panel" styleClass="conversation-panel" gap="spacing.lg" padding="spacing.md">
+            <Text variant="heading" fontSize="font.size.md">UX Designer</Text>
+            <Box styleClass="message" padding="spacing.toolbar" background="color.soft" radius="radius.md"><Text fontSize="font.size.sm">I’ll check the filter layout at the narrow drawer width.</Text></Box>
+            <TextArea id="design-draft" label="Message" styleClass="composer" rows={2} placeholder="Send a message" />
+          </Stack>
+        </Tab>
+        <Tab id="review-tab" label="Code Review  ○  •" value="review">
+          <Stack id="review-panel" styleClass="conversation-panel" gap="spacing.lg" padding="spacing.md">
+            <Text variant="heading" fontSize="font.size.md">Code Review</Text>
+            <Box styleClass="message" padding="spacing.toolbar" background="color.soft" radius="radius.md"><Text fontSize="font.size.sm">I’m checking that saved filters return in the original order.</Text></Box>
+            <TextArea id="review-draft" label="Message" styleClass="composer" rows={2} placeholder="Send a message" />
+          </Stack>
+        </Tab>
+      </Tabs>
+    </Box>
+  </Box>
+</Screen>

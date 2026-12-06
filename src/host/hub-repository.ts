@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { KanbanError, invariant } from '../shared/errors.js';
-import type { AutoModePause, Board, BoardSettings, ContextOperation, HubRelation, HubSchedule, HubState, HubTask, KanbanMeta, KanbanState, NewTask, Note, OperationRequest, Project, ProjectInput, TaskAttachment, Workflow } from '../shared/types.js';
+import type { AgentModelFallback, AutoModePause, Board, BoardSettings, ContextOperation, HubRelation, HubSchedule, HubState, HubTask, KanbanMeta, KanbanState, NewTask, Note, OperationRequest, Project, ProjectInput, TaskAttachment, Workflow } from '../shared/types.js';
 import { repositoryLane } from './repository-lane.js';
 import type { HubStorage } from '../shared/ports.js';
 import { HubStateSchema, initialHubState, defaultHubState } from '../domain/hub-schema.js';
@@ -572,6 +572,17 @@ export class HubRepository {
     });
   }
 
+  /**
+   * Drop the placeholders no board of the Hub names.
+   *
+   * A cleanup runs after work that already committed, so it must be invisible when it has
+   * nothing to drop: no write, no revision, no notification.
+   */
+  async pruneUncitedPlaceholders(hubId: string): Promise<string[]> {
+    if (operations.uncitedPlaceholders(this.requireHub(hubId)).length === 0) return [];
+    return this.transact(hubId, draft => operations.pruneUncitedPlaceholders(draft, this.deps()));
+  }
+
   /** Resolve an uncertain exceptional finalization without guessing whether storage committed. */
   async reconcileExceptionalFinalization(hubId: string, taskId: string, pendingId: string, exceptionId: string): Promise<'prepared' | 'finalized'> {
     return this.mutate(async () => {
@@ -665,6 +676,11 @@ export class HubStore {
   async deleteProject(projectId: string, expectedRevision?: number): Promise<Project> {
     return this.transact(draft => operations.deleteProject(draft, projectId, this.deps()), expectedRevision);
   }
+  /** Acknowledge a received identity without a project, or restore it. */
+  async dismissProject(projectId: string, dismissed: boolean, expectedRevision?: number): Promise<Project> {
+    return this.transact(draft => operations.dismissProject(draft, projectId, dismissed, this.deps()), expectedRevision);
+  }
+
   async setProjectWorkspace(projectId: string, workspaceId: string, owned: boolean): Promise<Project> {
     return this.transact(draft => operations.setProjectWorkspace(draft, projectId, workspaceId, owned, this.deps()));
   }
@@ -749,8 +765,8 @@ export class HubStore {
   async recordTransition(taskId: string, columnId: string | undefined, reason: unknown, parameters?: unknown): Promise<HubTask> {
     return this.transact(draft => operations.recordTransition(draft, taskId, columnId, reason, parameters, this.deps()));
   }
-  async addSession(taskId: string, sessionId: string, expectedEffectiveCwd?: string): Promise<HubTask> {
-    return this.transact(draft => operations.addSession(draft, taskId, sessionId, this.deps(), expectedEffectiveCwd));
+  async addSession(taskId: string, sessionId: string, expectedEffectiveCwd?: string, agent?: string, fallback?: AgentModelFallback): Promise<HubTask> {
+    return this.transact(draft => operations.addSession(draft, taskId, sessionId, this.deps(), expectedEffectiveCwd, agent, fallback));
   }
   async closeSession(taskId: string, sessionId: string): Promise<HubTask> {
     return this.transact(draft => operations.closeSession(draft, taskId, sessionId, this.deps()));
@@ -758,6 +774,7 @@ export class HubStore {
   async reopenSession(taskId: string, sessionId: string): Promise<HubTask> {
     return this.transact(draft => operations.reopenSession(draft, taskId, sessionId, this.deps()));
   }
+
   async saveNote(taskId: string, input: NoteInput): Promise<Note> {
     return this.transact(draft => operations.saveNote(draft, taskId, input, this.deps()));
   }

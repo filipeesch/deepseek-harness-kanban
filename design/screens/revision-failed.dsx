@@ -1,0 +1,49 @@
+<Screen id="revision-failed" title="Request revision · Original restored" layout="question-revision" background="color.canvas">
+  <Stack styleClass="revision-chat" align="start" gap="spacing.sm">
+    <Box id="request-in-chat" styleClass="revision-message revision-user" background="color.soft" radius="radius.md" padding="spacing.sm">
+      <Text fontSize="font.size.sm">Revise question 1 (More context): What counts as one team?</Text>
+    </Box>
+  </Stack>
+  <Box id="question-dock" styleClass="revision-dock" borderColor="color.border" radius="radius.md" background="color.dock">
+    <Stack styleClass="revision-header" direction="row" justify="between" align="center" gap="spacing.sm" padding="spacing.toolbar">
+      <Text variant="label" fontSize="font.size.xs" fontWeight="font.weight.semibold" color="color.muted">Questions from the agent</Text>
+      <Text id="round-progress" fontSize="font.size.xs" color="color.muted">1 / 4</Text>
+    </Stack>
+    <Divider />
+    <Stack styleClass="revision-notice">
+      <Stack id="round-status" styleClass="revision-status" gap="spacing.xs" padding="spacing.sm" radius="radius.sm" background="color.soft">
+        <Text variant="label" fontSize="font.size.sm" fontWeight="font.weight.semibold">Question 1 wasn’t revised</Text>
+        <Text fontSize="font.size.xs" color="color.muted">Keep answering the original question or try again. Your draft is saved.</Text>
+        <Stack direction="row" align="center" gap="spacing.sm" wrap>
+          <Button id="retry-revision" styleClass="revision-control" size="sm" variant="secondary" onPress={navigate("revision-retry")}>Request revision again</Button>
+        </Stack>
+      </Stack>
+    </Stack>
+    <Stack styleClass="revision-body" gap="spacing.sm" padding="spacing.toolbar">
+      <Stack styleClass="revision-context" gap="spacing.sm">
+        <Text id="page-context" fontSize="font.size.sm" color="color.muted">Start with a small pilot before opening access more widely.</Text>
+        <Divider />
+      </Stack>
+      <Text id="question-heading" variant="heading" fontSize="font.size.md" fontWeight="font.weight.semibold">How many teams should join the pilot?</Text>
+      <Stack gap="spacing.xs">
+        <Radio id="choice-1" styleClass="revision-choice" name="answer" label="One team" value="1" checked />
+        <Radio id="choice-2" styleClass="revision-choice" name="answer" label="Two teams" value="2" />
+        <Radio id="choice-3" styleClass="revision-choice" name="answer" label="Other" value="3" />
+      </Stack>
+      <Box styleClass="revision-answer" borderColor="color.border" padding="spacing.sm" radius="radius.sm" background="color.surface">
+        <Text fontSize="font.size.xs" color="color.muted">Start with one team before expanding.</Text>
+      </Box>
+      <TextArea id="answer-notes" styleClass="revision-notes" label="Notes for this answer" rows={2} value="What counts as one team?" />
+    </Stack>
+    <Divider />
+    <Stack styleClass="revision-footer" direction="row" align="center" wrap gap="spacing.xs" padding="spacing.sm">
+      <Button id="dismiss" styleClass="revision-control" size="sm" variant="ghost">Dismiss</Button>
+      <Button id="attach" styleClass="revision-control" size="sm" variant="ghost">Attach file</Button>
+      <Text id="draft-attachment" styleClass="revision-attach" fontSize="font.size.xs" color="color.muted">pilot-outline.pdf</Text>
+      <Stack styleClass="revision-paging" direction="row" align="center" gap="spacing.sm">
+        <Button id="back" styleClass="revision-control" size="sm" variant="secondary" disabled>Back</Button>
+        <Button id="next" styleClass="revision-control" size="sm" variant="primary">Next</Button>
+      </Stack>
+    </Stack>
+  </Box>
+</Screen>

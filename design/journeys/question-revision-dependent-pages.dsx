@@ -1,0 +1,18 @@
+<Journey id="question-revision-dependent-pages" start="revision-updated" breakpoint="desktop">
+  <ExpectVisible target="page-context" visible={true} />
+  <ExpectVisible target="page-status" visible={true} />
+  <ExpectValue target="answer-notes" value="What counts as one team?" />
+  <Tap target="next" />
+  <ExpectScreen screen="revision-page-two" />
+  <ExpectVisible target="round-status" visible={true} />
+  <ExpectValue target="answer-notes" value="Use the existing project channel." />
+  <Tap target="review-page" />
+  <ExpectScreen screen="revision-page-three" />
+  <ExpectVisible target="page-status" visible={true} />
+  <ExpectValue target="answer-notes" value="Include one week of feedback." />
+  <ExpectVisible target="draft-attachment" visible={true} />
+  <Navigate screen="revision-page-three-answered" />
+  <Tap target="next" />
+  <ExpectScreen screen="revision-submit" />
+  <ExpectValue target="round-notes" value="Share the decision at the next planning session." />
+</Journey>

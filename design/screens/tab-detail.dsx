@@ -1,0 +1,46 @@
+<Screen id="tab-detail" title="Conversation tabs — visual reference" background="color.canvas">
+  <Box id="detail-drawer" styleClass="drawer-shell" width={{ narrow: "size.narrow", desktop: "size.desktop" }} background="color.surface">
+    <Stack id="detail-header" direction={{ narrow: "column", desktop: "row" }} padding="spacing.toolbar" gap="spacing.sm" justify="between" align={{ narrow: "stretch", desktop: "center" }}>
+      <Text variant="heading" fontSize="font.size.lg" fontWeight="font.weight.semibold">Improve search filters</Text>
+      <Stack direction="row" align="center" justify="between" gap="spacing.sm">
+        <Text variant="caption" fontSize="font.size.xs" color="color.muted">Conversations</Text>
+        <Stack direction="row" align="center" gap="spacing.xs">
+          <Text variant="caption" fontSize="font.size.xs" color="color.muted">Current stage:</Text>
+          <Badge id="review-stage-label">Code Review</Badge>
+        </Stack>
+      </Stack>
+    </Stack>
+    <Divider />
+    <Stack id="detail-toolbar" styleClass="visual-toolbar" direction="row" align="center" gap="spacing.sm" padding="spacing.toolbar" background="color.toolbar">
+      <Stack id="tab-strip" styleClass="visual-strip" direction="row" gap="spacing.xs">
+        <Stack id="active-main" styleClass="visual-tab-group" background="color.soft" radius="radius.sm">
+          <Stack styleClass="visual-tab" direction="row" align="center" gap="spacing.sm">
+            <Text variant="label" fontSize="font.size.sm" fontWeight="font.weight.semibold">Main</Text>
+            <Icon name="close" size="size.close" />
+          </Stack>
+          <Box styleClass="active-tab-indicator" />
+        </Stack>
+        <Stack id="design-working" styleClass="visual-tab-group visual-tab" direction="row" align="center" gap="spacing.xs">
+          <Text fontSize="font.size.sm">UX Designer</Text>
+          <Tooltip text="Agent running">
+            <Box id="design-ring" styleClass="ring-ink" background="color.working" radius="radius.pill"><Box styleClass="ring-fill" background="color.toolbar" radius="radius.pill" /></Box>
+          </Tooltip>
+        </Stack>
+        <Stack id="review-working" styleClass="visual-tab-group visual-tab" direction="row" align="center" gap="spacing.xs">
+          <Text fontSize="font.size.sm">Code Review</Text>
+          <Tooltip text="Agent running">
+            <Box id="review-ring" styleClass="ring-ink" background="color.working" radius="radius.pill"><Box styleClass="ring-fill" background="color.toolbar" radius="radius.pill" /></Box>
+          </Tooltip>
+          <Tooltip text="Unread messages"><Box id="unread-dot" width="size.dot" height="size.dot" background="color.unread" radius="radius.pill" /></Tooltip>
+        </Stack>
+      </Stack>
+      <IconButton id="new-conversation" styleClass="fixed-action" icon="plus" label="New conversation" variant="secondary" compact />
+    </Stack>
+    <Divider />
+    <Stack id="detail-main-panel" styleClass="conversation-panel" gap="spacing.lg" padding="spacing.md">
+      <Text variant="heading" fontSize="font.size.md">Main</Text>
+      <Box styleClass="message" padding="spacing.toolbar" background="color.soft" radius="radius.md"><Text fontSize="font.size.sm">Keep the current filter choices when the panel reopens.</Text></Box>
+      <TextArea id="detail-main-draft" label="Message" styleClass="composer" rows={2} placeholder="Send a message" value="Also keep the search query when returning." />
+    </Stack>
+  </Box>
+</Screen>

@@ -110,23 +110,37 @@ export const connectionLayout = z.strictObject({
   from: id, to: id, source: connectionAnchor.optional(), target: connectionAnchor.optional(), segments: z.array(connectionSegment).optional(),
 });
 export const column = z.strictObject({
-  id, key: id.optional(), name: nonempty, description: nonempty.optional(), scripted: scriptedDefinitionSchema.optional(), decision: decisionDefinitionSchema.optional(), onEnterPrompt: z.string().optional(), allowedTransitions: z.array(transitionRule).optional(), position: stagePosition.optional(), size: stageSize.optional(),
+  id, key: id.optional(), name: nonempty, description: nonempty.optional(), agent: id.optional(), scripted: scriptedDefinitionSchema.optional(), decision: decisionDefinitionSchema.optional(), onEnterPrompt: z.string().optional(), allowedTransitions: z.array(transitionRule).optional(), position: stagePosition.optional(), size: stageSize.optional(),
 });
 export const group = z.strictObject({ id, name: nonempty, columnIds: z.array(id).min(1) });
 /** One model route: a provider, the provider-owned model, and an optional adapter-owned effort. */
 export const modelSelection = z.strictObject({ provider: nonempty, model: nonempty, reasoningEffort: nonempty.optional() });
 /** One authored MCP allowlist entry: a server, or one `server/tool` pair. */
 export const mcpAllowlistEntry = z.string().refine(value => parseMcpAllowlistEntry(value) !== undefined, 'Expected a server or server/tool entry.');
+/** One agent a board declares; `main` is always resolvable even when the document omits it. */
+export const workflowAgent = z.strictObject({
+  id, name: nonempty, preset: nonempty.optional(), model: modelSelection.optional(),
+});
 export const workflow = z.strictObject({
   name: nonempty, description: nonempty.optional(), initialColumnId: id, defaultView: z.enum(['board', 'workflow']).optional(), columns: z.array(column).min(1), groups: z.array(group),
   model: modelSelection.optional(),
   agentPreset: nonempty.optional(),
+  agents: z.array(workflowAgent).optional(),
   mcp: z.array(mcpAllowlistEntry).optional(),
   connections: z.array(connectionLayout).optional(),
 }).superRefine((value, context) => {
   const ids = new Set(value.columns.map(column => column.id));
+  const agentIds = new Set(['main', ...(value.agents ?? []).map(agent => agent.id)]);
+  if (new Set((value.agents ?? []).map(agent => agent.id)).size !== (value.agents ?? []).length) {
+    context.addIssue({ code: 'custom', path: ['agents'], message: 'Agent IDs must be unique.' });
+  }
   value.columns.forEach((column, index) => {
-    if (column.scripted === undefined) return;
+    if (column.agent !== undefined && !agentIds.has(column.agent)) context.addIssue({ code: 'custom', path: ['columns', index, 'agent'], message: 'A stage agent must name a declared agent.' });
+    if (column.scripted === undefined) {
+      if (column.decision !== undefined && column.agent !== undefined) context.addIssue({ code: 'custom', path: ['columns', index, 'agent'], message: 'A decision stage cannot name an agent.' });
+      return;
+    }
+    if (column.agent !== undefined) context.addIssue({ code: 'custom', path: ['columns', index, 'agent'], message: 'A scripted stage cannot name an agent.' });
     if (column.onEnterPrompt?.trim() || column.allowedTransitions !== undefined) context.addIssue({code: 'custom', path: ['columns', index, 'scripted'], message: 'Scripted execution cannot be combined with prompt or allowed transitions.'});
     for (const target of Object.values(column.scripted.exits)) if (target === column.id || !ids.has(target)) context.addIssue({code: 'custom', path: ['columns', index, 'scripted', 'exits'], message: 'A scripted target must name another existing stage.'});
   });
@@ -165,10 +179,18 @@ const projectFields = {
   id, name: nonempty,
   projectPath: absolutePath.optional(),
   gitRootPath: absolutePath.optional(), defaultBranch: nonempty.optional(), workspaceId: id.optional(), workspaceOwned: z.boolean().optional(), worktreePolicy: z.enum(WORKTREE_POLICIES).optional(), operation: projectRelocation.optional(),
+  /**
+   * The key this Hub's boards name the project by; absent means its local key. A placeholder
+   * carries one only when its local key had to be mechanical, because another project already
+   * holds the identity as its local key.
+   */
+  publishedKey: projectKey.optional(),
   /** Present only on a placeholder created from a received document. */
   origin: z.literal('published').optional(),
+  /** Present only on a published placeholder this installation acknowledged without a project. */
+  dismissed: z.boolean().optional(),
 };
-function projectIssues(value: { origin?: 'published'; projectPath?: string; gitRootPath?: string; defaultBranch?: string; workspaceId?: string; workspaceOwned?: boolean; operation?: unknown }, context: z.RefinementCtx): void {
+function projectIssues(value: { origin?: 'published'; projectPath?: string; gitRootPath?: string; defaultBranch?: string; workspaceId?: string; workspaceOwned?: boolean; operation?: unknown; publishedKey?: string; dismissed?: boolean }, context: z.RefinementCtx): void {
   const issue = (path: string, message: string): void => { context.addIssue({ code: 'custom', path: [path], message }); };
   if (value.origin === 'published') {
     if (value.projectPath !== undefined) issue('projectPath', 'A published placeholder has no project path.');
@@ -180,6 +202,7 @@ function projectIssues(value: { origin?: 'published'; projectPath?: string; gitR
   }
   if (value.projectPath === undefined) issue('projectPath', 'A project requires a project path.');
   if (value.defaultBranch !== undefined && value.gitRootPath === undefined) issue('defaultBranch', 'A default branch requires a Git root.');
+  if (value.dismissed !== undefined) issue('dismissed', 'Only a published placeholder can be ignored.');
 }
 /** A stored project whose key may still be missing until the open backfill assigns one. */
 export const storedProject = z.strictObject({ ...projectFields, projectKey: projectKey.optional() }).superRefine(projectIssues);
@@ -201,16 +224,22 @@ export const baseTask = z.strictObject({
   stageEntry: taskStageEntrySchema.optional(), scripted: scriptedControlSchema.optional(), scriptedHandoff: scriptedHandoffSchema.optional(),
   id, projectId: id, title: nonempty, description: z.string(), columnId: id, position: z.number().finite(),
   sessionIds: z.array(id), closedSessionIds: z.array(id), effectiveCwd: absolutePath,
+  sessionRoles: z.record(id, z.strictObject({ agent: id, modelFallback: z.strictObject({ requested: modelSelection, inUse: modelSelection.optional() }).optional() })).optional(),
+  heldMessages: z.array(z.strictObject({ id, fromSessionId: id, agent: id.optional(), columnId: id, body: z.string(), at: timestamp })).optional(),
+  releasedMessages: z.array(id).optional(),
   worktree: z.strictObject({ path: absolutePath, branch: nonempty, owned: z.boolean(), status: z.enum(['preparing', 'ready', 'error']), error: problem.optional() }).nullable(),
   worktreeDismissed: z.boolean().optional(),
   unclaimedWorktrees: z.array(z.strictObject({ path: absolutePath, branch: nonempty, error: problem })).optional(),
   worktreeWorkspaceId: id.optional(), worktreeWorkspaceOwned: z.boolean().optional(),
-  operation: operation.nullable(), pendingTransition: pendingTransition.optional(), instructionPending: z.strictObject({ columnId: id, enteredAt: z.number().finite() }).optional(), firstStart: z.strictObject({ columnId: id, enteredAt: z.number().finite(), instruction: nonempty, deliveryId: id, status: z.enum(['pending', 'dispatched', 'failed']), sessionId: id.optional(), error: problem.optional(), at: timestamp }).optional(), autoMode: autoMode.optional(),
+  operation: operation.nullable(), pendingTransition: pendingTransition.optional(),
+  instructionPending: z.strictObject({ columnId: id, enteredAt: z.number().finite(), hold: z.strictObject({ code: z.literal('agent-preset-unavailable'), agent: id, preset: nonempty.optional() }).optional() }).optional(),
+  firstStart: z.strictObject({ columnId: id, enteredAt: z.number().finite(), instruction: nonempty, deliveryId: id, status: z.enum(['pending', 'dispatched', 'failed']), sessionId: id.optional(), error: problem.optional(), at: timestamp }).optional(),
+  autoMode: autoMode.optional(),
   recordedTransition: z.strictObject({ fromColumnId: id, columnId: id, at: timestamp, reason: nonempty.optional(), parameters: parameterValuesSchema.optional(), exception: z.strictObject({ id, sessionId: id, turn: z.number().int().nonnegative(), entryId: id }).optional() }).optional(), history: taskHistorySchema.optional(), createdAt: timestamp, updatedAt: timestamp,
 });
 
 /** The task fields the shared invariant check reads. */
-export type TaskCheckValue = Pick<Task, 'projectId' | 'columnId' | 'sessionIds' | 'closedSessionIds' | 'operation' | 'pendingTransition' | 'instructionPending' | 'recordedTransition' | 'firstStart'>;
+export type TaskCheckValue = Pick<Task, 'projectId' | 'columnId' | 'sessionIds' | 'closedSessionIds' | 'operation' | 'pendingTransition' | 'instructionPending' | 'recordedTransition' | 'firstStart'> & Partial<Pick<Task, 'sessionRoles'>>;
 
 /** The authored connection layouts in a stable order, so identity does not depend on edit order. */
 function sortedConnections(value: readonly ConnectionLayout[] | undefined): ConnectionLayout[] {
@@ -235,7 +264,7 @@ function workflowShape(value: Workflow, includeLayout: boolean, includeIdentity 
     defaultView: value.defaultView,
     initialColumnId: value.initialColumnId,
     columns: value.columns.map(item => ({
-      id: item.id, ...(includeIdentity ? { key: item.key } : {}), name: item.name, description: item.description, onEnterPrompt: item.onEnterPrompt,
+      id: item.id, ...(includeIdentity ? { key: item.key } : {}), name: item.name, description: item.description, agent: item.agent, onEnterPrompt: item.onEnterPrompt,
       scripted: canonicalScripted(item.scripted),
       decision: canonicalDecision(item.decision),
       allowedTransitions: item.allowedTransitions?.map(rule => normalizeTransitionRule(rule.to, rule.when)),
@@ -244,6 +273,10 @@ function workflowShape(value: Workflow, includeLayout: boolean, includeIdentity 
     groups: value.groups.map(item => ({ id: item.id, name: item.name, columnIds: item.columnIds })),
     model: value.model === undefined ? undefined : { provider: value.model.provider, model: value.model.model, reasoningEffort: value.model.reasoningEffort },
     agentPreset: value.agentPreset,
+    agents: value.agents === undefined ? undefined : value.agents.map(agent => ({
+      id: agent.id, name: agent.name, preset: agent.preset,
+      model: agent.model === undefined ? undefined : { provider: agent.model.provider, model: agent.model.model, reasoningEffort: agent.model.reasoningEffort },
+    })),
     mcp: value.mcp === undefined ? undefined : [...value.mcp],
     ...(includeLayout ? { connections: sortedConnections(value.connections).map(shapeConnection) } : {}),
   });
@@ -308,6 +341,9 @@ export function createTaskInvariantChecker(projectIds: ReadonlySet<string>, issu
       unique(value.sessionIds, ['tasks', index, 'sessionIds']);
       unique(value.closedSessionIds, ['tasks', index, 'closedSessionIds']);
       const sessions = new Set(value.sessionIds);
+      for (const sessionId of Object.keys(value.sessionRoles ?? {})) {
+        if (!sessions.has(sessionId)) issue(['tasks', index, 'sessionRoles'], 'A conversation role must name a conversation of the task.');
+      }
       for (const sessionId of value.sessionIds) {
         if (sessionOwners.has(sessionId)) issue(['tasks', index, 'sessionIds'], 'A native session cannot belong to multiple tasks.');
         sessionOwners.add(sessionId);
@@ -316,9 +352,6 @@ export function createTaskInvariantChecker(projectIds: ReadonlySet<string>, issu
         if (!sessions.has(sessionId)) issue(['tasks', index, 'closedSessionIds'], 'Closed sessions must belong to the task.');
       }
       if (value.instructionPending && !columnIds.has(value.instructionPending.columnId)) issue(['tasks', index, 'instructionPending', 'columnId'], 'Instruction entry column does not exist.');
-      // The first-start record is history, not a live workflow or conversation
-      // reference: a later stage removal, rename, or conversation close must stay
-      // editable, and the settled outcome stays readable on the card.
       // A recorded transition is routing intent, not a reference the workflow must
       // still satisfy: a workflow edit may remove its target, and that is exactly
       // the stale recording the advance must report instead of refusing the edit.

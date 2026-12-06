@@ -17,7 +17,8 @@ export interface QuestionDraftPort {
   read(roundId: string): StoredQuestionDraft | undefined;
   update(sessionId: string, roundId: string, draft: QuestionDraftContent): void;
   clear(sessionId: string, roundId: string): void;
-  flush(): void;
+  /** Send every queued write now and resolve once the host has acknowledged them. */
+  flush(): Promise<void>;
 }
 
 export interface QuestionDraftStateOptions {
@@ -36,7 +37,7 @@ interface Entry { sessionId: string; draft: StoredQuestionDraft }
 function copyContent(draft: QuestionDraftContent): QuestionDraftContent {
   const answers: QuestionDraftContent['answers'] = {};
   for (const [callId, answer] of Object.entries(draft.answers)) {
-    answers[callId] = { choices: [...answer.choices], text: answer.text, other: answer.other, notes: answer.notes };
+    answers[callId] = { choices: [...answer.choices], text: answer.text, other: answer.other, notes: answer.notes, revision: answer.revision ?? 0 };
   }
   // Attachments are part of the durable draft: dropping them here would lose the files
   // on every reload and would never let the host learn which objects to reclaim.
@@ -45,6 +46,7 @@ function copyContent(draft: QuestionDraftContent): QuestionDraftContent {
     if (attachments.length > 0) pageAttachments[callId] = attachments.map(attachment => ({ ...attachment }));
   }
   return {
+    ...(draft.draftRevision === undefined ? {} : { draftRevision: draft.draftRevision }),
     answers,
     generalNotes: draft.generalNotes,
     ...(Object.keys(pageAttachments).length === 0 ? {} : { pageAttachments }),
@@ -70,6 +72,8 @@ export class QuestionDraftState {
   private readonly local = new Set<string>();
   private readonly pending = new Map<string, QuestionDraftSaveRequest>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Every issued transport write, so a request can await the drafts it sends with it. */
+  private readonly inFlight = new Set<Promise<unknown>>();
   private disposed = false;
 
   constructor(private readonly options: QuestionDraftStateOptions) {}
@@ -136,9 +140,10 @@ export class QuestionDraftState {
     }
   }
 
-  /** Send every queued write now, for unmount and pagehide. */
-  flush(): void {
+  /** Send every queued write now and resolve after the host acknowledged them. */
+  async flush(): Promise<void> {
     for (const write of [...this.pending.values()]) this.send(write);
+    await Promise.allSettled([...this.inFlight]);
   }
 
   dispose(): void {
@@ -170,6 +175,8 @@ export class QuestionDraftState {
     const timer = this.timers.get(write.roundId);
     if (timer !== undefined) { clearTimeout(timer); this.timers.delete(write.roundId); }
     if (this.disposed) return;
-    void this.options.transport.save(write).catch(error => this.options.report?.(error));
+    const done = Promise.resolve(this.options.transport.save(write)).catch(error => { this.options.report?.(error); });
+    this.inFlight.add(done);
+    void done.then(() => { this.inFlight.delete(done); });
   }
 }

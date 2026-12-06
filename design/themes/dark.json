@@ -1,0 +1,17 @@
+{
+  "colorScheme": "dark",
+  "tokens": { "color": {
+    "canvas": { "$type": "color", "$value": "#101012" },
+    "surface": { "$type": "color", "$value": "#151517" },
+    "toolbar": { "$type": "color", "$value": "#1b1b1d" },
+    "soft": { "$type": "color", "$value": "#222224" },
+    "dock": { "$type": "color", "$value": "#303136" },
+    "notice": { "$type": "color", "$value": "#252f40" },
+    "noticeLink": { "$type": "color", "$value": "#a4c5ff" },
+    "border": { "$type": "color", "$value": "#434347" },
+    "text": { "$type": "color", "$value": "#fafafa" },
+    "muted": { "$type": "color", "$value": "#cfd3d6" },
+    "selection": { "$type": "color", "$value": "#7aaaff" },
+    "working": { "$type": "color", "$value": "#7d9ae0" }
+  } }
+}

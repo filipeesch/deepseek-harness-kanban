@@ -286,6 +286,8 @@ export class HubSharingService {
     };
     const head = store.head;
     if (head !== undefined) locked.head = () => head.call(store);
+    const localRoot = store.localRoot;
+    if (localRoot !== undefined) locked.localRoot = () => localRoot.call(store);
     return locked;
   }
 

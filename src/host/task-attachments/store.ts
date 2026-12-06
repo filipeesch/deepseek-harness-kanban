@@ -288,6 +288,13 @@ export class TaskAttachmentStore {
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
   }
 
+  /** Return which requested identities exist without loading the file contents. */
+  async existingIds(ownerId: string, ids: readonly string[]): Promise<ReadonlySet<string>> {
+    if (ids.length === 0) return new Set();
+    const entries = await this.list(ownerId);
+    return new Set(ids.filter(id => entries.filter(entry => entry.startsWith(storedIdPrefix(id))).length === 1));
+  }
+
   /**
    * Read one object of an owner by its identifier alone, deriving the display name and
    * the byte length from what is actually on disk. A caller-supplied name or length is

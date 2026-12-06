@@ -319,7 +319,7 @@ The task drawer SHALL be resizable within defined minimum and maximum bounds and
 
 ### Requirement: Nested native conversation tabs
 
-A task SHALL begin with no native DSH conversation in its Conversations section. The section SHALL provide an explicit start action, presented as the agent-preset cards, that creates the first distinct native DSH conversation as a tab within the same task, and a plus action that opens the same preset choice to create another distinct native DSH conversation. The first conversation SHALL be created only by that explicit choice, by the execution preparation that follows a first-execution move or run action and its worktree question, including the automatic first-execution preparation on task creation, by a stage instruction that needs a conversation and finds none open, including a stage instruction dispatched from a card, a confirmed transition, or an automatic advance, or by a cross-card message delivery that needs a conversation and finds none open. When an execution preparation creates the first conversation, it SHALL do so after the worktree is ready and after the move or run action is applied, and the conversation SHALL use that directory. For a Git-backed task without a worktree, the explicit start action SHALL remain unavailable until the worktree choice is resolved as defined by `worktree-management`. The first conversation SHALL use the task's current effective directory at creation time. A conversation created from a card SHALL receive the card's preset; conversations created by the execution preparation, including the automatic creation preparation, by a stage instruction, or by a cross-card message delivery use the board's default model when the board names one and the deployment default otherwise, and SHALL use the board's default agent preset when the board names one and the host default preset otherwise.
+A task SHALL begin with no native DSH conversation in its Conversations section. The section SHALL provide an explicit start action, presented as the agent-preset cards, that creates the first distinct native DSH conversation as a tab within the same task, and a plus action that opens the same preset choice to create another distinct native DSH conversation. The first conversation SHALL be created only by that explicit choice, by the execution preparation that follows a first-execution move or run action and its worktree question, including the automatic first-execution preparation on task creation, by a stage instruction that needs a conversation and finds none open, including a stage instruction dispatched from a card, a confirmed transition, or an automatic advance, or by a cross-card message delivery that needs a conversation and finds none open. When an execution preparation creates the first conversation, it SHALL do so after the worktree is ready and after the move or run action is applied, and the conversation SHALL use that directory. For a Git-backed task without a worktree, the explicit start action SHALL remain unavailable until the worktree choice is resolved as defined by `worktree-management`. The first conversation SHALL use the task's current effective directory at creation time. A conversation created from a card SHALL receive the card's preset. A conversation created for a stage that names an agent SHALL use that agent's preset and model, and SHALL be created only when the host offers that preset. The remaining conversations — created by the execution preparation for a stage that names no agent, by a stage instruction that names no agent, or by a cross-card message delivery — use the board's default model when the board names one and the deployment default otherwise, and SHALL use the board's default agent preset when the board names one and the host default preset otherwise.
 
 A scripted entry SHALL NOT create a conversation, select a preset or model, or start a model turn solely to execute code. A task whose first execution is scripted SHALL remain able to have zero native conversations. When that execution later selects an agent destination whose instruction needs a conversation, the host SHALL create or resolve only the conversation required by that instruction using the normal directory and board-model and board-preset rules; the scripted handoff SHALL accompany the instruction. A script or manual destination SHALL receive or retain its handoff without creating a conversation.
 
@@ -400,6 +400,13 @@ A scripted entry SHALL NOT create a conversation, select a preset or model, or s
 - **THEN** its script-only execution has no native conversation tab
 - **AND** the normal explicit native conversation actions remain available under their existing preconditions
 
+#### Scenario: Create the agent conversation of an instructed stage
+
+- **WHEN** a stage instruction names an agent and the task has no conversation for that agent
+- **THEN** one native DSH conversation is created in the task's current effective directory
+- **AND** it runs that agent's preset and model
+- **AND** the stage instruction is sent to it
+
 #### Scenario: Create a conversation only for a downstream agent instruction
 
 - **WHEN** a scripted output enters an agent stage and the task has no open conversation
@@ -466,7 +473,7 @@ The plugin SHALL NOT add dedicated task-card-to-main-chat or main-chat-to-task-c
 
 ### Requirement: First-turn task context
 
-The plugin SHALL inject a durable task-context message into the first model step of a task conversation before the first message of the conversation, whatever that message's source. The context SHALL contain the task title, task identifier, description, workflow stage at first contact, the owning Hub name, and the owning board name. It SHALL also contain the compact workflow summary defined by the board workflow read payload, including task-specific state for this task, as a first-contact snapshot, regardless of the conversation's preset. It SHALL NOT require a startup tool call. The context SHALL distinguish absent descriptions from authored text and SHALL NOT include other stages' full instructions, scripts, or the exact YAML. The message SHALL be a plugin-sourced native message, SHALL NOT be a user-authored chat message or a system prompt, and SHALL NOT start a turn.
+The plugin SHALL inject a durable task-context message into the first model step of a task conversation before the first message of the conversation, whatever that message's source. The context SHALL contain the task title, task identifier, description, workflow stage at first contact, the owning Hub name, and the owning board name. It SHALL also contain the workflow map defined by `stage-orientation`, including task-specific state for this task, as a first-contact snapshot, regardless of the conversation's preset. The durable message SHALL identify the stage entry it describes when the task has one. It SHALL NOT require a startup tool call. The context SHALL distinguish absent descriptions from authored text and SHALL NOT include other stages' full instructions, scripts, or the exact YAML. The message SHALL be a plugin-sourced native message, SHALL NOT be a user-authored chat message or a system prompt, and SHALL NOT start a turn.
 
 The conversation SHALL present the context as an inline visible context row using the host's native context-row presentation. If that presentation is unavailable, an inline fallback row SHALL preserve the context text. The row SHALL be part of the transcript flow, SHALL appear at the injected message's position, and SHALL scroll with the transcript rather than remaining fixed over it. It SHALL be visible wherever the task conversation is rendered, including the drawer and ordinary native DSH chat. The context SHALL be injected at most once per conversation; later turns and stage instructions SHALL NOT repeat it. Each new conversation SHALL receive its own first-turn context. A conversation with existing messages SHALL NOT receive a new first-turn context, and conversations whose first message predates this behavior SHALL NOT be backfilled.
 
@@ -483,7 +490,7 @@ The conversation SHALL present the context as an inline visible context row usin
 
 - **WHEN** a stage instruction is delivered as the first message of a task conversation
 - **THEN** the first model request contains the injected task-context message before the instruction
-- **AND** the stage-instruction context message contains the stage instruction and, when the stage configures two or more transition targets, the transition briefing defined by `kanban-board`
+- **AND** the stage-instruction context message contains the orientation block defined by `stage-orientation`, the stage instruction and, when the stage configures two or more transition targets, the transition briefing defined by `kanban-board`
 - **AND** both the task-context row and the stage-instruction row are visible in the conversation
 
 #### Scenario: Use the task's board context
@@ -524,14 +531,14 @@ The conversation SHALL present the context as an inline visible context row usin
 
 #### Scenario: Preserve access to an oversized snapshot
 
-- **WHEN** the compact workflow projection exceeds the 6 KiB first-contact budget
-- **THEN** the context identifies omitted content without silently truncating an authored description or condition
+- **WHEN** the workflow map exceeds the 16 KiB first-contact budget
+- **THEN** the context names each omitted stage and omits it whole without truncating an authored description or condition
 - **AND** the summary tool provides authorized continuation or paginated record reads
 
 #### Scenario: Inject workflow context for every task preset
 
 - **WHEN** the first model step of a task conversation starts using any preset
-- **THEN** the existing task-context message contains the compact workflow snapshot for the task's board
+- **THEN** the existing task-context message contains the workflow map for the task's board
 - **AND** it identifies the current stage, stage descriptions and route conditions, project scope, sharing state, and automatic-mode state available at first contact
 - **AND** the agent does not need to call a summary tool to obtain that initial context
 
@@ -1119,13 +1126,13 @@ While a task drawer remains mounted, a conversation tab that has been opened SHA
 
 ### Requirement: Stage instruction delivery as context
 
-When a task's current stage has an entry instruction and the host delivers that instruction to a task conversation, the host SHALL deliver exactly one plugin-sourced native message and SHALL NOT send it as a user prompt. The message SHALL start the turn that executes the instruction. Its durable source SHALL identify the stage-instruction producer and the delivery identity. Its model-facing content SHALL be the entry instruction, then the reason the recorded transition carried when the advance consumed one, then an identified scripted handoff block when one is pending for this entry, then the transition briefing defined by `kanban-board` when that briefing applies.
+When a task's current stage has an entry instruction and the host delivers that instruction to a task conversation, the host SHALL deliver exactly one plugin-sourced native message and SHALL NOT send it as a user prompt. The message SHALL start the turn that executes the instruction. Its durable source SHALL identify the stage-instruction producer, the delivery identity, and the stage entry it follows when the task has one. Its model-facing content SHALL be the orientation block defined by `stage-orientation`, then the entry instruction, then the reason the recorded transition carried when the advance consumed one, then an identified scripted handoff block when one is pending for this entry, then the transition briefing defined by `kanban-board` when that briefing applies.
 
 The reason SHALL appear only when the delivery follows a transition the agent declared for the stage the task left, and SHALL be presented as its own block that names the stage the task came from and quotes the reason the agent recorded. A delivery that consumed no recorded reason SHALL contain no reason block.
 
 The message SHALL declare the host's notice context form with a one-line summary. The summary SHALL name the entering stage and, when a transition destination applies, that destination — the task's recorded transition while it resolves, otherwise the first configured transition, otherwise the next stage in workflow order. A stage with no applicable destination SHALL produce a summary that names only the entering stage. The summary SHALL be bounded by the host's notice-summary limit and SHALL NOT include the reason block.
 
-The plugin SHALL claim the message with an exclusive Chat Definition and SHALL present it with the host's native context-injection presentation as part of the transcript flow: one collapsed row that expands to the full instruction text, including the declared-reason block, scripted handoff block, and briefing when they apply. If that presentation is unavailable, an inline fallback row SHALL preserve the full text. The row SHALL be visible wherever the task conversation is rendered, including the task drawer and ordinary native DSH chat.
+The plugin SHALL claim the message with an exclusive Chat Definition and SHALL present it with the host's native context-injection presentation as part of the transcript flow: one collapsed row that expands to the orientation block and the full instruction text, including the declared-reason block, scripted handoff block, and briefing when they apply. If that presentation is unavailable, an inline fallback row SHALL preserve the full text. The row SHALL be visible wherever the task conversation is rendered, including the task drawer and ordinary native DSH chat.
 
 The delivery SHALL NOT be recorded as user input. It SHALL NOT be presented as a user message, SHALL NOT count as pending user work, and SHALL NOT derive a conversation title.
 
@@ -1138,7 +1145,7 @@ A scripted handoff block SHALL identify the source stage and execution, the name
 - **WHEN** the card run action, the timed stage instruction after a move, a confirmed transition, the automatic advance, or the first execution of a task created by an agent delivers a stage instruction
 - **THEN** the conversation receives one plugin-sourced stage-instruction message
 - **AND** that message starts the turn that executes the instruction
-- **AND** its content is the entry instruction, then the declared transition's reason when one applies, then the scripted handoff when one applies, then the transition briefing when the stage configures two or more targets
+- **AND** its content is the orientation block, then the entry instruction, then the declared transition's reason when one applies, then the scripted handoff when one applies, then the transition briefing when the stage configures two or more targets
 
 #### Scenario: Include the declared reason
 
@@ -1152,7 +1159,7 @@ A scripted handoff block SHALL identify the source stage and execution, the name
 
 - **WHEN** a stage instruction is delivered for a move or an advance that consumed no recorded reason
 - **THEN** the delivered message contains no reason block
-- **AND** its content is the instruction followed by any pending scripted handoff and then the briefing when that briefing applies
+- **AND** its content is the orientation block, then the instruction followed by any pending scripted handoff and then the briefing when that briefing applies
 
 #### Scenario: Do not record user input
 
@@ -1165,7 +1172,7 @@ A scripted handoff block SHALL identify the source stage and execution, the name
 
 - **WHEN** a delivered stage instruction is displayed in a task conversation
 - **THEN** it appears as a collapsed context-injection row at its position in the transcript
-- **AND** expanding the row shows the instruction text, the declared-reason block, scripted handoff, and briefing when they apply
+- **AND** expanding the row shows the orientation block, the instruction text, the declared-reason block, scripted handoff, and briefing when they apply
 - **AND** the plugin Definition delegates to the host renderer, with an inline fallback that keeps the text visible
 
 #### Scenario: Name the stage and its target in the summary
@@ -1399,7 +1406,8 @@ After every awaited resume, execution-context, or durable-history read, actual n
 ### Requirement: Board default agent preset applies to every new conversation
 
 The system SHALL start every new conversation created for a task on the default agent preset of that
-task's board, as defined by Board default agent preset in `kanban-board`. This SHALL cover the first
+task's board, as defined by Board default agent preset in `kanban-board`. A conversation created for a
+stage that names an agent SHALL start on that agent's preset and model instead. This SHALL cover the first
 conversation created by the execution preparation, a later conversation added to a task that already
 has one, the conversation created by the automatic first-execution preparation on task creation, a
 conversation created through an agent tool, and a conversation created by a cross-card message
@@ -1412,6 +1420,13 @@ SHALL leave that conversation on the host default preset and SHALL NOT block its
 chosen inside a conversation SHALL apply to that conversation and SHALL NOT be written back to the
 board. A schedule occurrence SHALL NOT inherit a board's default agent preset, because a schedule
 targets a project rather than a board. A conversation that already exists SHALL keep its preset.
+
+#### Scenario: Start an agent conversation on its agent's preset
+
+- **WHEN** a conversation is created for a stage that names an agent with a preset and a model
+- **THEN** that conversation runs that agent's preset and model
+- **AND** the installation's default preset is unchanged
+- **AND** a conversation created afterwards for a stage that names no agent uses the board's default preset again
 
 #### Scenario: Start the first conversation on the board's preset
 
@@ -1634,3 +1649,105 @@ When an attach the drawer awaited fails, the client SHALL leave the task's conve
 - **WHEN** a claim is repeated for a fork the task already retains
 - **THEN** the task's conversation tabs are unchanged
 - **AND** no second conversation is created
+
+### Requirement: Agent conversations of a task
+
+A task SHALL record, for a conversation created for a stage that names an agent, the agent that conversation belongs to. A conversation with no such record is the main conversation. The main conversation SHALL be the first open conversation that carries no agent record; when no such conversation is open, one SHALL be created for the board's main agent when a stage that names no agent, a cross-card message, or the person needs it. The task SHALL NOT record a separate primary-conversation pointer beside its conversation list, so the main conversation is always derived from the conversations the task actually owns. An agent conversation that the workflow stops declaring SHALL become an ordinary conversation of the task, keeping its history and its native identity, instead of impersonating the removed agent.
+
+An agent conversation SHALL be an ordinary conversation of the task: it appears as a tab in the Conversations section, it carries the native session title the host sets to the agent's name at creation, it can be renamed like any tab, it is closed and reopened through the existing conversation actions, and closing it SHALL NOT remove its agent record. The section SHALL NOT present a separate agent list, an agent picker, or a badge that replaces the native conversation presentation.
+
+#### Scenario: Derive the main conversation from the records
+
+- **WHEN** a task owns one conversation for an agent and one conversation with no agent record
+- **THEN** the conversation with no agent record is the main conversation
+- **AND** the agent conversation is not treated as the main one
+
+#### Scenario: Create the main conversation when only an agent conversation exists
+
+- **WHEN** a stage that names no agent needs the main conversation and the task owns only agent conversations
+- **THEN** the main conversation is created for the board's main agent
+- **AND** the agent conversation is left unchanged
+
+#### Scenario: Title the agent conversation with the agent name
+
+- **WHEN** an agent conversation is created
+- **THEN** its native session title is the agent's name
+- **AND** the tab presents that title
+
+#### Scenario: Close and reopen an agent conversation
+
+- **WHEN** the person closes an agent conversation and later the task needs it again
+- **THEN** the same conversation is reopened with its history
+- **AND** its agent record is unchanged
+
+#### Scenario: Present no separate agent surface
+
+- **WHEN** the Conversations section presents a task that owns agent conversations
+- **THEN** they are presented as ordinary conversation tabs
+- **AND** no agent picker or separate agent list is presented
+
+### Requirement: Stable conversation tab selection in the task drawer
+
+The drawer SHALL select an open conversation on the first mouse or keyboard activation. While the selected conversation remains open, a task refresh, activity update, stage change, or arrival of another conversation, including a stage agent's conversation, SHALL NOT change the selected tab, replace its displayed native conversation or draft, or move focus on its own. Switching tabs SHALL NOT interrupt execution in the conversation the user left. A delayed navigation or conversation action SHALL NOT override a more recent explicit selection in the drawer or retarget a drawer opened after that action began. Intentional navigation, including navigation owned by the drawer, SHALL remain available. If the selected conversation closes or no valid selection exists, the drawer SHALL retain its existing fallback and explicit-selection-required behavior.
+
+#### Scenario: First switch away from the running stage conversation
+
+- **GIVEN** a task has two open conversations and the drawer is reopened on the second tab, which is the stage agent's conversation and is streaming
+- **WHEN** the person selects the first tab once
+- **THEN** the first tab and its native conversation remain selected across subsequent status updates without a second selection
+- **AND** the second conversation continues its turn
+
+#### Scenario: Preserve the selection during a stage change
+
+- **GIVEN** the person selected an open conversation by mouse or keyboard and has an unsent draft in that conversation
+- **WHEN** the task changes stage and a different stage agent's tab is already open or arrives later
+- **THEN** the drawer keeps the selected tab, its native conversation, and its draft
+- **AND** the update does not move focus
+- **AND** the person can select the stage agent's tab explicitly
+
+#### Scenario: Ignore a stale selection outcome
+
+- **WHEN** a delayed navigation or conversation action completes after the person selected a different open conversation
+- **THEN** the completion does not change the newer selection or its focus
+- **AND** a later intentional navigation can still select its target
+
+#### Scenario: The selected tab is no longer open
+
+- **WHEN** the current tab closes
+- **THEN** the drawer selects an available tab or shows the existing empty state if no tab remains open
+
+### Requirement: Agent execution indicator on each open conversation tab
+
+Each open conversation tab SHALL independently show a decorative 9 px open running ring immediately after its title and before existing attention dots while that conversation owns a running agent turn or running native subagent. The ring SHALL be available on selected and inactive tabs, SHALL use the Kanban running accent and a subtle pulse with at least 3:1 contrast against the tab background throughout the pulse, and SHALL remain fully visible and static when animation is unavailable or reduced motion is requested. Jobs, schedules, scripts, queued prompts, pending questions, and task-level activity alone SHALL NOT show a ring on a tab. Each ring SHALL clear when its conversation no longer owns agent execution. Existing attention indicators, read acknowledgment, and the aggregate Conversations section indicator SHALL remain unchanged.
+
+The tab SHALL expose **Agent running** in its accessible status and hover text alongside applicable attention facts. The ring SHALL NOT add a separate focus target or announce each update. At narrow widths and with long titles, the title and indicators SHALL scroll together; keyboard selection SHALL bring the focused tab into view with visible focus. The active underline, close action, closed-conversation menu, and plus action SHALL retain their behavior. The plus action SHALL remain outside the tab scroller.
+
+#### Scenario: Concurrent execution is scoped to the owning tabs
+
+- **GIVEN** the selected conversation has an active turn and an inactive conversation's owned subagent is still running after its parent turn ends
+- **WHEN** the drawer shows the open tabs
+- **THEN** both tabs show a running ring and expose Agent running in their accessible status and hover text
+- **AND** an idle conversation shows no running ring
+- **WHEN** the first conversation settles but the second still owns execution
+- **THEN** only the second conversation retains its ring
+
+#### Scenario: Background activity does not masquerade as execution
+
+- **WHEN** a conversation has no executing agent but has an unsettled background job, scheduled work, queued prompt, or pending question, or the task has unrelated activity
+- **THEN** that conversation's tab shows no running ring
+- **AND** existing status indicators, including the aggregate Conversations indicator, keep their current behavior
+
+#### Scenario: A running ring does not replace an attention indicator
+
+- **WHEN** the tab has both running and applicable attention facts
+- **THEN** the ring and existing attention dots render independently in that order
+- **AND** the accessible and hover status conveys both execution and the applicable attention facts
+- **AND** an inactive conversation's unread marker is not cleared by observing updates in the drawer
+
+#### Scenario: Narrow tab strip with reduced motion
+
+- **GIVEN** the drawer has long conversation titles, more tabs than fit, at least one running tab, and a closed-conversation menu
+- **WHEN** the person navigates by keyboard with reduced motion enabled
+- **THEN** the newly focused tab scrolls into view with visible focus and its title and indicators intact
+- **AND** the running ring remains static and fully visible
+- **AND** the menu, active close action, and plus action remain available

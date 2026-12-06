@@ -3,6 +3,7 @@ import { admitStageInstruction, type StageInstructionDeps } from '../../src/host
 import { createStageDelivery } from '../../src/host/stage-delivery.js';
 import type { Board, HubState, HubTask } from '../../src/shared/types.js';
 import type { StageInstructionDelivery } from '../../src/shared/ports.js';
+import { afterOrientation } from '../support/stage-delivery.js';
 const at = '2026-11-01T00:00:00.000Z';
 function deferred() { let resolve!: () => void; const promise = new Promise<void>(ready => { resolve = ready; }); return { promise, resolve }; }
 type WaitPoint = 'resolve-session' | 'execution-context' | 'native-resolve' | 'native-events';
@@ -31,7 +32,7 @@ describe('combined scripted instruction final admission guard', () => {
     const f = fixture(); await f.run();
     expect(f.admitted).toHaveLength(1); const message = f.admitted[0]!;
     expect(message.requestId).toBe('delivery');
-    expect(message.text).toBe('Review it.\n\nScripted result (from ci; exit: passed; execution: source-run):\nSynthetic evidence [REDACTED]');
+    expect(afterOrientation(message.text)).toBe('Review it.\n\nScripted result (from ci; exit: passed; execution: source-run):\nSynthetic evidence [REDACTED]');
     expect(message.text).not.toContain('Transition reason'); expect(message.summary).not.toContain('Synthetic evidence');
     expect(f.task.instructionPending).toBeUndefined(); expect(f.task.scriptedHandoff?.acceptedAt).toBeDefined();
     expect(f.task.recordedTransition).toBeUndefined(); expect(f.task.sessionIds).toEqual(['session']);
@@ -40,7 +41,7 @@ describe('combined scripted instruction final admission guard', () => {
     const f = fixture();
     f.task.scriptedHandoff = { ...f.task.scriptedHandoff!, params: { pipeline: 'ci-main', commit: 'abc' } };
     await f.run();
-    expect(f.admitted[0]!.text).toBe('Review it.\n\nScripted result (from ci; exit: passed; execution: source-run):\nSynthetic evidence [REDACTED]\n\nSent parameters:\npipeline: ci-main\ncommit: abc');
+    expect(afterOrientation(f.admitted[0]!.text)).toBe('Review it.\n\nScripted result (from ci; exit: passed; execution: source-run):\nSynthetic evidence [REDACTED]\n\nSent parameters:\npipeline: ci-main\ncommit: abc');
     expect(f.task.history?.find(value => value.kind === 'scripted-handoff')).toMatchObject({ outcome: 'accepted', parameters: { pipeline: 'ci-main', commit: 'abc' } });
   });
 
@@ -64,10 +65,16 @@ describe('combined scripted instruction final admission guard', () => {
     await f.started.promise; f.task.scriptedHandoff = { ...f.task.scriptedHandoff!, id: 'replacement-delivery' }; f.gate.resolve();
     await expect(observed).resolves.toMatchObject({ code: 'STALE_HANDOFF' }); expect(f.enqueue).not.toHaveBeenCalled();
   });
-  it.each(['user/message', 'agent/inbox/spliced'])('reconciles durable %s admission with the original identity rather than enqueueing again', async type => {
+  it('reconciles a durable recorded instruction with the original identity rather than enqueueing again', async () => {
     const f = fixture(); const message = { source: { kind: 'stage-instruction', requestId: 'delivery' } };
-    f.setLogs([{ type, data: type === 'user/message' ? message : { inserted: [message] } }]);
+    f.setLogs([{ type: 'user/message', data: message }]);
     await f.run(); expect(f.enqueue).not.toHaveBeenCalled(); expect(f.task.scriptedHandoff?.acceptedAt).toBeDefined(); expect(f.task.instructionPending).toBeUndefined();
+  });
+  it('re-admits an instruction the host consumed without appending it, keeping the identity', async () => {
+    const f = fixture(); const message = { source: { kind: 'stage-instruction', requestId: 'delivery' } };
+    // The previous turn claimed the queued instruction and closed before recording it.
+    f.setLogs([{ type: 'agent/inbox/spliced', data: { inserted: [message] } }]);
+    await f.run(); expect(f.enqueue).toHaveBeenCalledTimes(1); expect(f.admitted[0]!.requestId).toBe('delivery');
   });
   it('retains a recorded delivery failure until an explicit retry, retaining the delivery identity', async () => {
     const f = fixture(); f.enqueue.mockImplementationOnce(() => { throw new Error('Native admission failed'); });

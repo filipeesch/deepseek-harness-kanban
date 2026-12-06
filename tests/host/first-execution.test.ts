@@ -7,6 +7,7 @@ import type { SessionModelPort } from '../../src/host/session-model.js';
 import type { SessionPresetPort } from '../../src/host/session-preset.js';
 import { KanbanApp } from '../../src/host/app.js';
 import { fixture, taskWithConversation } from './helpers.js';
+import { oriented } from '../support/stage-delivery.js';
 
 let active: Array<Awaited<ReturnType<typeof fixture>>> = [];
 afterEach(async () => { for (const value of active.splice(0)) await value.close(); });
@@ -57,7 +58,7 @@ describe('prepareFirstExecution', () => {
     const current = f.store.requireTask(task.id);
     expect(opened.sent).toBe(true);
     expect(f.sessions.sent).toEqual([{
-      id: opened.sessionId, text: instruction, kind: 'stage-instruction', requestId: expect.any(String), summary: 'Stage: Backlog - next: Done',
+      id: opened.sessionId, text: oriented(instruction), kind: 'stage-instruction', requestId: expect.any(String), summary: 'Stage: Backlog - next: Done',
     }]);
     expect(current.instructionPending).toBeUndefined();
   });
@@ -284,7 +285,6 @@ describe('prepareFirstExecution', () => {
     expect(f.git.created).toBe(1);
     expect(f.sessions.dirs.size).toBe(1);
   });
-
   it('settles the first start when pending work resumes behind the admitted job', async () => {
     const f = await setup(); await instructed(f);
     const task = await created(f);

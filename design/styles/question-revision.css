@@ -1,0 +1,21 @@
+.revision-shell { height: 100vh; display: flex; flex-direction: column; }
+.revision-conversation { flex-grow: 1; min-height: 0; }
+.revision-chat { margin-bottom: auto; overflow: auto; min-height: 48px; }
+.revision-message { max-width: 90%; overflow-wrap: anywhere; }
+.revision-user { align-self: flex-end; }
+.revision-dock { min-width: 0; max-height: 76vh; flex-shrink: 0; box-sizing: border-box; display: flex; flex-direction: column; overflow: auto; }
+.revision-header { min-height: 44px; box-sizing: border-box; flex-shrink: 0; }
+.revision-notice { flex-shrink: 0; padding: 8px 12px 0; }
+.revision-body { min-width: 0; min-height: 112px; overflow: auto; }
+.revision-link { color: var(--dsx-color-noticeLink); }
+.revision-context { padding-bottom: 4px; overflow-wrap: anywhere; }
+.revision-status { overflow-wrap: anywhere; }
+.revision-answer { min-width: 0; }
+.revision-footer { min-width: 0; }
+.revision-paging { margin-left: auto; }
+.revision-attach { min-width: 0; overflow-wrap: anywhere; }
+.revision-composer { min-height: 44px; box-sizing: border-box; }
+.revision-control { min-height: 44px; min-width: 44px; }
+.revision-select { min-height: 44px; }
+.revision-choice { min-height: 44px; }
+.revision-notes { min-width: 0; }
