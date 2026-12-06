@@ -47,6 +47,33 @@ export async function contrastOf(page: Page, selector: string): Promise<number> 
   return ratio(await channels(page, values.color), await channels(page, values.background));
 }
 
+/**
+ * The contrast a rendered control boundary has against the surface outside the control.
+ *
+ * A field stroke is a non-text boundary: the caller sets the minimum (3:1 for a visible
+ * control boundary). The stroke is composited over the nearest painted ancestor, which is
+ * the panel the field sits on rather than the field's own fill.
+ */
+export async function borderContrastOf(page: Page, selector: string): Promise<number> {
+  const values = await page.evaluate((target: string) => {
+    const element = document.querySelector<HTMLElement>(target);
+    if (element === null) throw new Error('Missing element for border contrast: ' + target);
+    const background = (start: Element | null): string => {
+      let current: Element | null = start;
+      while (current !== null) {
+        const value = getComputedStyle(current).backgroundColor;
+        if (value !== 'rgba(0, 0, 0, 0)' && value !== 'transparent') return value;
+        current = current.parentElement;
+      }
+      return getComputedStyle(document.body).backgroundColor;
+    };
+    return { border: getComputedStyle(element).borderTopColor, background: background(element.parentElement) };
+  }, selector);
+  const border = rgbaChannels(values.border);
+  const background = rgbaChannels(values.background);
+  return ratio(overOpaque(border, background), [background[0], background[1], background[2]]);
+}
+
 /** Assert one rendered surface stays legible in the current appearance. */
 export async function expectLegible(page: Page, selector: string, minimum = 4.5): Promise<void> {
   expect(await contrastOf(page, selector)).toBeGreaterThanOrEqual(minimum);

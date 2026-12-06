@@ -1,0 +1,28 @@
+<Screen id="revision-retry" title="Request revision · Retry" layout="question-revision" background="color.canvas">
+  <Stack styleClass="revision-chat" align="start" gap="spacing.sm">
+    <Box styleClass="revision-message" background="color.soft" radius="radius.md" padding="spacing.sm">
+      <Text fontSize="font.size.sm">Let’s plan the pilot.</Text>
+    </Box>
+  </Stack>
+  <Box id="question-dock" styleClass="revision-dock" borderColor="color.border" radius="radius.md" background="color.dock">
+    <Stack styleClass="revision-header" direction="row" justify="between" align="center" gap="spacing.sm" padding="spacing.toolbar">
+      <Text variant="label" fontSize="font.size.xs" fontWeight="font.weight.semibold" color="color.muted">Questions from the agent</Text>
+      <Text id="round-progress" fontSize="font.size.xs" color="color.muted">1 / 4</Text>
+    </Stack>
+    <Divider />
+    <Stack styleClass="revision-body" gap="spacing.sm" padding="spacing.toolbar">
+      <Stack gap="spacing.md">
+        <Text id="request-heading" variant="heading" fontSize="font.size.md" fontWeight="font.weight.semibold">Request revision for question 1</Text>
+        <Text fontSize="font.size.xs" color="color.muted">How many teams should join the pilot?</Text>
+        <Select id="revision-reason" styleClass="revision-select" label="Reason" options={["More context", "Different options", "Something else"]} value="More context" />
+        <Text id="request-disclosure" fontSize="font.size.xs" color="color.muted">The reason and these notes go to the chat. Answers and attachments stay in the draft.</Text>
+        <TextArea id="answer-notes" styleClass="revision-notes" label="Notes for this answer (included in the request)" rows={2} value="What counts as one team?" />
+      </Stack>
+    </Stack>
+    <Divider />
+    <Stack styleClass="revision-footer" direction="row" align="center" justify="end" gap="spacing.sm" wrap padding="spacing.sm">
+      <Button id="cancel-request" styleClass="revision-control" size="sm" variant="secondary" onPress={navigate("revision-failed")}>Cancel</Button>
+      <Button id="send-request" styleClass="revision-control" size="sm" variant="primary" onPress={navigate("revision-waiting")}>Send revision request</Button>
+    </Stack>
+  </Box>
+</Screen>

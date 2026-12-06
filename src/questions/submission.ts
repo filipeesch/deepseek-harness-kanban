@@ -2,7 +2,7 @@ import type { QuestionRound } from '../shared/types.js';
 
 /** One scripted answer to "may this form submit right now, and why not?". */
 export type SubmitState =
-  | { kind: 'blocked'; reason: 'invalid' | 'awaiting-turn' }
+  | { kind: 'blocked'; reason: 'invalid' | 'awaiting-turn' | 'revising' }
   | { kind: 'ready' }
   | { kind: 'submitting' }
   | { kind: 'failed'; message: string };
@@ -12,12 +12,15 @@ export interface SubmitStateInput {
   answersValid: boolean;
   busy: boolean;
   error: string | null;
+  /** Whether this round is waiting for the agent to publish an accepted revision. */
+  revisionPending?: boolean;
 }
 
-/** Busy wins, then invalid answers, then the turn-completion gate, then a stale admission error. */
+/** Busy wins, then invalid answers, then the revision gate, then the turn-completion gate, then a stale admission error. */
 export function submitState(input: SubmitStateInput): SubmitState {
   if (input.busy) return { kind: 'submitting' };
   if (!input.answersValid) return { kind: 'blocked', reason: 'invalid' };
+  if (input.revisionPending) return { kind: 'blocked', reason: 'revising' };
   if (!input.complete) return { kind: 'blocked', reason: 'awaiting-turn' };
   if (input.error) return { kind: 'failed', message: input.error };
   return { kind: 'ready' };

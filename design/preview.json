@@ -5,10 +5,26 @@
     },
     "tab-detail": {
       "summary": "Visual reference: Main stays selected after the stage changes to Code Review. The open ring means Agent running; the filled dot means Unread messages. The strip is illustrative; use Conversation tabs to try the interaction. Native chat and other controls are unchanged."
-    }
+    },
+    "question-revision": { "summary": "Fictitious pilot rollout. Click Request revision to open the reason step. Other remains an answer; Submit belongs on Additional Notes. Unconnected controls illustrate existing behavior." },
+    "revision-request": { "summary": "Select a reason and check the same page Notes that will be shared. Cancel returns to the original page. Sending opens the illustrated waiting state; no message is actually sent." },
+    "revision-waiting": { "summary": "Illustrated wait: the round stays on question 1 with its controls locked. Choose an outcome from the review situations to simulate the agent finishing. The chat message uses the default fictitious reason and note." },
+    "revision-failed": { "summary": "Failure outcome: the original question, selection, notes, and attachment are still available. Request revision again reopens the reason step." },
+    "revision-updated": { "summary": "Success outcome: only the context changes on question 1, so its answer is kept. Question 3 changed materially. Use Next for the untouched question 2 or jump to question 3." },
+    "revision-page-two": { "summary": "After navigation, question 2 has its original content, selection, notes, and attachment. The round summary still shows the revised questions and where to go next." },
+    "revision-page-three": { "summary": "Question 3 needs a new answer. Its old selection is no longer active; its note and attachment are retained. The screen does not bind selection to Next; use the New answer saved situation for the fixture in which the user has answered again." },
+    "revision-page-three-answered": { "summary": "Illustrated state after re-answering question 3. Next leads to Additional Notes, where the original round can be submitted." },
+    "revision-submit": { "summary": "Illustrated final submission surface. The original Additional Notes and its attachment are still here; Submit does not send anything from the preview." }
   },
   "situations": [
     { "id": "main-stays-selected", "label": "Main stays selected after stage change", "parent": "drawer", "target": { "screen": "drawer", "state": "main-selected" } },
-    { "id": "running-tab-selected", "label": "Running conversation selected explicitly", "parent": "drawer", "target": { "screen": "drawer", "state": "review-selected" } }
+    { "id": "running-tab-selected", "label": "Running conversation selected explicitly", "parent": "drawer", "target": { "screen": "drawer", "state": "review-selected" } },
+    { "id": "revising", "label": "Waiting on question 1", "parent": "question-revision", "target": { "screen": "revision-waiting" } },
+    { "id": "revision-succeeds", "label": "Success: context added to question 1", "parent": "revision-waiting", "target": { "screen": "revision-updated" } },
+    { "id": "revision-fails", "label": "Failure: original question restored", "parent": "revision-waiting", "target": { "screen": "revision-failed" } },
+    { "id": "untouched-question", "label": "Question 2: unchanged", "parent": "question-revision", "target": { "screen": "revision-page-two" } },
+    { "id": "dependent-question", "label": "Question 3: answer again", "parent": "question-revision", "target": { "screen": "revision-page-three" } },
+    { "id": "dependent-question-answered", "label": "New answer saved", "parent": "revision-page-three", "target": { "screen": "revision-page-three-answered" } },
+    { "id": "final-submission", "label": "Additional Notes: ready to submit", "parent": "question-revision", "target": { "screen": "revision-submit" } }
   ]
 }

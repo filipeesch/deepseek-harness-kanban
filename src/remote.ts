@@ -5,7 +5,8 @@ import type { TypertContribution } from '@deepseek-ai/dsh-typert-registry';
 import { KanbanStateSchema } from './domain/hub-schema.js';
 import { problem } from './domain/schema-parts.js';
 import { newTaskSchema } from './shared/task-creation.js';
-import type { Command, DriveBrowseView, DriveDiscoveryView, HostSnapshot, HubSharingView, LocalDriveRequest, LocalDriveResult, Outcome, ProjectLocation, QuestionDraftContent, QuestionFeedFrame, QuestionRound, ModelCatalog, SessionInspection, SessionRepairResult, SharingAuthView, SharingChangeSummary, SharingCommand, SnapshotRequest, StoredQuestionDraft, WorkflowExportRequest, WorkflowExportResult, WorkflowImportPlan, WorkflowImportReadRequest, WorktreeDefaults } from './shared/types.js';
+import type { Command, DriveBrowseView, DriveDiscoveryView, HostSnapshot, HubSharingView, LocalDriveRequest, LocalDriveResult, Outcome, ProjectLocation, QuestionDraftContent, QuestionFeedFrame, QuestionPageVersion, QuestionRound, ModelCatalog, SessionInspection, SessionRepairResult, SharingAuthView, SharingChangeSummary, SharingCommand, SnapshotRequest, StoredQuestionDraft, WorkflowExportRequest, WorkflowExportResult, WorkflowImportPlan, WorkflowImportReadRequest, WorktreeDefaults } from './shared/types.js';
+import type { RevisionReason } from './shared/question-revision.js';
 import { SHARING_STORAGES } from './shared/types.js';
 import type { ScriptedStageReview, ScriptedSummary, ScriptedVariablesView } from './shared/scripted.js';
 import { SCRIPTED_HOLD_CODES, SCRIPTED_PHASES } from './shared/scripted.js';
@@ -105,14 +106,21 @@ export const CommandSchema:z.ZodType<Command>=z.discriminatedUnion('type',[
  z.object({type:z.literal('hub.workflows.import'),hubId:id,archive:z.string().min(1).max(Math.ceil(TRANSFER_MAX_COMPRESSED_BYTES/3)*4+1024),decisions:z.array(z.object({name:z.string().min(1),settlement:z.enum(['replace','copy','skip']),copyName:z.string().min(1).max(200).optional(),targetBoardId:id.nullable().optional()}).strict()).max(500)}).strict(),
 ]);
 export const QuestionPageSchema=z.object({question:z.string(),type:z.enum(['exclusive','non_exclusive','freetext']),context:z.string().optional(),options:z.array(z.object({title:z.string(),description:z.string()}).strict()).optional(),weight:z.enum(['critical','medium','easy']).optional(),model_lean:z.string().optional(),model_lean_reason:z.string().optional(),answers_affect_followup:z.boolean().optional()}).strict();
-export const QuestionRoundSchema=z.object({id:z.string(),sessionId:z.string(),turnId:z.string(),pages:z.array(z.object({callId:z.string(),sequence:z.number(),page:QuestionPageSchema}).strict()),complete:z.boolean(),answered:z.boolean()}).strict();
-const questionAnswerSchema=z.object({choices:z.array(z.string().max(512)).max(64),text:z.string().max(65536),other:z.string().max(65536),notes:z.string().max(65536)}).strict();
+const QuestionRevisionPageSchema=z.object({questionId:z.string().min(1),requiresNewAnswer:z.boolean()}).strict();
+const QuestionRevisionStateSchema=z.object({status:z.enum(['pending','failed','updated']),requestId:z.string().min(1),questionId:z.string().min(1),responseTurn:z.number().int().nonnegative().optional(),changed:z.array(QuestionRevisionPageSchema).max(64)}).strict();
+const RevisionReasonSchema=z.enum(['More context','Different options','Something else']);
+export const QuestionRoundSchema=z.object({id:z.string(),sessionId:z.string(),turnId:z.string(),pages:z.array(z.object({callId:z.string(),sequence:z.number(),page:QuestionPageSchema,questionId:z.string().min(1),contentRevision:z.number().int().nonnegative()}).strict()),complete:z.boolean(),answered:z.boolean(),revision:QuestionRevisionStateSchema.optional()}).strict();
+const questionAnswerSchema=z.object({choices:z.array(z.string().max(512)).max(64),text:z.string().max(65536),other:z.string().max(65536),notes:z.string().max(65536),revision:z.number().int().nonnegative().optional()}).strict();
 /** One task attachment's bytes, base64-encoded for the wire. */
 export const TaskAttachmentBytesSchema = z.object({ name: z.string().min(1), bytes: z.number().int().nonnegative(), origin: z.string().min(1), data: z.string() }).strict();
 const questionDraftSlideSchema=z.discriminatedUnion('kind',[z.object({kind:z.literal('page'),callId:id}).strict(),z.object({kind:z.literal('notes')}).strict()]);
 const questionAttachmentSchema=z.object({id:id,name:z.string().min(1).max(255),bytes:z.number().int().nonnegative()}).strict();
-const questionDraftContentSchema=z.object({answers:z.record(id,questionAnswerSchema).refine(answers=>Object.keys(answers).length<=64,'A draft cannot hold more than 64 answers.'),generalNotes:z.string().max(65536),pageAttachments:z.record(id,z.array(questionAttachmentSchema)).optional(),roundAttachments:z.array(questionAttachmentSchema).optional(),attachmentOrder:z.array(id).optional(),active:questionDraftSlideSchema.nullable()}).strict();
+const questionDraftContentSchema=z.object({draftRevision:z.number().int().nonnegative().optional(),answers:z.record(id,questionAnswerSchema).refine(answers=>Object.keys(answers).length<=64,'A draft cannot hold more than 64 answers.'),generalNotes:z.string().max(65536),pageAttachments:z.record(id,z.array(questionAttachmentSchema)).optional(),roundAttachments:z.array(questionAttachmentSchema).optional(),attachmentOrder:z.array(id).optional(),active:questionDraftSlideSchema.nullable()}).strict();
 export const QuestionDraftContentSchema:z.ZodType<QuestionDraftContent>=questionDraftContentSchema;
+/** One part of a person-authored answer prompt: its text or an uploaded receipt. */
+const humanPromptPartSchema=z.discriminatedUnion('type',[z.object({type:z.literal('text'),text:z.string().max(65536)}).strict(),z.object({type:z.literal('file'),receiptId:id}).strict()]);
+export const QuestionAnswerContentSchema=z.array(humanPromptPartSchema).min(1).max(64);
+export type QuestionAnswerContent=z.infer<typeof QuestionAnswerContentSchema>;
 export const StoredQuestionDraftSchema:z.ZodType<StoredQuestionDraft>=questionDraftContentSchema.extend({updatedAt:z.string().min(1).max(64)}).strict();
 export const QuestionFeedFrameSchema:z.ZodType<QuestionFeedFrame>=z.object({kind:z.enum(['baseline','update']),rounds:z.array(QuestionRoundSchema),drafts:z.record(id,StoredQuestionDraftSchema).optional()}).strict();
 const SettledTurnSchema=z.object({seq:z.number().int().nonnegative(),outcome:z.enum(['ok','error'])}).strict();
@@ -206,6 +214,8 @@ const contribution=createTypertContribution({package:PACKAGE_NAME,methods:{
  'kanban/dismissQuestions':{...base,parameters:[parameter('request',z.object({sessionId:id,roundId:id}).strict(),'QuestionDismissal')],result:codec('QuestionDismissalOutcome',()=>outcome(z.array(QuestionRoundSchema)))},
  'kanban/answerQuestionRound':{...base,parameters:[parameter('request',z.object({sessionId:id,roundId:id}).strict(),'QuestionRetirement')],result:codec('QuestionRetirementOutcome',()=>outcome(z.array(QuestionRoundSchema)))},
  'kanban/saveQuestionDraft':{...base,parameters:[parameter('request',z.object({sessionId:id,roundId:id,draft:QuestionDraftContentSchema.nullable()}).strict(),'QuestionDraftWrite')],result:codec('QuestionDraftOutcome',()=>outcome(StoredQuestionDraftSchema.nullable()))},
+ 'kanban/requestQuestionRevision':{...base,parameters:[parameter('request',z.object({sessionId:id,roundId:id,questionId:id,reason:RevisionReasonSchema,draft:QuestionDraftContentSchema}).strict(),'QuestionRevisionRequest')],result:codec('QuestionRevisionOutcome',()=>outcome(z.object({requestId:id}).strict()))},
+ 'kanban/admitQuestionAnswer':{...base,parameters:[parameter('request',z.object({sessionId:id,roundId:id,content:QuestionAnswerContentSchema,pageVersions:z.array(z.object({questionId:id,contentRevision:z.number().int().nonnegative()}).strict()).min(1)}).strict(),'QuestionAnswerAdmission')],result:codec('QuestionAnswerOutcome',()=>outcome(z.array(QuestionRoundSchema)))},
  'kanban/scriptedReview':{...base,parameters:[parameter('request',z.object({boardId:id.optional(),stageId:id.optional(),taskId:id.optional()}).strict(),'ScriptedReviewLookup')],result:codec('ScriptedReviewOutcome',()=>outcome(ScriptedStageReviewSchema))},
  'kanban/scriptedVariables':{...base,parameters:[parameter('request',z.object({taskId:id}).strict(),'TaskLookup')],result:codec('ScriptedVariablesOutcome',()=>outcome(ScriptedVariablesSchema))},
  'kanban/modelCatalog':{...base,parameters:[parameter('request',z.object({refresh:z.boolean().optional()}).strict(),'ModelCatalogLookup')],result:codec('ModelCatalogOutcome',()=>outcome(ModelCatalogSchema))},
@@ -234,6 +244,21 @@ export interface KanbanRemote {
  dismissQuestions(request:{sessionId:string;roundId:string}):Promise<RemoteResult<Outcome<QuestionRound[]>>>;
  answerQuestionRound(request:{sessionId:string;roundId:string}):Promise<RemoteResult<Outcome<QuestionRound[]>>>;
  saveQuestionDraft(request:{sessionId:string;roundId:string;draft:QuestionDraftContent|null}):Promise<RemoteResult<Outcome<StoredQuestionDraft|null>>>;
+ /**
+  * Admit one revision request for a question page.
+  *
+  * The host validates the open round and page, persists the latest draft and a durable
+  * attempt, then admits the ordinary message. Reload and other views see the pending state
+  * from the attempt before the transcript records the request.
+  */
+ requestQuestionRevision(request:{sessionId:string;roundId:string;questionId:string;reason:RevisionReason;draft:QuestionDraftContent}):Promise<RemoteResult<Outcome<{requestId:string}>>>;
+ /**
+  * Admit one structured answer for an open round.
+  *
+  * The host decides eligibility under the round boundary before admitting the native
+  * prompt, then records the answer. A revision request and an answer cannot both win.
+  */
+ admitQuestionAnswer(request:{sessionId:string;roundId:string;content:QuestionAnswerContent;pageVersions:readonly QuestionPageVersion[]}):Promise<RemoteResult<Outcome<QuestionRound[]>>>;
  scriptedReview(request:{boardId?:string;stageId?:string;taskId?:string}):Promise<RemoteResult<Outcome<ScriptedStageReview>>>;
  scriptedVariables(request:{taskId:string}):Promise<RemoteResult<Outcome<ScriptedVariablesView>>>;
  modelCatalog(request:{refresh?:boolean}):Promise<RemoteResult<Outcome<ModelCatalog>>>;
@@ -254,7 +279,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   'kanban/scriptedReview':KanbanRemote['scriptedReview'];
   'kanban/scriptedVariables':KanbanRemote['scriptedVariables'];
   'kanban/snapshot':KanbanRemote['snapshot']; 'kanban/command':KanbanRemote['command']; 'kanban/sharing':KanbanRemote['sharing'];
-  'kanban/branches':KanbanRemote['branches']; 'kanban/worktreeDefault':KanbanRemote['worktreeDefault']; 'kanban/detectProject':KanbanRemote['detectProject']; 'kanban/sessionInspect':KanbanRemote['sessionInspect']; 'kanban/sessionRepair':KanbanRemote['sessionRepair']; 'kanban/localDrive':KanbanRemote['localDrive']; 'kanban/dismissQuestions':KanbanRemote['dismissQuestions']; 'kanban/saveQuestionDraft':KanbanRemote['saveQuestionDraft']; 'kanban/modelCatalog':KanbanRemote['modelCatalog']; 'kanban/mcpServers':KanbanRemote['mcpServers']; 'kanban/exportWorkflows':KanbanRemote['exportWorkflows']; 'kanban/readWorkflowImport':KanbanRemote['readWorkflowImport']; 'kanban/questionsFollow':KanbanRemote['questionsFollow']; 'kanban/follow':KanbanRemote['follow']; 'kanban/readTaskAttachment':KanbanRemote['readTaskAttachment']; 'kanban/saveQuestionAttachment':KanbanRemote['saveQuestionAttachment']; 'kanban/readQuestionAttachment':KanbanRemote['readQuestionAttachment']; 'kanban/removeQuestionAttachment':KanbanRemote['removeQuestionAttachment'];
+  'kanban/branches':KanbanRemote['branches']; 'kanban/worktreeDefault':KanbanRemote['worktreeDefault']; 'kanban/detectProject':KanbanRemote['detectProject']; 'kanban/sessionInspect':KanbanRemote['sessionInspect']; 'kanban/sessionRepair':KanbanRemote['sessionRepair']; 'kanban/localDrive':KanbanRemote['localDrive']; 'kanban/dismissQuestions':KanbanRemote['dismissQuestions']; 'kanban/saveQuestionDraft':KanbanRemote['saveQuestionDraft']; 'kanban/requestQuestionRevision':KanbanRemote['requestQuestionRevision']; 'kanban/admitQuestionAnswer':KanbanRemote['admitQuestionAnswer']; 'kanban/modelCatalog':KanbanRemote['modelCatalog']; 'kanban/mcpServers':KanbanRemote['mcpServers']; 'kanban/exportWorkflows':KanbanRemote['exportWorkflows']; 'kanban/readWorkflowImport':KanbanRemote['readWorkflowImport']; 'kanban/questionsFollow':KanbanRemote['questionsFollow']; 'kanban/follow':KanbanRemote['follow']; 'kanban/readTaskAttachment':KanbanRemote['readTaskAttachment']; 'kanban/saveQuestionAttachment':KanbanRemote['saveQuestionAttachment']; 'kanban/readQuestionAttachment':KanbanRemote['readQuestionAttachment']; 'kanban/removeQuestionAttachment':KanbanRemote['removeQuestionAttachment'];
  }
 }
 export default TYPERT_REMOTE;

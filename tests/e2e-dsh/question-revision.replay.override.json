@@ -1,0 +1,1639 @@
+[
+  {
+    "kind": "chunks",
+    "chunks": [
+      {
+        "type": "block-start",
+        "index": 0,
+        "blockType": "text"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": " Held."
+      },
+      {
+        "type": "block-end",
+        "index": 0,
+        "block": {
+          "type": "text",
+          "text": "Held the turn open."
+        }
+      },
+      {
+        "type": "usage",
+        "usage": {
+          "inputTokens": 96,
+          "outputTokens": 240,
+          "totalTokens": 336
+        }
+      },
+      {
+        "type": "finish",
+        "reason": {
+          "kind": "stop"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "chunks",
+    "chunks": [
+      {
+        "type": "block-start",
+        "index": 0,
+        "blockType": "tool-call"
+      },
+      {
+        "type": "tool-call-delta",
+        "index": 0,
+        "id": "call-revision-0",
+        "name": "decision_request",
+        "argumentsDelta": "{\"question\":\"Which **destination** should we use, and why?\",\"type\":\"freetext\",\"question_id\":\"question:kanban-question-call\"}"
+      },
+      {
+        "type": "block-end",
+        "index": 0,
+        "block": {
+          "type": "tool-call",
+          "id": "call-revision-0",
+          "name": "decision_request",
+          "arguments": "{\"question\":\"Which **destination** should we use, and why?\",\"type\":\"freetext\",\"question_id\":\"question:kanban-question-call\"}"
+        }
+      },
+      {
+        "type": "block-start",
+        "index": 1,
+        "blockType": "tool-call"
+      },
+      {
+        "type": "tool-call-delta",
+        "index": 1,
+        "id": "call-revision-1",
+        "name": "decision_request",
+        "argumentsDelta": "{\"question\":\"Which **destination** should we use?\",\"type\":\"freetext\",\"context\":\"A team is a group with one lead and a shared queue.\",\"question_id\":\"question:kanban-question-call\"}"
+      },
+      {
+        "type": "block-end",
+        "index": 1,
+        "block": {
+          "type": "tool-call",
+          "id": "call-revision-1",
+          "name": "decision_request",
+          "arguments": "{\"question\":\"Which **destination** should we use?\",\"type\":\"freetext\",\"context\":\"A team is a group with one lead and a shared queue.\",\"question_id\":\"question:kanban-question-call\"}"
+        }
+      },
+      {
+        "type": "block-start",
+        "index": 2,
+        "blockType": "tool-call"
+      },
+      {
+        "type": "tool-call-delta",
+        "index": 2,
+        "id": "call-revision-2",
+        "name": "decision_request",
+        "argumentsDelta": "{\"question\":\"Which **database** should we use, and why?\",\"type\":\"exclusive\",\"options\":[{\"title\":\"Local\",\"description\":\"A file next to the project.\"},{\"title\":\"Remote\",\"description\":\"A hosted cluster.\"}],\"context\":\"The destination choice depends on how the database is hosted.\",\"question_id\":\"question:kanban-question-call-2\"}"
+      },
+      {
+        "type": "block-end",
+        "index": 2,
+        "block": {
+          "type": "tool-call",
+          "id": "call-revision-2",
+          "name": "decision_request",
+          "arguments": "{\"question\":\"Which **database** should we use, and why?\",\"type\":\"exclusive\",\"options\":[{\"title\":\"Local\",\"description\":\"A file next to the project.\"},{\"title\":\"Remote\",\"description\":\"A hosted cluster.\"}],\"context\":\"The destination choice depends on how the database is hosted.\",\"question_id\":\"question:kanban-question-call-2\"}"
+        }
+      },
+      {
+        "type": "usage",
+        "usage": {
+          "inputTokens": 96,
+          "outputTokens": 72,
+          "totalTokens": 168
+        }
+      },
+      {
+        "type": "finish",
+        "reason": {
+          "kind": "stop"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "chunks",
+    "chunks": [
+      {
+        "type": "block-start",
+        "index": 0,
+        "blockType": "text"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "Context and dependent page updated."
+      },
+      {
+        "type": "block-end",
+        "index": 0,
+        "block": {
+          "type": "text",
+          "text": "Context and dependent page updated."
+        }
+      },
+      {
+        "type": "usage",
+        "usage": {
+          "inputTokens": 96,
+          "outputTokens": 6,
+          "totalTokens": 102
+        }
+      },
+      {
+        "type": "finish",
+        "reason": {
+          "kind": "stop"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "chunks",
+    "chunks": [
+      {
+        "type": "block-start",
+        "index": 0,
+        "blockType": "text"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "I could not revise that page this time."
+      },
+      {
+        "type": "block-end",
+        "index": 0,
+        "block": {
+          "type": "text",
+          "text": "I could not revise that page this time."
+        }
+      },
+      {
+        "type": "usage",
+        "usage": {
+          "inputTokens": 96,
+          "outputTokens": 9,
+          "totalTokens": 105
+        }
+      },
+      {
+        "type": "finish",
+        "reason": {
+          "kind": "stop"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "chunks",
+    "chunks": [
+      {
+        "type": "block-start",
+        "index": 0,
+        "blockType": "text"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "."
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "Staging a replacement"
+      },
+      {
+        "type": "block-end",
+        "index": 0,
+        "block": {
+          "type": "text",
+          "text": "Staging a replacement that must never publish."
+        }
+      },
+      {
+        "type": "block-start",
+        "index": 1,
+        "blockType": "tool-call"
+      },
+      {
+        "type": "tool-call-delta",
+        "index": 1,
+        "id": "call-aborted-revision",
+        "name": "decision_request",
+        "argumentsDelta": "{\"question\":\"Which **destination** should we use?\",\"type\":\"freetext\",\"context\":\"A staged replacement that an interrupted turn must never publish.\",\"question_id\":\"question:kanban-question-call\"}"
+      },
+      {
+        "type": "block-end",
+        "index": 1,
+        "block": {
+          "type": "tool-call",
+          "id": "call-aborted-revision",
+          "name": "decision_request",
+          "arguments": "{\"question\":\"Which **destination** should we use?\",\"type\":\"freetext\",\"context\":\"A staged replacement that an interrupted turn must never publish.\",\"question_id\":\"question:kanban-question-call\"}"
+        }
+      },
+      {
+        "type": "usage",
+        "usage": {
+          "inputTokens": 96,
+          "outputTokens": 60,
+          "totalTokens": 156
+        }
+      },
+      {
+        "type": "finish",
+        "reason": {
+          "kind": "stop"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "chunks",
+    "chunks": [
+      {
+        "type": "block-start",
+        "index": 0,
+        "blockType": "text"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "Answer received."
+      },
+      {
+        "type": "block-end",
+        "index": 0,
+        "block": {
+          "type": "text",
+          "text": "Answer received."
+        }
+      },
+      {
+        "type": "usage",
+        "usage": {
+          "inputTokens": 96,
+          "outputTokens": 3,
+          "totalTokens": 99
+        }
+      },
+      {
+        "type": "finish",
+        "reason": {
+          "kind": "stop"
+        }
+      }
+    ]
+  }
+]

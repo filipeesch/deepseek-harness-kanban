@@ -439,14 +439,51 @@ const SHORT_CONTEXT = 'The review left one finding, and the next stage starts wi
 const questionCase = new URLSearchParams(window.location.search).get('case') ?? 'default';
 const round: QuestionRound = {
   id: 'round-1', sessionId: 'session-1', turnId: '1', complete: true, answered: false,
-  pages: [{ callId: 'call-1', sequence: 0, page: { question: 'Which **storage** should we use?', type: 'exclusive', options: [{ title: 'Local', description: 'Keep it local.' }, { title: 'Remote', description: 'Use a service.' }] } }],
+  pages: [{ callId: 'call-1', sequence: 0, page: { question: 'Which **storage** should we use?', type: 'exclusive', options: [{ title: 'Local', description: 'Keep it local.' }, { title: 'Remote', description: 'Use a service.' }] }, questionId: 'question:call-1', contentRevision: 0 }],
 };
-const secondPage: RoundPage = { callId: 'call-2', sequence: 1, page: { question: 'Which **theme** should we use?', type: 'freetext' } };
+const secondPage: RoundPage = { callId: 'call-2', sequence: 1, page: { question: 'Which **theme** should we use?', type: 'freetext' }, questionId: 'question:call-2', contentRevision: 0 };
+const thirdPage: RoundPage = { callId: 'call-3', sequence: 2, page: { question: 'How many teams should join the **pilot**?', type: 'freetext' }, questionId: 'question:call-3', contentRevision: 1 };
+const REVISION_CONTEXT = 'A team is a group with one lead and a shared queue. Count teams, not individual participants.';
+/** The round-local revision state the revision cases present. */
+function revisionState(): QuestionRound['revision'] {
+  if (questionCase === 'revision-pending') return { status: 'pending', requestId: 'request-1', questionId: 'question:call-1', changed: [] };
+  if (questionCase === 'revision-failed') return { status: 'failed', requestId: 'request-1', questionId: 'question:call-1', changed: [] };
+  if (questionCase === 'revision-updated') {
+    return {
+      status: 'updated', requestId: 'request-1', questionId: 'question:call-1',
+      changed: [{ questionId: 'question:call-1', requiresNewAnswer: false }, { questionId: 'question:call-3', requiresNewAnswer: true }],
+    };
+  }
+  return undefined;
+}
+function revisionPages(revision: NonNullable<QuestionRound['revision']>): RoundPage[] {
+  const first = revision.status === 'updated' ? { ...round.pages[0]!, page: { ...round.pages[0]!.page, context: REVISION_CONTEXT } } : round.pages[0]!;
+  const third = revision.status === 'updated' ? thirdPage : { ...thirdPage, contentRevision: 0 };
+  return [first, secondPage, third];
+}
 function QuestionScenario() {
   const outOfOrder = questionCase === 'out-of-order-page';
-  const [value, setValue] = useState<QuestionRound>(() => ({ ...round, pages: outOfOrder ? [secondPage] : round.pages, complete: !outOfOrder && questionCase !== 'waiting' && questionCase !== 'new-page' }));
+  const revision = revisionState();
+  const [value, setValue] = useState<QuestionRound>(() => ({
+    ...round,
+    pages: revision === undefined ? (outOfOrder ? [secondPage] : round.pages) : revisionPages(revision),
+    complete: !outOfOrder && questionCase !== 'waiting' && questionCase !== 'new-page',
+    ...(revision === undefined ? {} : { revision }),
+  }));
   const [hidden, setHidden] = useState(questionCase === 'hidden');
-  const storedDraft: StoredQuestionDraft | undefined = questionCase === 'draft' || questionCase === 'files' ? {
+  const revisionDraft: StoredQuestionDraft | undefined = revision === undefined ? undefined : {
+    answers: {
+      'call-1': { choices: ['Local'], text: '', other: '', notes: 'What counts as one team?', revision: 0 },
+      'call-2': { choices: [], text: 'Use the dark theme.', other: '', notes: '', revision: 0 },
+      'call-3': { choices: [], text: 'Two teams.', other: '', notes: 'Keep the rollout small.', revision: 0 },
+    },
+    generalNotes: 'Share the decision at the next planning session.',
+    pageAttachments: { 'call-3': [{ id: 'pilot-1', name: 'pilot-outline.pdf', bytes: 4096 }] },
+    attachmentOrder: ['pilot-1'],
+    active: { kind: 'page', callId: 'call-1' },
+    updatedAt: '2026-11-12T10:00:00.000Z',
+  };
+  const storedDraft: StoredQuestionDraft | undefined = revisionDraft ?? (questionCase === 'draft' || questionCase === 'files' ? {
     answers: { 'call-1': { choices: ['Local'], text: '', other: '', notes: 'Restored from the host.' } },
     generalNotes: 'Restored Additional Notes.',
     pageAttachments: { 'call-1': [{ id: 'draft-1', name: 'storage-comparison.csv', bytes: 18432 }] },
@@ -454,11 +491,11 @@ function QuestionScenario() {
     attachmentOrder: ['draft-1', 'draft-2'],
     active: { kind: 'page', callId: 'call-1' },
     updatedAt: '2026-11-12T10:00:00.000Z',
-  } : undefined;
+  } : undefined);
   // The file case serves a draft-file port with restored attachments, so the answer
   // file controls and their states can be captured, and it records what a submission
   // would deliver so the browser lane can read the reply a real conversation receives.
-  const filePort = questionCase === 'files'
+  const filePort = questionCase === 'files' || revision !== undefined
     ? {
       save: async (file: { name: string; bytes: number }) => ({ id: 'att-' + file.name, name: file.name, bytes: file.bytes }),
       load: async () => 'YWJj',
@@ -468,17 +505,51 @@ function QuestionScenario() {
       ? { save: async () => { throw new Error('The file could not be stored.'); }, load: async () => 'YWJj' }
       : undefined;
   const [reply, setReply] = useState<{ text: string; files: string[] } | null>(null);
-  return <div style={{ padding: 20, width: 520 }}>
-    <QuestionForm round={value} hidden={hidden} {...(storedDraft === undefined ? {} : { storedDraft })} {...(filePort === undefined ? {} : { files: filePort })} onSubmit={(text, files) => {
-      setReply({ text, files: files.map(file => file.name) });
-      if (questionCase === 'submit') setHidden(true);
-    }} onDismiss={() => {}} />
+  const [requested, setRequested] = useState<string | null>(null);
+  const requestRevision = async (request: { questionId: string; reason: string; draft: { answers: Record<string, { notes: string }> } }) => {
+    const callId = request.questionId.slice('question:'.length);
+    setRequested(request.reason + ': ' + (request.draft.answers[callId]?.notes ?? ''));
+    // Mirror the host: the durable attempt is published as this round's pending state.
+    setValue(previous => ({ ...previous, revision: { status: 'pending', requestId: 'request-1', questionId: request.questionId, changed: [] } }));
+    return 'request-1';
+  };
+  const form = <QuestionForm round={value} hidden={hidden} {...(storedDraft === undefined ? {} : { storedDraft })} {...(filePort === undefined ? {} : { files: filePort })} {...(revision === undefined ? {} : { onRequestRevision: requestRevision })} onSubmit={(text, files) => {
+    setReply({ text, files: files.map(file => file.name) });
+    if (questionCase === 'submit') setHidden(true);
+  }} onDismiss={() => {}} />;
+  const extras = <>
     {reply !== null && <output data-testid="answer-reply" data-files={reply.files.join(',')}>{reply.text}</output>}
+    {requested !== null && <output data-testid="revision-request">{requested}</output>}
     {questionCase === 'new-page' && <button type="button" onClick={() => setValue(previous => ({ ...previous, pages: [...previous.pages, secondPage] }))}>Add page</button>}
     {outOfOrder && <>
       <input aria-label="Conversation composer" />
       <button type="button" onClick={() => setValue(previous => ({ ...previous, pages: [round.pages[0]!, secondPage] }))}>Deliver earlier page</button>
     </>}
+  </>;
+  // The compact seat composition: the strip lives in the same scrollport and sticky
+  // composer stack as the real dock, so the low-height coverage exercises the seat budget
+  // and keeps the composer and the strip's actions reachable together.
+  if (query.get('seat') === '1') return <div className="dsh-kanban" style={{
+    display: 'flex', flexDirection: 'column', height: '100dvh', overflow: 'hidden',
+    '--dsh-composer-side-clearance': '16px',
+    '--dsh-composer-dock-inset': '8px',
+    '--dsh-composer-card-max-width': '720px',
+  } as React.CSSProperties}>
+    <div data-scroll-body="" style={{ flex: '1 1 auto', minHeight: 0, overflow: 'auto', display: 'flex', flexDirection: 'column' }}>
+      <div data-transcript="" style={{ flex: '1 0 auto', padding: 16, opacity: 0.7 }}>Ordinary conversation transcript (harness stand-in).</div>
+      <div data-composer-seat="" style={{ position: 'sticky', bottom: 0, zIndex: 9, flex: 'none', display: 'flex', flexDirection: 'column' }}>
+        <div data-composer-stack="" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <DockStrip>{form}</DockStrip>
+          <div data-composer-stand-in="" style={{ boxSizing: 'border-box', width: 'calc(100% - 2 * var(--dsh-composer-side-clearance))', maxWidth: 'var(--dsh-composer-card-max-width)', margin: '0 auto', border: '1px solid var(--dsw-alias-border-l2,CanvasText)', borderRadius: 10, padding: '12px 14px', minHeight: 96, opacity: 0.75 }}>
+            <textarea data-composer-input="" aria-label="Message" placeholder="Message or run a task" style={{ display: 'block', width: '100%', minHeight: 64, border: 0, background: 'transparent', color: 'inherit', font: 'inherit', resize: 'none', padding: 0 }} />
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>;
+  return <div style={{ padding: 20, width: revision === undefined ? 520 : undefined }}>
+    {form}
+    {extras}
   </div>;
 }
 
@@ -624,9 +695,10 @@ function FeedStatusScenario() {
     answer: async () => [],
     noteRetirementFailure: () => {},
     clearRetirementFailure: () => {},
-    drafts: { read: () => undefined, update: () => {}, clear: () => {}, flush: () => {} },
+    drafts: { read: () => undefined, update: () => {}, clear: () => {}, flush: async () => {} },
     files: () => undefined,
     submitWithFiles: async (_sessionId, _roundId, text) => { void text; },
+    requestRevision: async (_sessionId, _request) => 'request-1',
     discardFile: async () => {},
     focusComposer: () => {},
   }), [view]);
@@ -746,6 +818,8 @@ function DecisionScenario() {
       pages: Array.from({ length: questionPages }, (_page, pageIndex) => ({
         ...first,
         callId: 'call-' + (index + 1) + (pageIndex === 0 ? '' : '-' + (pageIndex + 1)),
+        questionId: 'question:call-' + (index + 1) + (pageIndex === 0 ? '' : '-' + (pageIndex + 1)),
+        contentRevision: 0,
         sequence: pageIndex,
         page: {
           ...first.page,

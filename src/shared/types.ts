@@ -821,9 +821,63 @@ export interface QuestionPage {
   options?: QuestionOption[]; weight?: 'critical' | 'medium' | 'easy';
   model_lean?: string; model_lean_reason?: string; answers_affect_followup?: boolean;
 }
-export interface RoundPage { callId: string; sequence: number; page: QuestionPage }
-export interface QuestionRound { id: string; sessionId: string; turnId: string; pages: RoundPage[]; complete: boolean; answered: boolean }
-export interface QuestionAnswer { choices: string[]; text: string; other: string; notes: string }
+/**
+ * One question page as a round presents it.
+ *
+ * `questionId` is the page's stable system identity: replacing the page's content keeps the
+ * same identity, the same position, and the same draft key. `contentRevision` counts the
+ * revisions that changed the wording, type, or available answers; a draft answer records the
+ * revision it was entered for, so an invalidated answer is never mistaken for a current one.
+ */
+/** The page version a structured answer was composed against. */
+export interface QuestionPageVersion { questionId: string; contentRevision: number }
+export interface RoundPage { callId: string; sequence: number; page: QuestionPage; questionId: string; contentRevision: number }
+/** One page an applied revision changed. */
+export interface QuestionRevisionPage {
+  /** The changed page's stable identity. */
+  questionId: string;
+  /** Whether the change invalidated the answer the person had already entered on that page. */
+  requiresNewAnswer: boolean;
+}
+/**
+ * The round-local state of one revision request.
+ *
+ * A request keeps the round on its originating page until the agent's turn ends: pending
+ * while it runs, failed when that turn returns no valid replacement for the requested page,
+ * and updated once the accepted replacements are published together.
+ */
+export interface QuestionRevisionState {
+  status: 'pending' | 'failed' | 'updated';
+  /** The request identity the admitted prompt carried. */
+  requestId: string;
+  /** The page the person asked to revise. */
+  questionId: string;
+  /**
+   * The turn that consumes the request prompt. Absent for a request the host has only
+   * persisted and not yet observed in the transcript; the tool then accepts the execution
+   * on the projection's own authority.
+   */
+  responseTurn?: number;
+  /** The pages the applied revision changed, in page order; empty until a revision is applied. */
+  changed: QuestionRevisionPage[];
+}
+/**
+ * One revision request the host admitted for a conversation but whose ordinary message
+ * may not be recorded yet. It bridges the native queue window across reload and restart.
+ */
+export interface QuestionRevisionAttempt {
+  roundId: string;
+  questionId: string;
+  requestId: string;
+  /** False between the durable write and the native admission acknowledgment. */
+  admitted: boolean;
+  createdAt: string;
+}
+export interface QuestionRound { id: string; sessionId: string; turnId: string; pages: RoundPage[]; complete: boolean; answered: boolean; revision?: QuestionRevisionState }
+export interface QuestionAnswer { choices: string[]; text: string; other: string; notes: string; /**
+ * The page content revision this answer was entered for. A missing value belongs to an
+ * answer stored before revisions existed, which answers the page's original content.
+ */ revision?: number }
 /** The slide a draft resumes on: one received question page, or the round's Additional Notes. */
 export type QuestionDraftSlide = { kind: 'page'; callId: string } | { kind: 'notes' };
 /**
@@ -839,6 +893,11 @@ export interface QuestionAttachment {
 }
 /** The durable subset of one round's form state; transient UI state is never stored. */
 export interface QuestionDraftContent {
+  /**
+   * Monotonic per-round draft version. The host accepts a write only when it is newer
+   * than the stored one, so a stale view cannot overwrite a newer answer.
+   */
+  draftRevision?: number;
   answers: Record<string, QuestionAnswer>;
   generalNotes: string;
   /** Files attached to each question page, keyed by the page callId. */

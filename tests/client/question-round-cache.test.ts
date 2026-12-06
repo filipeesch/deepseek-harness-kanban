@@ -7,7 +7,7 @@ function round(id: string, sessionId = 'a', overrides: Partial<QuestionRound> = 
     id,
     sessionId,
     turnId: id.split(':').at(-1) ?? '1',
-    pages: [{ callId: id + '-call', sequence: 1, page: { type: 'freetext', question: 'Which approach?' } }],
+    pages: [{ callId: id + '-call', sequence: 1, page: { type: 'freetext', question: 'Which approach?' }, questionId: 'question:' + id + '-call', contentRevision: 0 }],
     complete: true,
     answered: false,
     ...overrides,

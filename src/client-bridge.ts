@@ -8,7 +8,9 @@ import { mergeSnapshotFrame, type MergedHostSnapshot } from './client/snapshot-m
 import { ConversationReadState } from './client/conversation-read-state.js';
 import type { KeyValueStorage } from './client/key-value-storage.js';
 import type { KanbanRemote } from './remote.js';
-import type { ClientApi, Command, HostSnapshot, KanbanSnapshot, Outcome, Problem, QuestionFeedFrame, QuestionRound, SharingCommand, SnapshotRequest, WorkflowExportRequest, WorkflowImportReadRequest } from './shared/types.js';
+import type { ClientApi, Command, HostSnapshot, KanbanSnapshot, Outcome, Problem, QuestionDraftContent, QuestionFeedFrame, QuestionPageVersion, QuestionRound, SharingCommand, SnapshotRequest, WorkflowExportRequest, WorkflowImportReadRequest } from './shared/types.js';
+import type { RevisionReason } from './shared/question-revision.js';
+import type { QuestionAnswerContent } from './remote.js';
 import { QuestionRoundCache, type QuestionRoundView } from './client/question-round-cache.js';
 import { QuestionDraftState, type QuestionDraftPort } from './client/question-draft-state.js';
 import { asProblem } from './client/problem.js';
@@ -287,6 +289,27 @@ export class ClientBridge {
   /** Drop a failed retirement once the same round retired. */
   clearRetirementFailure(roundId: string): void {
     if (!this.disposed) this.questions.clearRetirementFailure(roundId);
+  }
+  /**
+   * Admit one revision request through the host.
+   *
+   * The host validates the open round and page, persists the latest draft and a durable
+   * attempt, and only then sends the ordinary message. Resolving means the attempt is
+   * durable, so a reload before the native queue consumes it still shows the wait.
+   */
+  /**
+   * Admit one structured answer through the host, which decides before the native prompt
+   * is sent and then records the answer. The returned rounds exclude the retired one.
+   */
+  async admitQuestionAnswer(request: { sessionId: string; roundId: string; content: QuestionAnswerContent; pageVersions: readonly QuestionPageVersion[] }): Promise<readonly QuestionRound[]> {
+    if (this.disposed) throw new Error('The Kanban client is not available.');
+    return unwrap(await this.remote.kanban.admitQuestionAnswer(request));
+  }
+  async requestQuestionRevision(request: { sessionId: string; roundId: string; questionId: string; reason: RevisionReason; draft: QuestionDraftContent }): Promise<string> {
+    if (this.disposed) throw new Error('The Kanban client is not available.');
+    // The page call identity belongs to the form's presentation, not to the host contract.
+    const wire = { sessionId: request.sessionId, roundId: request.roundId, questionId: request.questionId, reason: request.reason, draft: request.draft };
+    return unwrap(await this.remote.kanban.requestQuestionRevision(wire)).requestId;
   }
   /** Dismiss the displayed round and leave every other unresolved round in the stack. */
   async dismissQuestions(sessionId: string, roundId: string): Promise<readonly QuestionRound[]> {

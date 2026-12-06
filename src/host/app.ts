@@ -22,12 +22,15 @@ import { openTurnIdentity, type TurnBoundaryPort } from './turn-identity.js';
 import { admitTurnAdvance } from './advance-admission.js';
 import { readPendingUserWork, withQuestionPending } from './pending-source.js';
 import type { ConversationFactsSource } from './native-facts.js';
-import type { AdvanceOrigin, AutoModePauseReason, Board, BoardSettings, Command, ConversationFacts, ConversationModelOutcome, ConversationPresetOutcome, FirstExecutionOutcome, FullHostSnapshot, HeldMessage, HostSnapshot, HubState, HubTask, LocalDriveRequest, LocalDriveResult, ModelSelection, NewTask, PendingTransition, Project, ProjectInput, ProjectLocation, QuestionDraftContent, QuestionRound, RetainedCheckout, RetainedCheckoutReason, SessionInspection, SessionRepairResult, SharingCommand, SnapshotRequest, AttachmentCleanupWarning, StoredQuestionDraft, Task, TaskAttachment, WorkflowAgent, WorktreeDefaults } from '../shared/types.js';
+import type { AdvanceOrigin, AutoModePauseReason, Board, BoardSettings, Command, ConversationFacts, ConversationModelOutcome, ConversationPresetOutcome, FirstExecutionOutcome, FullHostSnapshot, HeldMessage, HostSnapshot, HubState, HubTask, LocalDriveRequest, LocalDriveResult, ModelSelection, NewTask, PendingTransition, Project, ProjectInput, ProjectLocation, QuestionDraftContent, QuestionRevisionAttempt, QuestionRevisionState, QuestionPageVersion, QuestionRound, RetainedCheckout, RetainedCheckoutReason, SessionInspection, SessionRepairResult, SharingCommand, SnapshotRequest, AttachmentCleanupWarning, StoredQuestionDraft, Task, TaskAttachment, WorkflowAgent, WorktreeDefaults } from '../shared/types.js';
 import type { TaskMessagePreparation } from '../shared/task-message.js';
 import type { StageEntryOrigin } from '../shared/task-history.js';
-import type { GitPort, ProjectProbe, SessionPort, TaskMessageDeliveryPort, WorkspacePort } from '../shared/ports.js';
-import type { QuestionDraftStore, QuestionStore } from './question-storage.js';
+import type { GitPort, HumanPromptContent, ProjectProbe, SessionPort, TaskMessageDeliveryPort, WorkspacePort } from '../shared/ports.js';
+import type { QuestionDraftStore, QuestionRevisionStore, QuestionStore } from './question-storage.js';
+import { questionRevisionNonce, questionRevisionRequestId, revisionRequestText, type RevisionReason } from '../shared/question-revision.js';
+import { questionAnswerNonce, questionAnswerRequestId } from '../shared/question-answer-request.js';
 import { QuestionDraftContentSchema } from '../remote.js';
+import { mergeDraftWrite, sameDraftContent } from '../questions/draft-merge.js';
 import { KanbanError, invariant, problem } from '../shared/errors.js';
 import { entryExists } from './paths.js';
 import { WorktreeCoordinator } from './worktrees.js';
@@ -181,7 +184,7 @@ export interface HostCommandPolicy {
 }
 /** One created conversation and, when its board named defaults, how the model and preset fared. */
 export interface CreatedConversation { sessionId: string; model?: ConversationModelOutcome; preset?: ConversationPresetOutcome }
-export interface AppOptions { turnBoundary?:TurnBoundaryPort; history?: (sessionId:string)=>Promise<readonly unknown[]>; signal?:AbortSignal; report?:(error:unknown)=>void; /** Records each accepted workflow write; absent keeps no local history. */ revisions?:BoardRevisionPort; questionStore?:QuestionStore; questionDraftStore?:QuestionDraftStore; probe?:ProjectProbe; /** Applies a board's default model to one conversation; absent means no board model is applied. */ models?:SessionModelPort; /** Applies a board's default agent preset to one conversation; absent means no board preset is applied. */ presets?:SessionPresetPort; /** The MCP servers this host reports for the board allowlist control; absent reports none. */ mcpServers?:()=>readonly string[]; /** Applies a board's MCP tool policy to one conversation agent; absent means no board policy is applied. */ tools?:{apply:(sessionId:string)=>Promise<void>}; /** Delivers one message held for a later stage; absent discards held messages instead. */ taskMessageDelivery?:TaskMessageDeliveryPort; /** The stage-entry batch admission this host composes; absent keeps the separate release path only. */ stageBatch?:{prepare:(taskId:string,columnId:string,sessionId:string,instructionId:string)=>Promise<'deliver'|'accepted'>;abandon:(taskId:string,columnId:string,sessionId:string)=>void}; /** What the running host reports about agent presets and models; absent skips availability warnings. */ agentAvailability?:()=>Promise<import('../domain/workflow-warnings.js').AgentAvailability|undefined>; sharing?:HubSharingService; sharingAuth?:GoogleDriveAuthCoordinator; localDrive?:GoogleDriveLocalDiscovery; scheduler?:SharingPollScheduler; teamFiles?:TeamFiles; /** Whether a retained checkout directory still exists; defaults to a filesystem check. */ retainedCheckoutExists?:(path:string)=>Promise<boolean>; /** How long to wait between retained-checkout existence checks. */ retainedCheckoutPruneIntervalMs?:number; /** The plugin-owned task attachment store; absent disables the task file surface. */ taskAttachments?:import('./task-attachments/store.js').TaskAttachmentStore; /** The answer-file store, in its own directory so a conversation identity cannot address task files. */ answerAttachments?:import('./task-attachments/store.js').TaskAttachmentStore; /** The filesystem-only lease reader every agent deletion must consult; absent only where no scripted execution storage exists. */ scriptedLease?:ScriptedLeasePort }
+export interface AppOptions { turnBoundary?:TurnBoundaryPort; history?: (sessionId:string)=>Promise<readonly unknown[]>; signal?:AbortSignal; report?:(error:unknown)=>void; /** Records each accepted workflow write; absent keeps no local history. */ revisions?:BoardRevisionPort; questionStore?:QuestionStore; questionDraftStore?:QuestionDraftStore; /** The durable revision attempts that bridge native queue admission; absent keeps only recorded requests. */ questionRevisionStore?:QuestionRevisionStore; probe?:ProjectProbe; /** Applies a board's default model to one conversation; absent means no board model is applied. */ models?:SessionModelPort; /** Applies a board's default agent preset to one conversation; absent means no board preset is applied. */ presets?:SessionPresetPort; /** The MCP servers this host reports for the board allowlist control; absent reports none. */ mcpServers?:()=>readonly string[]; /** Applies a board's MCP tool policy to one conversation agent; absent means no board policy is applied. */ tools?:{apply:(sessionId:string)=>Promise<void>}; /** Delivers one message held for a later stage; absent discards held messages instead. */ taskMessageDelivery?:TaskMessageDeliveryPort; /** The stage-entry batch admission this host composes; absent keeps the separate release path only. */ stageBatch?:{prepare:(taskId:string,columnId:string,sessionId:string,instructionId:string)=>Promise<'deliver'|'accepted'>;abandon:(taskId:string,columnId:string,sessionId:string)=>void}; /** What the running host reports about agent presets and models; absent skips availability warnings. */ agentAvailability?:()=>Promise<import('../domain/workflow-warnings.js').AgentAvailability|undefined>; sharing?:HubSharingService; sharingAuth?:GoogleDriveAuthCoordinator; localDrive?:GoogleDriveLocalDiscovery; scheduler?:SharingPollScheduler; teamFiles?:TeamFiles; /** Whether a retained checkout directory still exists; defaults to a filesystem check. */ retainedCheckoutExists?:(path:string)=>Promise<boolean>; /** How long to wait between retained-checkout existence checks. */ retainedCheckoutPruneIntervalMs?:number; /** The plugin-owned task attachment store; absent disables the task file surface. */ taskAttachments?:import('./task-attachments/store.js').TaskAttachmentStore; /** The answer-file store, in its own directory so a conversation identity cannot address task files. */ answerAttachments?:import('./task-attachments/store.js').TaskAttachmentStore; /** The filesystem-only lease reader every agent deletion must consult; absent only where no scripted execution storage exists. */ scriptedLease?:ScriptedLeasePort }
 /** Coordinates Hub-scoped commands while the host continues to own sessions and execution. */
 export class KanbanApp {
  readonly questions=new QuestionIndex();
@@ -213,6 +216,15 @@ export class KanbanApp {
  /** Lanes a retention pass skipped because they were busy; retried in the same pass. */
 
  private readonly draftPruneTimers=new Map<string,ReturnType<typeof setTimeout>>();
+ /** Durable revision attempts per conversation, one per open round at most. */
+ private readonly revisionAttempts=new Map<string,QuestionRevisionAttempt[]>();
+ private readonly revisionLoaded=new Set<string>();
+ private readonly revisionPersistTimers=new Map<string,ReturnType<typeof setTimeout>>();
+ /** Question-surface listeners see a merged attempt that the event projection alone cannot emit. */
+ private readonly questionSurfaceListeners=new Set<(sessionId:string)=>void>();
+ private readonly questionSurfaceRevisions=new Map<string,number>();
+ /** One host-authoritative boundary per round: a revision and an answer can never both win. */
+ private readonly roundBoundaries=new Map<string,Promise<void>>();
  /** The task file surface; absent when the host wired no task store. */
  private readonly attachmentsService?:TaskAttachments;
  /** The answer-file surface; absent when the host wired no answer store. */
@@ -667,6 +679,9 @@ export class KanbanApp {
  }
  private restoreQuestionProjection(sessionId:string):void{
   if(this.forgottenSessions.has(sessionId))return;
+  // The durable attempt loads with the projection, so startup can publish a pending
+  // revision whose transcript message has not been claimed yet.
+  this.loadRevisionAttempts(sessionId);
   const record=this.options.questionStore?.load(sessionId);
   if(record===undefined)return;
   try{this.questions.restoreSession(record);}catch(error){this.options.report?.(error);}
@@ -726,7 +741,235 @@ export class KanbanApp {
   this.saveTimers.clear();
   await Promise.allSettled(ids.map(sessionId=>this.persistSession(sessionId)));
  }
- async rounds(sessionId:string):Promise<QuestionRound[]>{await this.prepareQuestions(sessionId);return structuredClone([...this.questions.getRounds(sessionId)]);}
+ async rounds(sessionId:string):Promise<QuestionRound[]>{
+  await this.prepareQuestions(sessionId);
+  await this.reconcileRevisionAttempts(sessionId);
+  const attempts=this.admittedAttempts(sessionId);
+  return structuredClone(this.questions.getRounds(sessionId).map(round=>{
+   const attempt=attempts.find(value=>value.roundId===round.id);
+   if(attempt===undefined)return round;
+   // The latest durable attempt owns the lock until its own terminal outcome. An older
+   // projected outcome, or any other request's outcome, never answers for it.
+   if(round.revision!==undefined&&round.revision.requestId===attempt.requestId)return round;
+   return {...round,revision:this.pendingRevision(attempt)};
+  }));
+ }
+ /**
+  * Run one operation under the round's serialized boundary.
+  *
+  * A revision request and a structured answer both mutate the same round; whichever
+  * reaches the boundary first decides, and the other observes the settled state. The
+  * boundary is per conversation and round, so unrelated rounds never wait on each other.
+  */
+ private withRoundBoundary<T>(sessionId:string,roundId:string,work:()=>Promise<T>):Promise<T>{
+  const key=JSON.stringify([sessionId,roundId]);
+  const previous=this.roundBoundaries.get(key)??Promise.resolve();
+  const next=previous.then(work,work);
+  const settled=next.then(()=>undefined,()=>undefined);
+  this.roundBoundaries.set(key,settled);
+  void settled.then(()=>{if(this.roundBoundaries.get(key)===settled)this.roundBoundaries.delete(key);});
+  return next;
+ }
+ /** The canonical turn that owns one tool call, used to bind a replacement to its request. */
+ async questionCallTurn(sessionId:string,callId:string):Promise<number|undefined>{
+  await this.prepareQuestions(sessionId);
+  return this.questions.turnOfCall(sessionId,callId);
+ }
+ /**
+  * The revision requests a replacement call may answer right now.
+  *
+  * Only the transcript can make a request eligible: a durable attempt whose message has
+  * not been consumed is a waiting state for the person, not something the model may
+  * replace yet.
+  */
+ async openQuestionRevisions(sessionId:string):Promise<ReturnType<QuestionIndex['openRevisions']>>{
+  await this.prepareQuestions(sessionId);
+  return this.questions.openRevisions(sessionId);
+ }
+ /** One listener hears every change to the merged question surface, including attempts. */
+ onQuestionSurfaceChange(listener:(sessionId:string)=>void):()=>void{
+  this.questionSurfaceListeners.add(listener);
+  return ()=>{this.questionSurfaceListeners.delete(listener);};
+ }
+ /** A monotonic per-conversation count of surface changes that no canonical event caused. */
+ questionSurfaceRevision(sessionId:string):number{return this.questionSurfaceRevisions.get(sessionId)??0;}
+ private emitQuestionSurfaceChange(sessionId:string):void{
+  this.questionSurfaceRevisions.set(sessionId,(this.questionSurfaceRevisions.get(sessionId)??0)+1);
+  for(const listener of [...this.questionSurfaceListeners]){try{listener(sessionId);}catch(error){this.options.report?.(error);}}
+ }
+ private pendingRevision(attempt:QuestionRevisionAttempt):QuestionRevisionState{
+  return {status:'pending',requestId:attempt.requestId,questionId:attempt.questionId,changed:[]};
+ }
+ private loadRevisionAttempts(sessionId:string):void{
+  if(this.revisionLoaded.has(sessionId))return;
+  this.revisionLoaded.add(sessionId);
+  const store=this.options.questionRevisionStore;if(!store)return;
+  try{const record=store.load(sessionId);if(record!==undefined)this.revisionAttempts.set(sessionId,structuredClone(record.attempts));}
+  catch(error){this.options.report?.(error);}
+ }
+ private attemptList(sessionId:string):QuestionRevisionAttempt[]{
+  this.loadRevisionAttempts(sessionId);
+  return this.revisionAttempts.get(sessionId)??[];
+ }
+ private admittedAttempts(sessionId:string):QuestionRevisionAttempt[]{
+  return this.attemptList(sessionId).filter(attempt=>attempt.admitted);
+ }
+ private setAttempts(sessionId:string,attempts:readonly QuestionRevisionAttempt[]):void{
+  if(attempts.length===0)this.revisionAttempts.delete(sessionId);
+  else this.revisionAttempts.set(sessionId,attempts.map(attempt=>({...attempt})));
+  this.emitQuestionSurfaceChange(sessionId);
+ }
+ private async persistRevisionAttempts(sessionId:string,required=false):Promise<void>{
+  const store=this.options.questionRevisionStore;
+  if(store===undefined||this.forgottenSessions.has(sessionId)){
+   if(required)throw new KanbanError('QUESTION_REVISION_NOT_SAVED','This host cannot record the revision request, so it was not sent.');
+   return;
+  }
+  const attempts=this.attemptList(sessionId);
+  try{
+   if(attempts.length===0)await store.remove(sessionId);
+   else await store.save(sessionId,{version:1,sessionId,attempts:structuredClone(attempts),updatedAt:new Date().toISOString()});
+  }catch(error){
+   this.options.report?.(error);
+   if(required)throw new KanbanError('QUESTION_REVISION_NOT_SAVED','The revision request could not be recorded, so it was not sent.');
+  }
+ }
+ /** Whether one round currently waits for a revision, from an attempt or the transcript. */
+ private hasPendingRevision(sessionId:string,roundId:string):boolean{
+  return this.attemptList(sessionId).some(attempt=>attempt.roundId===roundId)
+   || this.questions.getRounds(sessionId).some(round=>round.id===roundId&&round.revision?.status==='pending');
+ }
+ private scheduleRevisionPersist(sessionId:string):void{
+  if(this.disposed||this.options.questionRevisionStore===undefined)return;
+  if(this.revisionPersistTimers.has(sessionId))return;
+  this.revisionPersistTimers.set(sessionId,setTimeout(()=>{
+   this.revisionPersistTimers.delete(sessionId);
+   void this.enqueueDraftWrite(sessionId,()=>this.persistRevisionAttempts(sessionId)).catch(error=>this.options.report?.(error));
+  },100));
+ }
+ private async flushRevisionAttempts():Promise<void>{
+  const ids=[...this.revisionPersistTimers.keys()];
+  for(const timer of this.revisionPersistTimers.values())clearTimeout(timer);
+  this.revisionPersistTimers.clear();
+  await Promise.allSettled(ids.map(sessionId=>this.persistRevisionAttempts(sessionId)));
+ }
+ /**
+  * Drop attempts the transcript or native facts have superseded.
+  *
+  * An attempt is authoritative only until its ordinary message is recorded (the projection
+  * then owns the round), the round retires, or the native queue no longer holds it. A
+  * conversation that is idle with nothing queued lost the prompt: the original round is
+  * restored unlocked rather than claiming a revision the agent never saw.
+  */
+ private async reconcileRevisionAttempts(sessionId:string):Promise<void>{
+  if(this.forgottenSessions.has(sessionId))return;
+  const attempts=this.attemptList(sessionId);
+  if(attempts.length===0)return;
+  const rounds=this.questions.getRounds(sessionId);
+  let facts:ConversationFacts|undefined;
+  let unreadable=false;
+  let changed=false;
+  const kept:QuestionRevisionAttempt[]=[];
+  for(const attempt of attempts){
+   const round=rounds.find(value=>value.id===attempt.roundId);
+   if(round===undefined||round.answered||!attempt.admitted){changed=true;continue;}
+   // The transcript owns the round once this exact request is recorded; an older request's
+   // outcome never answers for a newer attempt.
+   if(round.revision?.requestId===attempt.requestId){changed=true;continue;}
+   let queued:boolean|undefined;
+   try{queued=this.sessions.promptQueued?.(sessionId,attempt.requestId);}catch{queued=undefined;}
+   if(queued===false){changed=true;continue;}
+   if(queued===undefined){
+    if(facts===undefined&&!unreadable){
+     try{facts=await this.sessions.facts(sessionId);}catch{facts=undefined;unreadable=true;}
+    }
+    // An unreadable fact read is not evidence the prompt is gone: keep the wait.
+    if(!unreadable&&facts!==undefined&&!facts.running&&facts.pending.queuedPrompts===0){changed=true;continue;}
+   }
+   kept.push(attempt);
+  }
+  if(!changed)return;
+  this.setAttempts(sessionId,kept);
+  this.scheduleRevisionPersist(sessionId);
+ }
+ /**
+  * Admit one revision request for a question page.
+  *
+  * The host validates the open round and page, writes the latest draft under the draft lane,
+  * records a durable attempt, then admits the ordinary message. The attempt is the pending
+  * state every view and reload sees until the transcript records the request.
+  */
+ async requestQuestionRevision(input:{sessionId:string;roundId:string;questionId:string;reason:RevisionReason;draft:QuestionDraftContent}):Promise<{requestId:string}>{
+  const {sessionId,roundId,questionId,reason}=input;
+  let content:QuestionDraftContent;
+  try{content=QuestionDraftContentSchema.parse(input.draft);}
+  catch{throw new KanbanError('INVALID_QUESTION_DRAFT','The question draft is malformed or too large.');}
+  // The round boundary serializes this request against a structured answer, so exactly one
+  // of them can decide what happens to the round.
+  return this.withRoundBoundary(sessionId,roundId,()=>this.enqueueDraftWrite(sessionId,async()=>{
+   if(this.disposed||this.forgottenSessions.has(sessionId))throw new KanbanError('QUESTION_CONVERSATION_GONE','The conversation no longer exists.');
+   await this.prepareQuestions(sessionId);
+   // A prior request that the transcript already recorded must not block this one.
+   await this.reconcileRevisionAttempts(sessionId);
+   const rounds=this.questions.getRounds(sessionId);
+   const round=rounds.find(value=>value.id===roundId);
+   if(round===undefined||round.answered)throw new KanbanError('QUESTION_ROUND_NOT_FOUND','The question round is not available for a revision request.');
+   if(!round.complete)throw new KanbanError('QUESTION_ROUND_NOT_READY','Wait for the current turn to finish before requesting a revision.');
+   const pages=[...round.pages].sort((left,right)=>left.sequence-right.sequence||left.callId.localeCompare(right.callId));
+   const index=pages.findIndex(page=>page.questionId===questionId);
+   if(index<0)throw new KanbanError('QUESTION_PAGE_NOT_FOUND','That question is not part of the round.');
+   if(this.hasPendingRevision(sessionId,roundId))throw new KanbanError('QUESTION_REVISION_PENDING','A revision request for this round is already being handled.');
+   // Both prerequisite writes are required: a request whose draft or attempt could not be
+   // recorded must not send a prompt that claims otherwise.
+   await this.writeQuestionDraft(sessionId,roundId,content,true);
+   const notes=content.answers[pages[index]!.callId]?.notes??'';
+   const requestId=questionRevisionRequestId(roundId,questionId,questionRevisionNonce());
+   const attempt:QuestionRevisionAttempt={roundId,questionId,requestId,admitted:false,createdAt:new Date().toISOString()};
+   this.revisionAttempts.set(sessionId,[...this.attemptList(sessionId),attempt]);
+   try{await this.persistRevisionAttempts(sessionId,true);}
+   catch(error){
+    this.setAttempts(sessionId,this.attemptList(sessionId).filter(value=>value.requestId!==requestId));
+    await this.persistRevisionAttempts(sessionId);
+    throw error;
+   }
+   try{
+    await this.sessions.sendHumanPrompt(sessionId,[{type:'text',text:revisionRequestText(index,reason,notes)}],requestId);
+   }catch(error){
+    this.setAttempts(sessionId,this.attemptList(sessionId).filter(value=>value.requestId!==requestId));
+    await this.persistRevisionAttempts(sessionId);
+    const message=error instanceof Error?error.message:String(error);
+    throw new KanbanError('QUESTION_REVISION_ADMISSION_FAILED','The revision request could not be sent: '+message);
+   }
+   this.setAttempts(sessionId,this.attemptList(sessionId).map(value=>value.requestId===requestId?{...value,admitted:true}:value));
+   await this.persistRevisionAttempts(sessionId);
+   return {requestId};
+  }));
+ }
+ /**
+  * Admit one structured answer for an open round, after the host decides.
+  *
+  * The person's answer is one queued human prompt carrying its text and uploaded file
+  * receipts. The round boundary runs the eligibility decision before the native prompt is
+  * admitted, then retirement records the answer. A revision request cannot interleave: it
+  * shares the same boundary, so exactly one of the two actions ever wins.
+  */
+ async admitQuestionAnswer(input:{sessionId:string;roundId:string;content:HumanPromptContent;pageVersions:readonly QuestionPageVersion[]}):Promise<QuestionRound[]>{
+  const {sessionId,roundId}=input;
+  return this.withRoundBoundary(sessionId,roundId,async()=>{
+   if(this.disposed||this.forgottenSessions.has(sessionId))throw new KanbanError('QUESTION_CONVERSATION_GONE','The conversation no longer exists.');
+   await this.prepareQuestions(sessionId);
+   const round=this.questions.getRounds(sessionId).find(value=>value.id===roundId);
+   if(round===undefined||round.answered)throw new KanbanError('QUESTION_ROUND_NOT_FOUND','The question round is not available for a submission.');
+   if(!round.complete)throw new KanbanError('QUESTION_ROUND_NOT_READY','Wait for the current turn to finish before submitting your answer.');
+   if(this.hasPendingRevision(sessionId,roundId))throw new KanbanError('QUESTION_REVISION_PENDING','Wait for the pending revision request before submitting this round.');
+   const versions=new Map(input.pageVersions.map(page=>[page.questionId,page.contentRevision]));
+   if(input.pageVersions.length!==round.pages.length||versions.size!==round.pages.length||round.pages.some(page=>versions.get(page.questionId)!==page.contentRevision)){
+    throw new KanbanError('QUESTION_ANSWER_OUTDATED','The questions changed before your answer was sent. Review the updated questions and try again.');
+   }
+   await this.sessions.sendHumanPrompt(sessionId,input.content,questionAnswerRequestId(roundId,questionAnswerNonce()));
+   return this.retireQuestionRound(sessionId,roundId,'answered');
+  });
+ }
  /**
   * Retire one round because the person dismissed it. Only that round's block leaves the
   * stack: the other unresolved rounds keep their pages and drafts.
@@ -761,6 +1004,11 @@ export class KanbanApp {
    const rounds=this.questions.getRounds(sessionId);
    const target=rounds.find(round=>round.id===roundId);
    if(!target||target.answered)throw new KanbanError('QUESTION_ROUND_NOT_FOUND','The question round is not available for retirement.');
+   // A pending revision owns the round until it resolves: neither submission nor dismissal
+   // may retire it or race the agent's replacement.
+   if(target.revision?.status==='pending'||this.attemptList(sessionId).some(attempt=>attempt.roundId===roundId)){
+    throw new KanbanError('QUESTION_REVISION_PENDING','Wait for the pending revision request before submitting or dismissing this round.');
+   }
    const turn=Number(target.turnId);
    const existing=this.saveTimers.get(sessionId);
    if(existing!==undefined){clearTimeout(existing);this.saveTimers.delete(sessionId);}
@@ -787,6 +1035,11 @@ export class KanbanApp {
     // The write holds (or is not durable here): now the live projection, the feed, and
     // the derived hold may change.
     this.questions.dismiss(sessionId,[roundId]);
+   }
+   // The round retires with any attempt it owned, so a later reload cannot revive it.
+   if(this.attemptList(sessionId).some(attempt=>attempt.roundId===roundId)){
+    this.setAttempts(sessionId,this.attemptList(sessionId).filter(attempt=>attempt.roundId!==roundId));
+    await this.persistRevisionAttempts(sessionId);
    }
    // A retirement consumes pending user work without a conversation event, so the derived
    // hold must be re-projected even when the task has no activity left to reconcile.
@@ -817,34 +1070,66 @@ export class KanbanApp {
   let content:QuestionDraftContent|null;
   try{content=draft===null?null:QuestionDraftContentSchema.parse(draft);}
   catch{throw new KanbanError('INVALID_QUESTION_DRAFT','The question draft is malformed or too large.');}
-  const lane=this.enqueueDraftWrite(sessionId,async()=>{
-   if(this.disposed)return null;
-   await this.prepareQuestions(sessionId);
-   let existing:ReturnType<QuestionDraftStore['load']>;
-   try{existing=store.load(sessionId);}
-   catch(error){this.options.report?.(error);return null;}
-   const drafts=this.unresolvedDrafts(sessionId,existing?.drafts??{});
-   // A reclaimed copy must not come back: the record would name bytes that no longer exist.
-   let changed=existing!==undefined&&Object.keys(drafts).length!==Object.keys(existing.drafts).length;
-   const keep=content!==null&&this.isUnresolvedRound(sessionId,roundId);
-   if(keep){drafts[roundId]={...content!,updatedAt:new Date().toISOString()};changed=true;}
-   else if(content===null&&Object.hasOwn(drafts,roundId)){delete drafts[roundId];changed=true;}
-   if(!changed)return null;
-   try{
-    if(Object.keys(drafts).length===0)await store.remove(sessionId);
-    else await store.save(sessionId,{version:1,sessionId,drafts,updatedAt:new Date().toISOString()});
-   }catch(error){this.options.report?.(error);return null;}
-
-
-   // A cleared draft leaves its bytes unreachable, so they are reclaimed in this lane.
-   await this.reclaimDraftBytes(sessionId,existing?.drafts??{},drafts);
-   // Retention runs in this lane, as it always has: the pass re-reads before each removal
-   // and never waits on another lane, so it cannot deadlock against a concurrent save.
-   if(Object.keys(drafts).length>0)await this.runDraftRetention();
-   return keep?drafts[roundId]??null:null;
-  });
+  const lane=this.enqueueDraftWrite(sessionId,()=>this.writeQuestionDraft(sessionId,roundId,content));
   // The lane has released, so a pass that skips busy sessions can now consider this one.
   return lane.then(async result=>{await Promise.resolve();await this.runDraftRetention();return result;});
+ }
+ /**
+  * Write one round's draft inside the conversation's draft lane.
+  *
+  * The write is merged against the stored draft rather than trusted wholesale: a lagging
+  * view can hold a larger local counter than the current one, so the durable page revision
+  * stamped on each answer decides which content survives ([mergeDraftWrite]). Navigation
+  * always follows the write, and a stale view can never erase current answers, notes, or
+  * attachment links. A clear is intentional, except while a revision request holds the
+  * round and the draft it captured must stay recoverable.
+  */
+ private async writeQuestionDraft(sessionId:string,roundId:string,content:QuestionDraftContent|null,required=false):Promise<StoredQuestionDraft|null>{
+  const store=this.options.questionDraftStore;if(!store)return null;
+  if(this.disposed)return null;
+  await this.prepareQuestions(sessionId);
+  let existing:ReturnType<QuestionDraftStore['load']>;
+  try{existing=store.load(sessionId);}
+  catch(error){
+   this.options.report?.(error);
+   if(required)throw new KanbanError('QUESTION_DRAFT_NOT_SAVED','The answer draft could not be saved, so the revision request was not sent.');
+   return null;
+  }
+  const drafts=this.unresolvedDrafts(sessionId,existing?.drafts??{});
+  const stored=drafts[roundId];
+  let changed=existing!==undefined&&Object.keys(drafts).length!==Object.keys(existing.drafts).length;
+  const keep=content!==null&&this.isUnresolvedRound(sessionId,roundId);
+  if(keep){
+   let merged:QuestionDraftContent;
+   try{merged=await this.dropUnavailableDraftLinks(sessionId,stored,mergeDraftWrite(stored,content));}
+   catch(error){
+    this.options.report?.(error);
+    if(required)throw new KanbanError('QUESTION_DRAFT_NOT_SAVED','The answer draft could not be saved, so the revision request was not sent.');
+    return null;
+   }
+   if(stored===undefined||!sameDraftContent(stored,merged)||JSON.stringify(stored.active)!==JSON.stringify(merged.active)){
+    drafts[roundId]={...merged,updatedAt:new Date().toISOString()};
+    changed=true;
+   }
+  }
+  else if(content===null&&Object.hasOwn(drafts,roundId)&&!this.hasPendingRevision(sessionId,roundId)){delete drafts[roundId];changed=true;}
+  if(!changed)return null;
+  try{
+   if(Object.keys(drafts).length===0)await store.remove(sessionId);
+   else await store.save(sessionId,{version:1,sessionId,drafts,updatedAt:new Date().toISOString()});
+  }catch(error){
+   this.options.report?.(error);
+   if(required)throw new KanbanError('QUESTION_DRAFT_NOT_SAVED','The answer draft could not be saved, so the revision request was not sent.');
+   return null;
+  }
+
+
+  // A cleared draft leaves its bytes unreachable, so they are reclaimed in this lane.
+  await this.reclaimDraftBytes(sessionId,existing?.drafts??{},drafts);
+  // Retention runs in this lane, as it always has: the pass re-reads before each removal
+  // and never waits on another lane, so it cannot deadlock against a concurrent save.
+  if(Object.keys(drafts).length>0)await this.runDraftRetention();
+  return keep?drafts[roundId]??null:null;
  }
  /** Answer, dismissal, and retention all drop drafts whose round is no longer answerable. */
  private unresolvedDrafts(sessionId:string,drafts:Readonly<Record<string,StoredQuestionDraft>>):Record<string,StoredQuestionDraft>{
@@ -957,12 +1242,18 @@ export class KanbanApp {
   */
  private async removeConversationQuestionState(sessionIds:readonly string[]):Promise<void>{
   const drafts=this.options.questionDraftStore;const projections=this.options.questionStore;
+  const revisions=this.options.questionRevisionStore;
   for(const sessionId of sessionIds){
    // A history replay already in flight must not re-apply events or persist after this.
    this.forgottenSessions.add(sessionId);
    this.cancelDraftPrune(sessionId);
    const saveTimer=this.saveTimers.get(sessionId);
    if(saveTimer!==undefined){clearTimeout(saveTimer);this.saveTimers.delete(sessionId);}
+   const revisionTimer=this.revisionPersistTimers.get(sessionId);
+   if(revisionTimer!==undefined){clearTimeout(revisionTimer);this.revisionPersistTimers.delete(sessionId);}
+   this.revisionAttempts.delete(sessionId);
+   this.revisionLoaded.delete(sessionId);
+   if(revisions){try{await revisions.remove(sessionId);}catch(error){this.options.report?.(error);}}
    this.questions.forget(sessionId);
    if(drafts){try{await this.enqueueDraftWrite(sessionId,async()=>{
     // The record is read before removal: the draft copies it names are about to be
@@ -1388,10 +1679,14 @@ export class KanbanApp {
   const read=await this.questionAttachmentService().read(sessionId,reference);
   return {name:read.name,data:Buffer.from(read.data).toString('base64')};
  }
- /** Delete one stored draft answer file whose attachment the user detached. */
+ /** Clean up a provisional copy, without deleting a file still linked by a saved draft. */
  async removeQuestionAttachment(sessionId:string,reference:{id:string}):Promise<void>{
   invariant(typeof reference?.id==='string'&&reference.id.length>0,'INVALID_INPUT','An answer file reference is required.');
-  await this.questionAttachmentService().remove(sessionId,reference);
+  await this.enqueueDraftWrite(sessionId,async()=>{
+   const drafts=this.options.questionDraftStore?.load(sessionId)?.drafts;
+   if(this.draftAttachmentIds(Object.values(drafts??{})).has(reference.id))return;
+   await this.questionAttachmentService().remove(sessionId,reference);
+  });
  }
  /** The readable host path of every attachment one task holds, for its task context. */
  taskAttachmentPaths(task:Task):Array<{attachment:TaskAttachment;path:string}>{
@@ -1440,6 +1735,30 @@ export class KanbanApp {
   this.markChanged();
   this.options.report?.(failure);
  }
+ /** Do not re-link a deleted copy when a delayed write arrives after cleanup. */
+ private async dropUnavailableDraftLinks(sessionId:string,before:QuestionDraftContent|undefined,after:QuestionDraftContent):Promise<QuestionDraftContent>{
+  const store=this.options.answerAttachments;
+  if(store===undefined)return after;
+  const known=this.draftAttachmentIds(before?[before]:[]);
+  const added=[...this.draftAttachmentIds([after])].filter(id=>!known.has(id));
+  if(added.length===0)return after;
+  const available=await store.existingIds(sessionId,added);
+  if(available.size===added.length)return after;
+  const keep=(id:string)=>known.has(id)||available.has(id);
+  const {pageAttachments,roundAttachments,attachmentOrder,...rest}=after;
+  const pages=Object.entries(pageAttachments??{}).map(([id,files])=>[id,files.filter(file=>keep(file.id))] as const).filter(([,files])=>files.length>0);
+  const files=(roundAttachments??[]).filter(file=>keep(file.id));
+  const order=(attachmentOrder??[]).filter(keep);
+  return {...rest,...(pages.length?{pageAttachments:Object.fromEntries(pages)}:{}),...(files.length?{roundAttachments:files}:{}),...(order.length?{attachmentOrder:order}:{})};
+ }
+ private draftAttachmentIds(drafts:Iterable<QuestionDraftContent>):Set<string>{
+  const ids=new Set<string>();
+  for(const draft of drafts){
+   for(const attachments of Object.values(draft.pageAttachments??{}))for(const attachment of attachments)ids.add(attachment.id);
+   for(const attachment of draft.roundAttachments??[])ids.add(attachment.id);
+  }
+  return ids;
+ }
  /**
   * Delete every stored answer-file object the surviving drafts no longer name. A draft
   * record and its bytes have independent lifetimes, so pruning the record alone would
@@ -1454,16 +1773,8 @@ export class KanbanApp {
   // Only identities named by a DISCARDED record are removed, never everything the
   // surviving records omit: a file attached a moment ago is stored before its debounced
   // draft write records it, so a keep-set sweep could delete a live upload.
-  const surviving=new Set<string>();
-  for(const draft of Object.values(after)){
-   for(const attachments of Object.values(draft.pageAttachments??{}))for(const attachment of attachments)surviving.add(attachment.id);
-   for(const attachment of draft.roundAttachments??[])surviving.add(attachment.id);
-  }
-  const discarded: string[]=[];
-  for(const draft of Object.values(before)){
-   for(const attachments of Object.values(draft.pageAttachments??{}))for(const attachment of attachments)if(!surviving.has(attachment.id))discarded.push(attachment.id);
-   for(const attachment of draft.roundAttachments??[])if(!surviving.has(attachment.id))discarded.push(attachment.id);
-  }
+  const surviving=this.draftAttachmentIds(Object.values(after));
+  const discarded=[...this.draftAttachmentIds(Object.values(before))].filter(id=>!surviving.has(id));
   if(discarded.length===0)return;
   try{await store.removeIds(sessionId,discarded);}
   catch(error){this.options.report?.(error);}
@@ -2441,5 +2752,5 @@ export class KanbanApp {
   this.draftPruneTimers.clear();
   await Promise.allSettled(pendingPrunes.map(sessionId=>this.enqueueDraftWrite(sessionId,()=>this.pruneAnsweredDrafts(sessionId))));
   await this.retentionPrune;
-  await this.flushQuestions();await this.flushQuestionDrafts();this.publisher.flush();this.disposed=true;this.publisher.dispose();this.attention.dispose();this.turnAdvance.dispose();this.exceptionalTurn.dispose();for(const dispose of this.disposers)dispose();this.listeners.clear();this.worktrees.dispose();this.relocations.dispose();this.operationQueue.dispose();await this.commandTail;await this.drivePromise?.catch(error=>this.options.report?.(error));this.questions.dispose();await this.relocations.settle();}
+  await this.flushQuestions();await this.flushQuestionDrafts();await this.flushRevisionAttempts();this.publisher.flush();this.disposed=true;this.publisher.dispose();this.attention.dispose();this.turnAdvance.dispose();this.exceptionalTurn.dispose();for(const dispose of this.disposers)dispose();this.listeners.clear();this.worktrees.dispose();this.relocations.dispose();this.operationQueue.dispose();await this.commandTail;await this.drivePromise?.catch(error=>this.options.report?.(error));this.questions.dispose();await this.relocations.settle();}
 }

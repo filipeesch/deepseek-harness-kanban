@@ -8,6 +8,8 @@ import { answerFor, emptyAnswer } from './validation.js';
  */
 export interface QuestionDraft {
   roundId: string;
+  /** Monotonic per-round content version; navigation alone never advances it. */
+  draftRevision: number;
   answers: Record<string, QuestionAnswer>;
   generalNotes: string;
   /** Files attached to each page, keyed by the page callId. */
@@ -21,11 +23,46 @@ export interface QuestionDraft {
 
 /** A draft with nothing entered, positioned on the round's first slide. */
 export function emptyDraft(roundId: string): QuestionDraft {
-  return { roundId, answers: Object.create(null) as Record<string, QuestionAnswer>, generalNotes: '', pageAttachments: Object.create(null) as Record<string, QuestionAttachment[]>, roundAttachments: [], attachmentOrder: [], active: null };
+  return { roundId, draftRevision: 0, answers: Object.create(null) as Record<string, QuestionAnswer>, generalNotes: '', pageAttachments: Object.create(null) as Record<string, QuestionAttachment[]>, roundAttachments: [], attachmentOrder: [], active: null };
 }
 
 function copyAnswer(answer: QuestionAnswer): QuestionAnswer {
-  return { choices: [...answer.choices], text: answer.text, other: answer.other, notes: answer.notes };
+  return { choices: [...answer.choices], text: answer.text, other: answer.other, notes: answer.notes, revision: answer.revision ?? 0 };
+}
+
+/**
+ * The page content revision one answer was entered for.
+ *
+ * A missing value belongs to an answer stored before revisions existed, which answers the
+ * page's original content, so it reads as revision zero.
+ */
+export function answerRevision(answer: QuestionAnswer | undefined): number {
+  return answer?.revision ?? 0;
+}
+
+/**
+ * Apply the round's current page revisions to a draft.
+ *
+ * A revision that changed a page's wording, type, or available answers invalidates the
+ * active answer entered for the previous version: its choices, free text, and Other text
+ * are dropped, while its Notes and attached files stay with the page. The revision the
+ * answer was entered for is kept, so the page keeps reporting that it needs a new answer
+ * until one is actually given; a context-only revision changes nothing here.
+ *
+ * @param round - the round whose pages the draft answers.
+ * @param draft - the draft to reconcile.
+ * @returns the same draft when nothing was invalidated, else a reconciled copy.
+ */
+export function reconcileDraft(round: QuestionRound, draft: QuestionDraft): QuestionDraft {
+  let answers = draft.answers;
+  for (const page of round.pages) {
+    const answer = answerFor(answers, page.callId);
+    if (answer === undefined || answerRevision(answer) === page.contentRevision) continue;
+    if (answer.choices.length === 0 && answer.text.trim() === '' && answer.other.trim() === '') continue;
+    if (answers === draft.answers) answers = { ...draft.answers };
+    answers[page.callId] = { ...answer, choices: [], text: '', other: '' };
+  }
+  return answers === draft.answers ? draft : { ...draft, answers };
 }
 
 /** One attachment as the durable projection keeps it; the array copy is detached. */
@@ -60,6 +97,7 @@ export function restoreDraft(roundId: string, stored: QuestionDraftContent | und
   for (const [callId, attachments] of Object.entries(stored.pageAttachments ?? {})) pageAttachments[callId] = attachments.map(copyAttachment);
   return {
     roundId,
+    draftRevision: stored.draftRevision ?? 0,
     answers,
     generalNotes: stored.generalNotes,
     pageAttachments,
@@ -67,6 +105,19 @@ export function restoreDraft(roundId: string, stored: QuestionDraftContent | und
     attachmentOrder: orderedIds(stored),
     active: stored.active === null ? null : { ...stored.active },
   };
+}
+
+/**
+ * Advance one draft's content version only when its durable content changed.
+ *
+ * Navigating between slides rewrites the draft's active position, which is presentation,
+ * not an answer: sharing a version with the content it describes is what lets the host
+ * refuse an older view's save without refusing a legitimate navigation.
+ */
+export function withDraftRevision(base: QuestionDraft, next: QuestionDraft): QuestionDraft {
+  if (next.draftRevision !== base.draftRevision) return next;
+  const comparable = (draft: QuestionDraft): string => JSON.stringify({ ...toDraftContent(draft), active: null });
+  return comparable(base) === comparable(next) ? next : { ...next, draftRevision: base.draftRevision + 1 };
 }
 
 /** The durable content of a draft; the host stamps its own retention time. */
@@ -78,6 +129,7 @@ export function toDraftContent(draft: QuestionDraft): QuestionDraftContent {
     if (attachments.length > 0) pageAttachments[callId] = attachments.map(copyAttachment);
   }
   return {
+    draftRevision: draft.draftRevision,
     answers,
     generalNotes: draft.generalNotes,
     ...(Object.keys(pageAttachments).length === 0 ? {} : { pageAttachments }),
@@ -150,20 +202,37 @@ function withAnswer(draft: QuestionDraft, callId: string, answer: QuestionAnswer
   return { ...draft, answers: { ...draft.answers, [callId]: answer } };
 }
 
-/** Record a choice; equals the form's choice semantics for single and multiple selection. */
-export function choose(draft: QuestionDraft, page: QuestionPage, callId: string, value: string, checked: boolean): QuestionDraft {
+/**
+ * Record a choice; equals the form's choice semantics for single and multiple selection.
+ *
+ * The recorded answer carries the page content revision it was made against, so a later
+ * content revision can tell that this answer no longer applies to the page.
+ *
+ * @param revision - the page's current content revision; defaults to the original content.
+ */
+export function choose(draft: QuestionDraft, page: QuestionPage, callId: string, value: string, checked: boolean, revision = 0): QuestionDraft {
   const previous = draftAnswer(draft, callId);
   const choices = page.type === 'exclusive'
     ? [value]
     : checked
       ? [...previous.choices.filter(choice => choice !== value), value]
       : previous.choices.filter(choice => choice !== value);
-  return withAnswer(draft, callId, { ...previous, choices });
+  return withAnswer(draft, callId, { ...previous, choices, revision });
 }
 
-/** Replace one free-text field of an answer: the free-text answer, Other text, or that answer's notes. */
-export function setAnswerText(draft: QuestionDraft, callId: string, field: 'text' | 'other' | 'notes', value: string): QuestionDraft {
-  return withAnswer(draft, callId, { ...draftAnswer(draft, callId), [field]: value });
+/**
+ * Replace one free-text field of an answer: the free-text answer, Other text, or that
+ * answer's notes.
+ *
+ * Editing Notes never makes a page that needs a new answer look answered: only the answer
+ * itself records the page content revision it belongs to.
+ *
+ * @param revision - the page's current content revision; defaults to the original content.
+ */
+export function setAnswerText(draft: QuestionDraft, callId: string, field: 'text' | 'other' | 'notes', value: string, revision = 0): QuestionDraft {
+  const previous = draftAnswer(draft, callId);
+  const next = { ...previous, [field]: value };
+  return withAnswer(draft, callId, field === 'notes' ? next : { ...next, revision });
 }
 
 /** Replace the round-wide Additional Notes. */

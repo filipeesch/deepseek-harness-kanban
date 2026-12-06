@@ -6,7 +6,7 @@ afterEach(() => { vi.useRealTimers(); });
 
 function content(overrides: Partial<QuestionDraftContent> = {}): QuestionDraftContent {
   return {
-    answers: { c: { choices: ['Local'], text: '', other: '', notes: 'Keep it.' } },
+    answers: { c: { choices: ['Local'], text: '', other: '', notes: 'Keep it.', revision: 0 } },
     generalNotes: 'Stay local.',
     active: { kind: 'page', callId: 'c' },
     ...overrides,

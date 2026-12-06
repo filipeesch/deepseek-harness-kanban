@@ -9,13 +9,13 @@ import type { RemoteStreamHandle } from '@deepseek-ai/dsh-typert-protocol';
 import type { SessionReference } from '@deepseek-ai/dsh-api-session-controller/client';
 import type { StoredEntry } from '@deepseek-ai/dsh-client-ui-slots';
 import type { FullHostSnapshot, HostSnapshot, QuestionFeedFrame, QuestionRound, StoredQuestionDraft } from '../../src/shared/types.js';
-import { answeredRoundIdOf } from '../../src/shared/question-answer-request.js';
+import { answeredRoundIdOf, questionAnswerNonce, questionAnswerRequestId } from '../../src/shared/question-answer-request.js';
 import { apply, inject } from '../../src/client.js';
 import { TYPERT_REMOTE } from '../../src/remote.js';
 const disposers: Array<() => Promise<void>> = [];
 afterEach(async () => { cleanup(); for (const dispose of disposers.splice(0)) await dispose(); });
 beforeEach(() => { try { globalThis.localStorage?.clear(); } catch { /* jsdom storage optional */ } });
-const question: QuestionRound = { id: 'r', sessionId: 'a', turnId: 't', complete: true, answered: false, pages: [{ callId: 'call-a', sequence: 1, page: { question: 'Choose the implementation', type: 'freetext' } }] };
+const question: QuestionRound = { id: 'r', sessionId: 'a', turnId: 't', complete: true, answered: false, pages: [{ callId: 'call-a', sequence: 1, page: { question: 'Choose the implementation', type: 'freetext' }, questionId: 'question:call-a', contentRevision: 0 }] };
 class QuestionFeed implements RemoteStreamHandle<QuestionFeedFrame, never>, AsyncIterator<QuestionFeedFrame> {
   private values: QuestionFeedFrame[] = [];
   private done = false;
@@ -120,6 +120,15 @@ function fixture(deferMount = false, rounds: QuestionRound[] = [question], draft
     }),
     dismissQuestions: vi.fn().mockResolvedValue({ ok: true, value: { ok: true, value: [] } }),
     saveQuestionDraft: vi.fn().mockResolvedValue({ ok: true, value: { ok: true, value: null } }),
+    // The host decides and sends the answer; this fake keeps the native prompt the
+    // integration assertions read, including its answered-round identity.
+    admitQuestionAnswer: vi.fn(async (request: { sessionId: string; roundId: string; content: Array<{ type: string; text?: string; receiptId?: string }> }) => {
+      const content = request.content.map(part => part.type === 'file'
+        ? { type: 'file' as const, receiptId: part.receiptId as never }
+        : { type: 'text' as const, text: part.text ?? '' });
+      await prompt(content, 'queue', undefined, questionAnswerRequestId(request.roundId, questionAnswerNonce()));
+      return { ok: true, value: { ok: true, value: [] } };
+    }),
     agentPresets,
     follow(signal?: AbortSignal): RemoteStreamHandle<HostSnapshot, never> {
       return {
@@ -260,8 +269,9 @@ describe('public SDK plugin binding contracts', () => {
     fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
     await waitFor(() => expect(f.prompt).toHaveBeenCalledOnce());
     expect(f.scope).toHaveBeenCalledWith('a');
-    // One queued human prompt, whose identity names the round it answers.
-    expect(f.binding).toHaveBeenCalledWith('a');
+    // The client hands the answer to the host boundary; the fake host then sends the one
+    // queued human prompt, whose identity names the round it answers.
+    expect(f.remote.admitQuestionAnswer).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'a', roundId: 'r' }));
     expect(f.prompt.mock.calls[0]?.[0]).toEqual([{ type: 'text', text: expect.stringContaining('Use the approved native implementation.') }]);
     expect(f.prompt.mock.calls[0]?.[1]).toBe('queue');
     expect(answeredRoundIdOf(f.prompt.mock.calls[0]?.[3])).toBe('r');
@@ -331,7 +341,7 @@ describe('public SDK plugin binding contracts', () => {
     await waitFor(() => expect(document.querySelector('form.kq-strip')).toBeNull());
   });
   it('defers a newer round until the submitted round is confirmed', async () => {
-    const newer: QuestionRound = { ...question, id: 'newer', turnId: '2', pages: [{ callId: 'call-b', sequence: 2, page: { question: 'Newest question', type: 'freetext' } }] };
+    const newer: QuestionRound = { ...question, id: 'newer', turnId: '2', pages: [{ callId: 'call-b', sequence: 2, page: { question: 'Newest question', type: 'freetext' }, questionId: 'question:call-b', contentRevision: 0 }] };
     const f = await installed();
     const Dock = f.entries.get('conversation.input.dock:kanban-decision-questions')!.Component;
     render(<Dock sessionId="a" />);
@@ -357,8 +367,8 @@ describe('public SDK plugin binding contracts', () => {
     await waitFor(() => expect(dispose).toHaveBeenCalled());
   });
   it('stacks every unresolved round and shows no strip once all rounds are answered', async () => {
-    const older: QuestionRound = { ...question, id: 'older', turnId: '1', pages: [{ callId: 'call-a', sequence: 1, page: { question: 'Older question', type: 'freetext' } }] };
-    const newer: QuestionRound = { ...question, id: 'newer', turnId: '2', pages: [{ callId: 'call-b', sequence: 2, page: { question: 'Newest question', type: 'freetext' } }] };
+    const older: QuestionRound = { ...question, id: 'older', turnId: '1', pages: [{ callId: 'call-a', sequence: 1, page: { question: 'Older question', type: 'freetext' }, questionId: 'question:call-a', contentRevision: 0 }] };
+    const newer: QuestionRound = { ...question, id: 'newer', turnId: '2', pages: [{ callId: 'call-b', sequence: 2, page: { question: 'Newest question', type: 'freetext' }, questionId: 'question:call-b', contentRevision: 0 }] };
     const f = await installed([older, newer]);
     const Dock = f.entries.get('conversation.input.dock:kanban-decision-questions')!.Component;
     const first = render(<Dock sessionId="a" />);
@@ -414,7 +424,7 @@ describe('public SDK plugin binding contracts', () => {
   });
 
   it('keeps another unresolved round draft when a dismissal targets a stale round', async () => {
-    const older: QuestionRound = { ...question, id: 'older', turnId: '1', pages: [{ callId: 'call-older', sequence: 1, page: { question: 'Older question', type: 'freetext' } }] };
+    const older: QuestionRound = { ...question, id: 'older', turnId: '1', pages: [{ callId: 'call-older', sequence: 1, page: { question: 'Older question', type: 'freetext' }, questionId: 'question:call-older', contentRevision: 0 }] };
     const stored: StoredQuestionDraft = {
       answers: { 'call-older': { choices: [], text: 'Older draft.', other: '', notes: '' } },
       generalNotes: '',
@@ -439,7 +449,7 @@ describe('public SDK plugin binding contracts', () => {
   });
 
   it('keeps the surviving round and its draft after a successful dismissal', async () => {
-    const older: QuestionRound = { ...question, id: 'older', turnId: '1', pages: [{ callId: 'call-older', sequence: 1, page: { question: 'Older question', type: 'freetext' } }] };
+    const older: QuestionRound = { ...question, id: 'older', turnId: '1', pages: [{ callId: 'call-older', sequence: 1, page: { question: 'Older question', type: 'freetext' }, questionId: 'question:call-older', contentRevision: 0 }] };
     const stored: StoredQuestionDraft = {
       answers: { 'call-a': { choices: [], text: 'Surviving draft.', other: '', notes: '' } },
       generalNotes: '',
@@ -457,7 +467,7 @@ describe('public SDK plugin binding contracts', () => {
     expect(forms).toHaveLength(2);
     // A newer round reaches the client through the feed before the command answers.
     // A later turn than the question round, so it sorts after it once the older round leaves.
-    const newer: QuestionRound = { ...subject, id: 'newer', turnId: '3', pages: [{ callId: 'call-c', sequence: 1, page: { question: 'Newer question', type: 'freetext' } }] };
+    const newer: QuestionRound = { ...subject, id: 'newer', turnId: '3', pages: [{ callId: 'call-c', sequence: 1, page: { question: 'Newer question', type: 'freetext' }, questionId: 'question:call-c', contentRevision: 0 }] };
     f.questionFeeds[0]!.push({ kind: 'update', rounds: [older, subject, newer] });
     const formsNow = () => screen.getAllByRole('form', { name: 'Questions from the agent' });
     await waitFor(() => expect(formsNow()).toHaveLength(3));

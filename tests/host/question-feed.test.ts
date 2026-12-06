@@ -7,12 +7,18 @@ import { call, end, result } from '../questions/fixtures.js';
 
 function harness(drafts: Record<string, unknown> = {}) {
   const questions = new QuestionIndex();
+  // A durable attempt changes what the conversation presents without a canonical event.
+  const surface = { revision: 0, pending: false, listeners: new Set<(sessionId: string) => void>() };
   const app = {
     questions,
-    rounds: async (sessionId: string) => [...questions.getRounds(sessionId)],
+    rounds: async (sessionId: string) => questions.getRounds(sessionId).map(round => surface.pending && round.pages[0] !== undefined
+      ? { ...round, revision: { status: 'pending' as const, requestId: 'request-1', questionId: round.pages[0].questionId, changed: [] } }
+      : round),
     questionDrafts: async () => structuredClone(drafts),
+    questionSurfaceRevision: () => surface.revision,
+    onQuestionSurfaceChange: (listener: (sessionId: string) => void) => { surface.listeners.add(listener); return () => { surface.listeners.delete(listener); }; },
   } as unknown as KanbanApp;
-  return { questions, controller: new KanbanController(new Context(), app) };
+  return { questions, controller: new KanbanController(new Context(), app), surface };
 }
 
 async function next<T>(iterator: AsyncGenerator<T>): Promise<T> {
@@ -40,6 +46,27 @@ describe('conversation-scoped question feed', () => {
       expect(update.kind).toBe('update');
       expect(update.rounds.map(round => round.sessionId)).toEqual(['a']);
       expect(update.rounds[0]!.pages[0]!.callId).toBe('mine');
+    } finally {
+      abort.abort();
+      await frames.return(undefined);
+    }
+  });
+
+  it('emits a frame when a durable attempt changes the presented round', async () => {
+    const { questions, controller, surface } = harness();
+    questions.apply('a', call(1, 1, 'one'));
+    questions.apply('a', result(2, 1, 'one'));
+    const abort = new AbortController();
+    const frames = controller.questionsFollow({ sessionId: 'a' }, abort.signal);
+    try {
+      const baseline = await next(frames);
+      expect(baseline.rounds[0]!.revision).toBeUndefined();
+      surface.pending = true;
+      surface.revision += 1;
+      for (const listener of surface.listeners) listener('a');
+      const update = await next(frames);
+      expect(update.kind).toBe('update');
+      expect(update.rounds[0]!.revision).toMatchObject({ status: 'pending', questionId: 'question:one' });
     } finally {
       abort.abort();
       await frames.return(undefined);
@@ -80,6 +107,8 @@ describe('conversation-scoped question feed', () => {
       questions,
       rounds: async (sessionId: string) => [...questions.getRounds(sessionId)],
       questionDrafts: async () => { throw new Error('quarantine'); },
+      questionSurfaceRevision: () => 0,
+      onQuestionSurfaceChange: () => () => {},
     } as unknown as KanbanApp;
     questions.apply('a', call(1, 4, 'one'));
     questions.apply('a', result(2, 4, 'one'));

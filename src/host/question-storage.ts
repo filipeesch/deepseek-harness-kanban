@@ -2,7 +2,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain';
 import { z } from 'zod';
 import type { QuestionSessionRecord } from '../questions/indexer.js';
-import type { StoredQuestionDraft } from '../shared/types.js';
+import type { QuestionRevisionAttempt, StoredQuestionDraft } from '../shared/types.js';
 import { QuestionPageSchema, StoredQuestionDraftSchema } from '../remote.js';
 
 const seq = z.number().int().nonnegative();
@@ -10,11 +10,15 @@ const turn = z.number().int().nonnegative();
 const callId = z.string().min(1);
 const QuestionEventSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('human'), seq }).strict(),
-  z.object({ kind: z.literal('end'), seq, turn }).strict(),
+  z.object({ kind: z.literal('turn-start'), seq, turn }).strict(),
+  z.object({ kind: z.literal('end'), seq, turn, completed: z.boolean().optional() }).strict(),
   z.object({ kind: z.literal('call'), seq, turn, callId, name: z.string().min(1) }).strict(),
   z.object({ kind: z.literal('native-page'), seq, turn, callId, page: QuestionPageSchema }).strict(),
   z.object({ kind: z.literal('ptc-start'), seq, callId, rootCallId: callId, parentCallId: callId }).strict(),
   z.object({ kind: z.literal('ptc-page'), seq, callId, rootCallId: callId, parentCallId: callId, page: QuestionPageSchema }).strict(),
+  z.object({ kind: z.literal('revision-page'), seq, turn, callId, questionId: callId, page: QuestionPageSchema }).strict(),
+  z.object({ kind: z.literal('revision-ptc-page'), seq, callId, rootCallId: callId, parentCallId: callId, questionId: callId, page: QuestionPageSchema }).strict(),
+  z.object({ kind: z.literal('revision-request'), seq, roundId: z.string().min(1).max(300), questionId: callId, requestId: z.string().min(1).max(500) }).strict(),
 ]);
 
 /** Durable shape of one conversation's question projection. */
@@ -57,6 +61,41 @@ export interface QuestionDraftSessionRecord {
 /** Retention ordering data: one conversation's most recent draft write. */
 export interface QuestionDraftRecordSummary { sessionId: string; updatedAt: string }
 
+const revisionAttempt = z.object({
+  roundId: z.string().min(1).max(300),
+  questionId: z.string().min(1).max(500),
+  requestId: z.string().min(1).max(500),
+  /** False between the durable write and the native admission acknowledgment. */
+  admitted: z.boolean(),
+  createdAt: stamp,
+}).strict();
+
+/**
+ * Durable shape of one conversation's revision attempts: the bridge between admitting a
+ * revision prompt and the transcript recording it. Kept beside the drafts rather than
+ * inside the question projection, which stays a pure derivation of canonical events.
+ */
+export const QuestionRevisionSessionRecordSchema = z.object({
+  version: z.literal(1),
+  sessionId: z.string().min(1),
+  attempts: z.array(revisionAttempt).max(64),
+  updatedAt: stamp,
+}).strict();
+
+export interface QuestionRevisionSessionRecord {
+  version: 1;
+  sessionId: string;
+  attempts: QuestionRevisionAttempt[];
+  updatedAt: string;
+}
+
+/** Host-owned durable surface for revision attempts; there is at most one per open round. */
+export interface QuestionRevisionStore {
+  load(sessionId: string): QuestionRevisionSessionRecord | undefined;
+  save(sessionId: string, record: QuestionRevisionSessionRecord): Promise<void>;
+  remove(sessionId: string): Promise<boolean>;
+}
+
 /** Narrow host-owned surface for form drafts; retention policy lives in the app. */
 export interface QuestionDraftStore {
   load(sessionId: string): QuestionDraftSessionRecord | undefined;
@@ -65,14 +104,16 @@ export interface QuestionDraftStore {
   records(): QuestionDraftRecordSummary[];
 }
 
-async function closeBoth(questions: { close(): Promise<void> }, drafts: { close(): Promise<void> }): Promise<void> {
-  const [closedQuestions, closedDrafts] = await Promise.allSettled([questions.close(), drafts.close()]);
-  if (closedQuestions.status === 'rejected') throw closedQuestions.reason;
-  if (closedDrafts.status === 'rejected') throw closedDrafts.reason;
+async function closeAll(domains: ReadonlyArray<{ close(): Promise<void> }>): Promise<void> {
+  const settled = await Promise.allSettled(domains.map(domain => domain.close()));
+  for (const result of settled) if (result.status === 'rejected') throw result.reason;
 }
 
-/** Open the conversation-scoped question projection and draft domains; the caller owns the returned close. */
-export async function openQuestionStorage(ctx: Context): Promise<{ storage: QuestionStore; drafts: QuestionDraftStore; close: () => Promise<void> }> {
+/**
+ * Open the conversation-scoped question projection, draft, and revision-attempt domains;
+ * the caller owns the returned close.
+ */
+export async function openQuestionStorage(ctx: Context): Promise<{ storage: QuestionStore; drafts: QuestionDraftStore; revisions: QuestionRevisionStore; close: () => Promise<void> }> {
   const projectionSpec = defineDomain({
     name: 'kanban_questions',
     version: 1,
@@ -85,14 +126,33 @@ export async function openQuestionStorage(ctx: Context): Promise<{ storage: Ques
     layout: 'per-record',
     tables: { sessions: domainTable<string, QuestionDraftSessionRecord>(QuestionDraftSessionRecordSchema as unknown as z.ZodType<QuestionDraftSessionRecord>) },
   });
+  const revisionSpec = defineDomain({
+    name: 'kanban_question_revisions',
+    version: 1,
+    layout: 'per-record',
+    tables: { sessions: domainTable<string, QuestionRevisionSessionRecord>(QuestionRevisionSessionRecordSchema as unknown as z.ZodType<QuestionRevisionSessionRecord>) },
+  });
   const projection = await ctx.storageDomain.open(projectionSpec);
-  const openDrafts = async () => {
-    try { return await ctx.storageDomain.open(draftSpec); }
-    catch (error) { await projection.close(); throw error; }
-  };
-  const draftDomain = await openDrafts();
+  const draftDomain = await (async () => {
+    try {
+      return await ctx.storageDomain.open(draftSpec);
+    } catch (error) {
+      await projection.close();
+      throw error;
+    }
+  })();
+  const revisionDomain = await (async () => {
+    try {
+      return await ctx.storageDomain.open(revisionSpec);
+    } catch (error) {
+      await Promise.allSettled([projection.close(), draftDomain.close()]);
+      throw error;
+    }
+  })();
+  const opened: Array<{ close(): Promise<void> }> = [projection, draftDomain, revisionDomain];
   const sessions = projection.table('sessions');
   const drafts = draftDomain.table('sessions');
+  const revisions = revisionDomain.table('sessions');
   return {
     storage: {
       load: sessionId => {
@@ -111,6 +171,14 @@ export async function openQuestionStorage(ctx: Context): Promise<{ storage: Ques
       remove: async sessionId => drafts.delete(sessionId),
       records: () => [...drafts.entries()].map(([sessionId, record]) => ({ sessionId, updatedAt: record.updatedAt })),
     },
-    close: () => closeBoth(projection, draftDomain),
+    revisions: {
+      load: sessionId => {
+        const value = revisions.get(sessionId);
+        return value === undefined ? undefined : structuredClone(value);
+      },
+      save: async (sessionId, record) => { await revisions.put(sessionId, structuredClone(record)); },
+      remove: async sessionId => revisions.delete(sessionId),
+    },
+    close: () => closeAll(opened),
   };
 }

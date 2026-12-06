@@ -1,9 +1,10 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import type { QuestionAttachment, QuestionDraftContent, QuestionDraftSlide, QuestionPage, QuestionRound, StoredQuestionDraft } from '../shared/types.js';
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import type { QuestionAttachment, QuestionDraftContent, QuestionDraftSlide, QuestionPage, QuestionPageVersion, QuestionRevisionState, QuestionRound, StoredQuestionDraft } from '../shared/types.js';
 import { OTHER_CHOICE, answerFor, emptyAnswer, formatAnswers, isAnswerValid } from './validation.js';
 import { ChoiceOptions, Markdown } from './choice-slide.js';
 import { canSubmit, submitState } from './submission.js';
-import { activeSlide, draftAnswer, hasContent, orderedAttachments, orderedPageAttachments, orderedRoundAttachments, restoreDraft } from './draft.js';
+import { activeSlide, answerRevision, draftAnswer, hasContent, orderedAttachments, orderedPageAttachments, orderedRoundAttachments, reconcileDraft, restoreDraft, toDraftContent } from './draft.js';
+import { DEFAULT_REVISION_REASON, REVISION_REASONS, questionCallIdOf, type RevisionReason } from '../shared/question-revision.js';
 import { AttachButton } from '../attachments/AttachButton.js';
 import { readFilesBase64 } from '../attachments/bytes.js';
 import { AttachmentChips } from '../attachments/AttachmentChips.js';
@@ -17,6 +18,21 @@ import { useScrollSurface } from './use-scroll-surface.js';
 import { MoreBelow } from './more-below.js';
 import { focusWithoutScrolling, scrollSurfaceOf } from './scroll-surface.js';
 import { questionCss } from './styles.js';
+
+/**
+ * One revision request the person confirmed on a question page.
+ *
+ * It is the complete outbound payload: the page it names and the single ordinary message
+ * the owning chat receives. Draft answers, Other text, and attachments are never included.
+ */
+export interface QuestionRevisionRequestPayload {
+  readonly roundId: string;
+  readonly questionId: string;
+  readonly callId: string;
+  readonly reason: RevisionReason;
+  /** The form state the host persists atomically with the attempt. */
+  readonly draft: QuestionDraftContent;
+}
 
 /** One attached file as the form hands it to the submission. */
 export interface QuestionAttachmentDraft {
@@ -59,9 +75,14 @@ export interface QuestionFormProps {
    * Submit the round's reply. `files` are the draft's answer files in the order they
    * were attached; the text already names each one in its block.
    */
-  onSubmit(text: string, files: readonly QuestionAttachmentDraft[]): void | Promise<void>;
+  onSubmit(text: string, files: readonly QuestionAttachmentDraft[], pageVersions: readonly QuestionPageVersion[]): void | Promise<void>;
   /** Dismiss, passing the files the draft holds after any in-flight pick settled. */
   onDismiss?(attachments: readonly QuestionAttachment[]): void | Promise<void>;
+  /**
+   * Send one confirmed revision request to the owning conversation. Absent keeps the
+   * page without the action.
+   */
+  onRequestRevision?(request: QuestionRevisionRequestPayload): void | Promise<unknown>;
   /** Called after the hidden form releases focus, so the host can return it to the composer. */
   onHide?(): void;
   /** Where answer files are stored while the round is unresolved; absent disables them. */
@@ -78,6 +99,25 @@ interface Surface {
   confirmingDismiss: boolean;
   dismissing: boolean;
   dismissError: string | null;
+  /** The page whose reason step is open, or null when the form shows its ordinary slide. */
+  reasonCallId: string | null;
+  /** The reason the open step would send. */
+  reason: RevisionReason;
+  /** A confirmed request is being admitted; the form takes no second one. */
+  requestSending: boolean;
+  /** A request that could not be admitted, with the page it named; the round stays unlocked. */
+  requestFailure: { callId: string; message: string } | null;
+}
+
+/**
+ * The round's revision state.
+ *
+ * The feed is the only authority: the host publishes a durable attempt as pending before
+ * its message is recorded, so no form-local wait can outlive a terminal outcome or relock
+ * a round the feed already resolved.
+ */
+function presentedRevision(round: QuestionRound): QuestionRevisionState | undefined {
+  return round.revision;
 }
 
 const WEIGHT_LABELS: Record<NonNullable<QuestionPage['weight']>, string> = {
@@ -87,7 +127,17 @@ const WEIGHT_LABELS: Record<NonNullable<QuestionPage['weight']>, string> = {
 };
 
 function newSurface(roundId: string): Surface {
-  return { roundId, submission: 'idle', error: null, confirmingDismiss: false, dismissing: false, dismissError: null };
+  return {
+    roundId, submission: 'idle', error: null, confirmingDismiss: false, dismissing: false, dismissError: null,
+    reasonCallId: null, reason: DEFAULT_REVISION_REASON, requestSending: false, requestFailure: null,
+  };
+}
+
+/** Join page numbers as the round notice states them: "1", "1 and 3", "1, 2, and 4". */
+function pageNumbers(numbers: readonly number[]): string {
+  if (numbers.length <= 1) return numbers.join('');
+  if (numbers.length === 2) return numbers[0] + ' and ' + numbers[1];
+  return numbers.slice(0, -1).join(', ') + ', and ' + numbers[numbers.length - 1];
 }
 function sameSlide(left: ActiveSlide, right: ActiveSlide): boolean {
   if (left.kind !== right.kind) return false;
@@ -107,7 +157,7 @@ function Chevron({ up }: { up: boolean }) {
 }
 
 /** The fixed question strip docked above the composer: pages first, Additional Notes last. */
-export function QuestionForm({ round, hidden = false, collapsed, onToggleCollapsed, storedDraft, onDraftChange, onSubmit, onDismiss, onHide, files }: QuestionFormProps) {
+export function QuestionForm({ round, hidden = false, collapsed, onToggleCollapsed, storedDraft, onDraftChange, onSubmit, onDismiss, onRequestRevision, onHide, files }: QuestionFormProps) {
   const prefix = useId();
   const bodyId = prefix + '-body';
   const headingId = prefix + '-heading';
@@ -133,6 +183,14 @@ export function QuestionForm({ round, hidden = false, collapsed, onToggleCollaps
   /** The focus target this form set for the last explicit navigation, so it can correct it. */
   const navigationFocus = useRef<HTMLElement | null>(null);
   const sending = useRef(false);
+  const revisionTriggerRef = useRef<HTMLButtonElement>(null);
+  /** The failure notice's retry control: the trigger a retry must return focus to. */
+  const retryRef = useRef<HTMLButtonElement>(null);
+  const reasonRef = useRef<HTMLSelectElement>(null);
+  /** The control this form must return focus to after the reason step closes. */
+  const revisionFocus = useRef<'trigger' | 'retry' | 'heading' | null>(null);
+  /** Where a reason step was opened: cancel restores that slide and that control. */
+  const revisionOrigin = useRef<{ slide: ActiveSlide; focus: 'trigger' | 'retry' } | null>(null);
   const seenPages = useRef<Set<string>>(new Set());
   // A file picked a moment before Submit must not be omitted from the reply, so
   // submission waits until none remain and reports a failed read. The shared hook
@@ -148,26 +206,67 @@ export function QuestionForm({ round, hidden = false, collapsed, onToggleCollaps
   useEffect(() => { seenPages.current = new Set(); sending.current = false; }, [round.id]);
   const current = surface.roundId === round.id ? surface : newSurface(round.id);
   // A round swapped in place must never render the previous round's answers before
-  // its reset effect runs; the hook reseeds on the same identity change.
-  const value = draft.draft.roundId === round.id ? draft.draft : restoreDraft(round.id, storedDraft);
+  // its reset effect runs; the hook reseeds on the same identity change. It is also
+  // reconciled here so a page revision can never be shown with the answer it invalidated.
+  const raw = draft.draft.roundId === round.id ? draft.draft : restoreDraft(round.id, storedDraft);
+  const value = reconcileDraft(round, raw);
   // A closure created before a state update would read the previous draft, so the
   // latest value is published here for helpers that run after the commit.
   const slides: ActiveSlide[] = [...round.pages.map(page => ({ kind: 'page' as const, callId: page.callId })), { kind: 'notes' as const }];
-  const active = activeSlide(round, value);
+  // A pending request holds the round on the page the person asked to revise, including
+  // after a reload that restored another slide.
+  const revision = presentedRevision(round);
+  const revisionRequestedEntry = revision === undefined ? undefined : round.pages.find(page => page.questionId === revision.questionId);
+  const pendingRevision = revision?.status === 'pending';
+  const roundPending = pendingRevision;
+  const requestedNumber = revisionRequestedEntry === undefined ? undefined : round.pages.findIndex(page => page.callId === revisionRequestedEntry.callId) + 1;
+  const active: ActiveSlide = pendingRevision && revisionRequestedEntry !== undefined
+    ? { kind: 'page', callId: revisionRequestedEntry.callId }
+    : activeSlide(round, value);
   const index = slides.findIndex(slide => sameSlide(slide, active));
   const entry = active.kind === 'page' ? round.pages.find(page => page.callId === active.callId) : undefined;
   const answer = entry ? draftAnswer(value, entry.callId) : emptyAnswer();
+  /** The page whose reason step is open: the form shows the request instead of the question. */
+  const reasonEntry = current.reasonCallId === null ? undefined : round.pages.find(page => page.callId === current.reasonCallId);
+  const reasonStep = reasonEntry !== undefined && !roundPending;
+  /** The position of the page the reason step addresses, independent of the rendered slide. */
+  const reasonIndex = reasonEntry === undefined ? -1 : round.pages.findIndex(page => page.callId === reasonEntry.callId);
+  /** The page one question identity names, if the round still presents it. */
+  const pageOfQuestion = (questionId: string) => {
+    const callId = questionCallIdOf(questionId);
+    return callId === undefined ? undefined : round.pages.find(candidate => candidate.callId === callId);
+  };
+  /**
+   * Whether a page still needs a new answer: its content revision moved past the stamp of
+   * the answer the person gave, or the answer present is not valid for the page. An invalid
+   * selection therefore never reads as a completed redo.
+   */
+  const needsRedo = (questionId: string): boolean => {
+    const page = pageOfQuestion(questionId);
+    if (page === undefined) return false;
+    const present = answerFor(value.answers, page.callId);
+    return answerRevision(present) !== page.contentRevision || !isAnswerValid(page.page, present);
+  };
+  /**
+   * Revised pages whose answer is still outstanding, including pages an earlier revision
+   * invalidated that the latest request no longer lists. They stay discoverable until a
+   * valid answer clears them.
+   */
+  const outstandingReview = (): Array<{ page: number; callId: string; questionId: string }> =>
+    round.pages.flatMap((page, index) => page.contentRevision > 0 && needsRedo(page.questionId)
+      ? [{ page: index + 1, callId: page.callId, questionId: page.questionId }]
+      : []);
   // What the footer shows follows the order the person picked, like the reply that leaves.
   const activeAttachments = active.kind === 'page' ? orderedPageAttachments(value, active.callId) : orderedRoundAttachments(value);
   /** The footer group names the slide the control attaches to. */
   const attachLabel = active.kind === 'page' ? 'Attach files to this question' : 'Attach files to the round';
   const filesLabel = active.kind === 'page' ? 'Files for this question' : 'Files for the whole round';
   const failureMessage = picks.failure === undefined ? '' : errorMessage(picks.failure);
-  const disabled = round.answered || current.submission === 'submitting' || current.dismissing;
+  const disabled = round.answered || current.submission === 'submitting' || current.dismissing || roundPending || current.requestSending;
   useRestoreFocusAfterFailure(picks.failed, !disabled, attachRef);
   const hasDraft = hasContent(value);
   const answersValid = round.pages.length > 0 && round.pages.every(page => isAnswerValid(page.page, answerFor(value.answers, page.callId)));
-  const state = submitState({ complete: round.complete, answersValid, busy: current.submission === 'submitting', error: current.error });
+  const state = submitState({ complete: round.complete, answersValid, busy: current.submission === 'submitting', error: current.error, revisionPending: roundPending });
   // A failed selection keeps the round unsubmittable until it is retried or discarded.
   const canSubmitNow = canSubmit(state) && picks.failed === 0;
   const canAdvance = entry !== undefined && !disabled && isAnswerValid(entry.page, answer);
@@ -183,6 +282,9 @@ export function QuestionForm({ round, hidden = false, collapsed, onToggleCollaps
     ? round.pages.filter(page => !seenPages.current.has(page.callId)).sort((left, right) => left.sequence - right.sequence)[0]
     : undefined;
   const awaitingTurn = active.kind === 'notes' && state.kind === 'blocked' && state.reason === 'awaiting-turn';
+  // The page-local side of the round notice: the open page states its own redo and what
+  // the revision preserved, as the approved Q3 does, instead of only a round-level summary.
+  const pageNeedsRedo = entry !== undefined && entry.contentRevision > 0 && needsRedo(entry.questionId);
 
   useEffect(() => {
     if (!hidden) return;
@@ -194,11 +296,10 @@ export function QuestionForm({ round, hidden = false, collapsed, onToggleCollaps
     if (active.kind === 'page') seenPages.current.add(active.callId);
   }, [activeKey, round.pages]);
   useEffect(() => {
-    // A restored draft resumes after the pages the user already reached, so pages up
-    // to the restored slide count as seen and only later arrivals are announced.
-    if (value.active === null) return;
-    const target = slides.findIndex(slide => sameSlide(slide, value.active!));
-    for (const slide of target < 0 ? [] : slides.slice(0, target + 1)) if (slide.kind === 'page') seenPages.current.add(slide.callId);
+    // Everything present when the round first appears is already loaded, whether or not
+    // the person visited it. Only a page that arrives later is a new arrival, so a jump
+    // over a skipped page (or Additional Notes after one) never announces it as new.
+    for (const page of round.pages) seenPages.current.add(page.callId);
   }, [round.id]);
   useEffect(() => {
     const navigation = pendingNavigation.current;
@@ -304,7 +405,20 @@ export function QuestionForm({ round, hidden = false, collapsed, onToggleCollaps
     if (current.dismissError) (current.confirmingDismiss ? keepAnsweringRef.current : dismissRef.current)?.focus();
     wasConfirming.current = current.confirmingDismiss;
   }, [current.confirmingDismiss, current.dismissError]);
-
+  // The reason step owns the keyboard while it is open: focus enters its reason control,
+  // and Cancel returns the person to the control that opened it.
+  useEffect(() => { if (reasonStep) reasonRef.current?.focus(); }, [reasonStep]);
+  useEffect(() => {
+    const target = revisionFocus.current;
+    if (target === null || reasonStep) return;
+    revisionFocus.current = null;
+    if (target === 'trigger') { revisionTriggerRef.current?.focus(); return; }
+    if (target === 'retry') { (retryRef.current ?? headingRef.current)?.focus(); return; }
+    // A successful request replaces the control that had focus. Only a focus the outcome
+    // actually lost is restored, so the person's own choice is never taken away.
+    const active = document.activeElement;
+    if (active === null || active === document.body || !active.isConnected) headingRef.current?.focus();
+  }, [reasonStep, roundPending]);
   function updateSurface(update: (previous: Surface) => Surface) {
     setSurface(previous => update(previous.roundId === round.id ? previous : newSurface(round.id)));
   }
@@ -319,7 +433,7 @@ export function QuestionForm({ round, hidden = false, collapsed, onToggleCollaps
   function choose(value: string, checked: boolean) {
     if (!entry) return;
     focusOption(value);
-    changeAnswer(() => draft.choose(entry.page, entry.callId, value, checked));
+    changeAnswer(() => draft.choose(entry.page, entry.callId, value, checked, entry.contentRevision));
   }
   function goTo(target: ActiveSlide | undefined) {
     if (target === undefined || sameSlide(target, active)) return;
@@ -328,6 +442,54 @@ export function QuestionForm({ round, hidden = false, collapsed, onToggleCollaps
   }
   function next() { if (canAdvance) goTo(slides[index + 1]); }
   function back() { goTo(slides[index - 1]); }
+  /**
+   * Open the reason step for one page, without sending anything yet. A previous failure
+   * stays recorded, so canceling a retry returns to the recovery state it came from.
+   */
+  function openRevision(callId: string, focus: 'trigger' | 'retry' = 'trigger', origin: ActiveSlide = active) {
+    if (onRequestRevision === undefined) return;
+    // Remember the exact slide and control this request was opened from. A retry can open
+    // from a different page or from the failure notice, and Cancel must return there
+    // instead of leaving the person on the page the retry addresses.
+    revisionOrigin.current = { slide: origin, focus };
+    updateSurface(previous => ({ ...previous, reasonCallId: callId, reason: DEFAULT_REVISION_REASON }));
+  }
+  function cancelRevision() {
+    if (current.requestSending) return;
+    const origin = revisionOrigin.current;
+    revisionOrigin.current = null;
+    revisionFocus.current = origin?.focus ?? 'trigger';
+    if (origin !== null && !sameSlide(origin.slide, active)) draft.goTo(origin.slide);
+    updateSurface(previous => ({ ...previous, reasonCallId: null }));
+  }
+  /**
+   * Confirm the request. The host persists this draft and a durable attempt, then admits
+   * the ordinary message; the feed publishes the wait. Only the reason and that page's
+   * Notes travel, and the draft stays in the form.
+   */
+  async function sendRevision(): Promise<void> {
+    if (onRequestRevision === undefined || reasonEntry === undefined || current.requestSending) return;
+    updateSurface(previous => ({ ...previous, requestSending: true, requestFailure: null }));
+    try {
+      await onRequestRevision({ roundId: round.id, questionId: reasonEntry.questionId, callId: reasonEntry.callId, reason: current.reason, draft: toDraftContent(draft.current()) });
+      revisionFocus.current = 'heading';
+      // A terminal outcome that the feed published while the admission was in flight is
+      // already the truth; closing the step is the only local change.
+      updateSurface(previous => ({ ...previous, requestSending: false, reasonCallId: null }));
+    } catch (error) {
+      // The request never reached the conversation, so the round is unlocked and the
+      // person can keep answering or ask again; the draft was never touched.
+      updateSurface(previous => ({ ...previous, requestSending: false, reasonCallId: null, requestFailure: { callId: reasonEntry.callId, message: errorMessage(error) } }));
+    }
+  }
+  /** Reopen the reason step for a request that was not applied. */
+  function retryRevision(callId: string | undefined) {
+    if (callId === undefined) return;
+    // Record the failure state before navigating to the page the retry addresses.
+    const origin = active;
+    if (!sameSlide(active, { kind: 'page', callId })) draft.goTo({ kind: 'page', callId });
+    openRevision(callId, 'retry', origin);
+  }
   function toggle() {
     if (launcher.launcher) {
       if (launcher.active) setLauncherCollapsed(value => !value);
@@ -475,7 +637,8 @@ export function QuestionForm({ round, hidden = false, collapsed, onToggleCollaps
       // submission whole and the draft survives for a retry. A text-only answer keeps
       // the synchronous call the double-click guard relies on.
       const attached = draftFiles().length === 0 ? [] : await collectedFiles();
-      await onSubmit(text, attached);
+      const pageVersions = round.pages.map(({ questionId, contentRevision }) => ({ questionId, contentRevision }));
+      await onSubmit(text, attached, pageVersions);
       // The dock hides this form as soon as the submission is recorded; the feed
       // confirms the answer instead of a local "submitted" status.
     } catch (error) {
@@ -488,6 +651,80 @@ export function QuestionForm({ round, hidden = false, collapsed, onToggleCollaps
     event.preventDefault();
     void send();
   }
+  /** The page number the failure state belongs to, for a request that never left the form. */
+  function failureNotice(callId: string, message: string): ReactNode {
+    const number = round.pages.findIndex(page => page.callId === callId) + 1;
+    return <div className="kq-notice" data-tone="failed" role="status">
+      <p className="kq-notice-title">Question {number} wasn’t revised</p>
+      <p className="kq-hint">Keep answering the original question or try again. Your draft is saved.</p>
+      <p className="kq-hint">{message}</p>
+      <div className="kq-notice-actions">
+        <button ref={retryRef} type="button" className="kq-secondary" onClick={() => retryRevision(callId)}>Request revision again</button>
+      </div>
+    </div>;
+  }
+  /**
+   * The round-level status shown on every page of the round, including Additional Notes:
+   * while the agent revises, when the request was not applied, and which pages changed.
+   */
+  function renderRevisionNotice(): ReactNode {
+    const failure = current.requestFailure;
+    // The feed is authoritative: when it already shows this round's revision, a local
+    // admission error (for example a lost acknowledgment) must not mask it.
+    if (failure !== null && revision === undefined) return failureNotice(failure.callId, failure.message);
+    if (revision === undefined) return null;
+    const number = requestedNumber ?? 1;
+    if (revision.status === 'pending') {
+      return <div className="kq-notice" data-tone="pending" role="status">
+        <p className="kq-notice-title">Revising question {number}…</p>
+        <p className="kq-hint">This round stays on question {number}. Your draft is saved and you can still use the chat.</p>
+      </div>;
+    }
+    const outstanding = outstandingReview();
+    if (revision.status === 'failed') {
+      return <div className="kq-notice" data-tone="failed" role="status">
+        <p className="kq-notice-title">Question {number} wasn’t revised</p>
+        <p className="kq-hint">Keep answering the original question or try again. Your draft is saved.</p>
+        {outstanding.length > 0 && <p className="kq-hint">Still needs a new answer: {outstanding.map(entry => 'question ' + entry.page).join(', ')}.</p>}
+        <div className="kq-notice-actions">
+          <button ref={retryRef} type="button" className="kq-secondary" disabled={disabled} onClick={() => retryRevision(revisionRequestedEntry?.callId)}>Request revision again</button>
+          {outstanding[0] !== undefined && <button type="button" className="kq-secondary kq-notice-link" disabled={disabled} onClick={() => goTo({ kind: 'page', callId: outstanding[0]!.callId })}>Go to question {outstanding[0]!.page}</button>}
+        </div>
+      </div>;
+    }
+    const changed = revision.changed.flatMap(change => {
+      const index = round.pages.findIndex(page => page.questionId === change.questionId);
+      // "Answer kept" is only true when a valid current answer exists; a context-only
+      // revision of an unanswered page still needs its answer.
+      const text = needsRedo(change.questionId) ? 'Answer again' : change.requiresNewAnswer ? 'New answer saved' : 'Answer kept';
+      return index < 0 ? [] : [{ page: index + 1, questionId: change.questionId, text }];
+    });
+    const listed = new Set(changed.map(change => change.questionId));
+    const extra = outstanding.filter(entry => !listed.has(entry.questionId));
+    if (changed.length === 0 && extra.length === 0) return null;
+    const numbers = changed.map(change => change.page);
+    // A jump must lead somewhere else. When the only page needing a new answer is the one
+    // already open, the local page status carries the instruction and no no-op jump is
+    // offered; a different pending page keeps its jump.
+    const activePageCallId = active.kind === 'page' ? active.callId : undefined;
+    const jump = [
+      ...changed.filter(change => change.text === 'Answer again').map(change => ({ callId: pageOfQuestion(change.questionId)?.callId, page: change.page })),
+      ...extra.map(entry => ({ callId: entry.callId, page: entry.page })),
+    ].find(candidate => candidate.callId !== undefined && candidate.callId !== activePageCallId);
+    const targetCallId = jump?.callId;
+    const targetPage = jump?.page;
+    return <div className="kq-notice" data-tone="updated" role="status">
+      <div className="kq-notice-row">
+        <div className="kq-notice-copy">
+          {changed.length > 0 && <p className="kq-notice-title">{numbers.length === 1 ? 'Question ' : 'Questions '}{pageNumbers(numbers)} updated</p>}
+          {changed.length > 0 && <p className="kq-hint">{changed.map(change => change.page + ': ' + change.text).join(' · ')}</p>}
+          {extra.length > 0 && <p className="kq-hint">Still needs a new answer: {extra.map(entry => 'question ' + entry.page).join(', ')}.</p>}
+        </div>
+        {targetCallId !== undefined && targetPage !== undefined && <button type="button" className="kq-secondary kq-notice-link" disabled={disabled} onClick={() => goTo({ kind: 'page', callId: targetCallId })}>Go to question {targetPage}</button>}
+      </div>
+    </div>;
+  }
+  const revisionNotice = reasonStep ? null : renderRevisionNotice();
 
   return <>
     <style>{questionCss}</style>
@@ -495,9 +732,11 @@ export function QuestionForm({ round, hidden = false, collapsed, onToggleCollaps
       <button type="button" className="kq-header" aria-expanded={panelVisible} aria-controls={bodyId} onClick={toggle}>
         <span className="kq-icon"><QuestionGlyph /></span>
         <span className="kq-title">Questions from the agent</span>
-        <span className="kq-progress" aria-live="polite">{index + 1} / {slides.length}</span>
+        <span className="kq-progress" aria-live="polite">{roundPending ? 'Revising · ' : ''}{index + 1} / {slides.length}</span>
         <span className="kq-chevron" data-open={panelVisible}><Chevron up={panelVisible} /></span>
       </button>
+      {/* A collapsed or compact block still reports that this round is waiting. */}
+      {!panelVisible && roundPending && requestedNumber !== undefined && <div className="kq-collapsed-status"><p role="status">Revising question {requestedNumber}…</p></div>}
       {panelVisible && <div className="kq-panel" id={bodyId} {...(overflow.panel ? { tabIndex: 0, role: 'group', 'aria-label': 'Question details' } : {})} onPaste={event => {
         // Paste belongs to the whole panel, not only its body: a file pasted while the
         // attach control or a footer button has focus still reaches the active slide.
@@ -509,19 +748,41 @@ export function QuestionForm({ round, hidden = false, collapsed, onToggleCollaps
         if (disabled) return;
         attach(active, picked);
       }}>
+        {revisionNotice !== null && <div className="kq-notice-band">{revisionNotice}</div>}
         <div className="kq-body">
           <div className="kq-scroll" {...(overflow.body ? { tabIndex: 0, role: 'group', 'aria-label': 'Question details' } : {})}>
             {round.answered && <p className="kq-status" role="status">This round has been answered in the conversation.</p>}
-            {entry ? <section className="kq-slide" aria-labelledby={headingId}>
+            {reasonStep && reasonEntry ? <section className="kq-slide" aria-labelledby={headingId}>
+              <div ref={headingRef} id={headingId} role="heading" aria-level={3} tabIndex={-1} className="kq-question">Request revision for question {reasonIndex + 1}</div>
+              <div className="kq-step"><Markdown text={reasonEntry.page.question} /></div>
+              <label className="kq-field">Reason
+                <select ref={reasonRef} className="kq-select" aria-label="Reason" value={current.reason} disabled={current.requestSending} onChange={event => {
+                  const reason = event.target.value as RevisionReason;
+                  updateSurface(previous => ({ ...previous, reason }));
+                }}>
+                  {REVISION_REASONS.map(reason => <option key={reason} value={reason}>{reason}</option>)}
+                </select>
+              </label>
+              <p className="kq-hint kq-reason-hint">The reason and these notes go to the chat. Answers and attachments stay in the draft.</p>
+              <label className="kq-field">Notes for this answer (included in the request)
+                <textarea className="kq-input kq-revision-input" aria-label="Notes for this answer (included in the request)" value={draftAnswer(value, reasonEntry.callId).notes} disabled={current.requestSending} onChange={event => changeAnswer(() => draft.setText(reasonEntry.callId, 'notes', event.target.value, reasonEntry.contentRevision))} />
+              </label>
+              {current.requestFailure !== null && <p className="kq-error" role="alert">{current.requestFailure.message}</p>}
+            </section> : entry ? <section className="kq-slide" aria-labelledby={headingId}>
               {entry.page.context && <div className="kq-context"><Markdown text={entry.page.context} /></div>}
-              <div className="kq-question-head">
-                <div ref={headingRef} id={headingId} role="heading" aria-level={3} tabIndex={-1} className="kq-question"><Markdown text={entry.page.question} /></div>
-                {entry.page.weight && <span className={'kq-weight kq-weight-' + entry.page.weight}>{WEIGHT_LABELS[entry.page.weight]}</span>}
+              {pageNeedsRedo && <p className="kq-page-status">Question updated · Answer again</p>}
+              <div className="kq-question-row">
+                <div className="kq-question-head">
+                  <div ref={headingRef} id={headingId} role="heading" aria-level={3} tabIndex={-1} className="kq-question"><Markdown text={entry.page.question} /></div>
+                  {entry.page.weight && <span className={'kq-weight kq-weight-' + entry.page.weight}>{WEIGHT_LABELS[entry.page.weight]}</span>}
+                </div>
+                {onRequestRevision !== undefined && round.complete && !disabled && <button ref={revisionTriggerRef} type="button" className="kq-secondary kq-revise" onClick={() => openRevision(entry.callId)}>Request revision</button>}
               </div>
+              {pageNeedsRedo && <p className="kq-hint kq-redo-hint">Answer again. Your notes and files are still here.</p>}
               {entry.page.model_lean && <p className="kq-lean">I lean toward <strong>{entry.page.model_lean}</strong>{entry.page.model_lean_reason ? ' — ' + entry.page.model_lean_reason : ''}</p>}
               {entry.page.type === 'freetext'
                 ? <label className="kq-field">Your answer
-                  <textarea className="kq-input" aria-label="Your answer" value={answer.text} disabled={disabled} onChange={event => changeAnswer(() => draft.setText(entry.callId, 'text', event.target.value))} />
+                  <textarea className="kq-input" aria-label="Your answer" value={answer.text} disabled={disabled} onChange={event => changeAnswer(() => draft.setText(entry.callId, 'text', event.target.value, entry.contentRevision))} />
                 </label>
                 : <ChoiceOptions
                     prefix={prefix}
@@ -535,10 +796,10 @@ export function QuestionForm({ round, hidden = false, collapsed, onToggleCollaps
                     other={{ text: answer.other, active: otherActive }}
                     onFocus={focusOption}
                     onSelect={choose}
-                    onOtherText={value => changeAnswer(() => draft.setText(entry.callId, 'other', value))}
+                    onOtherText={value => changeAnswer(() => draft.setText(entry.callId, 'other', value, entry.contentRevision))}
                   />}
               <label className="kq-field">Notes for this answer
-                <textarea className="kq-input" aria-label="Notes for this answer" value={answer.notes} disabled={disabled} onChange={event => changeAnswer(() => draft.setText(entry.callId, 'notes', event.target.value))} />
+                <textarea className="kq-input" aria-label="Notes for this answer" value={answer.notes} disabled={disabled} onChange={event => changeAnswer(() => draft.setText(entry.callId, 'notes', event.target.value, entry.contentRevision))} />
               </label>
               {entry.page.answers_affect_followup && <p className="kq-hint">Your answer here will shape follow-up questions.</p>}
             </section> : <section className="kq-slide" aria-labelledby={headingId}>
@@ -566,7 +827,12 @@ export function QuestionForm({ round, hidden = false, collapsed, onToggleCollaps
           void discardCopies(leftoverCopies.current);
         }} />
         <footer className="kq-footer">
-          {current.confirmingDismiss ? <>
+          {reasonStep ? <>
+            <div className="kq-footer-actions kq-revision-actions">
+              <button type="button" className="kq-secondary" disabled={current.requestSending} onClick={cancelRevision}>Cancel</button>
+              <button type="button" className="kq-primary" disabled={current.requestSending} onClick={() => void sendRevision()}>{current.requestSending ? 'Sending…' : 'Send revision request'}</button>
+            </div>
+          </> : current.confirmingDismiss ? <>
             <p className="kq-confirm-text">Discard this and other unanswered rounds? Your answers and notes will not be submitted.</p>
             <div className="kq-footer-actions">
               <button ref={keepAnsweringRef} type="button" className="kq-secondary" disabled={current.dismissing} onClick={cancelDismiss}>Keep answering</button>

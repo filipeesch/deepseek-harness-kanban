@@ -9,7 +9,7 @@ import { writableRoots, type SandboxExecutionPolicy, type ConfinedArgv } from '@
 import { randomUUID } from 'node:crypto';
 import { lstat, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
-import type { GitDeadline, GitExecutor, SessionPort, CommandResult, ProjectProbe, WorkspacePort } from '../shared/ports.js';
+import type { GitDeadline, GitExecutor, SessionPort, CommandResult, ProjectProbe, WorkspacePort, HumanPromptContent } from '../shared/ports.js';
 import type { GitProject } from '../shared/types.js';
 import { KanbanError, invariant } from '../shared/errors.js';
 import { createNativeSessionFacts, inspectedOpenTurn, nativePendingKinds } from './native-facts.js';
@@ -17,7 +17,7 @@ import type { ConversationBlocker, ConversationIdleReport } from '../shared/conv
 import { optionalService } from './scripted/native-policy.js';
 import type { ConversationFactsReader } from './conversation-facts.js';
 import { createSessionHistory, type SessionHistory, type SessionHistoryReader } from './session-history.js';
-import { createQueuedPromptReader, PluginPromptLedger } from './queued-prompts.js';
+import { createQueuedPromptReader, PluginPromptLedger, promptIdentity } from './queued-prompts.js';
 import { createStageDelivery } from './stage-delivery.js';
 import { createStageInstructionMessage, STAGE_INSTRUCTION_SOURCE_KIND } from './stage-message.js';
 import { executeCommand } from './host-command.js';
@@ -189,8 +189,39 @@ export function createNativePorts(ctx: Context, options: NativePortsOptions = {}
       );
     }
   };
-  const admissions = new Map<string, { text: string; done: Promise<void> }>();
+  const admissions = new Map<string, { content: string; done: Promise<void> }>();
   const ownPrompts = new PluginPromptLedger();
+  /**
+   * Admit one queued native prompt under a stable identity, joining an in-flight admission
+   * for the same identity. A host-authored prompt is recorded as the host's own work so it
+   * does not read as user work; a person-authored prompt stays observable as pending input.
+   *
+   * Text and uploaded file receipts travel together: an answer that cites files is one
+   * native prompt, and the host decides whether that prompt may be admitted at all.
+   */
+  const admitQueuedPrompt = async (id: string, content: HumanPromptContent, requestId: string, ownWork: boolean): Promise<void> => {
+    invariant(content.some(part => part.type === 'file') || content.some(part => part.type === 'text' && part.text.trim()), 'EMPTY_PROMPT', 'A task execution requires a non-empty instruction.');
+    invariant(requestId.trim() && !requestId.includes('\0'), 'INVALID_REQUEST_ID', 'A stable non-empty native prompt identity is required.');
+    const key = JSON.stringify([id, requestId]);
+    const active = admissions.get(key);
+    if (active) {
+      invariant(active.content === JSON.stringify(content), 'PROMPT_ID_CONFLICT', 'The same prompt identity cannot describe two different instructions.');
+      return active.done;
+    }
+    if (ownWork) ownPrompts.add(id, requestId);
+    // Native prompt admission dedupes rpcId in both Inbox lists and durable user/message events.
+    // Join in-flight calls too: the SDK checks identity before asynchronous attachment admission.
+    const done = (async () => {
+      await ctx.sessionController.prompt({
+        sessionId: SessionId(id), requestId: requestId as SessionRequestId,
+        mode: 'queue',
+        content: content.map(part => part.type === 'file' ? { type: 'file' as const, receiptId: part.receiptId as never } : { type: 'text' as const, text: part.text }),
+      }, AbortSignal.timeout(READ_TIMEOUT_MS));
+    })();
+    admissions.set(key, { content: JSON.stringify(content), done });
+    try { await done; }
+    finally { if (admissions.get(key)?.done === done) admissions.delete(key); }
+  };
   const queuedPrompts = createQueuedPromptReader({
     live: id => {
       const agent = ctx.agents.get(SessionId(id));
@@ -292,27 +323,10 @@ export function createNativePorts(ctx: Context, options: NativePortsOptions = {}
       }
     },
     async send(id, text, requestId = randomUUID()) {
-      invariant(text.trim(), 'EMPTY_PROMPT', 'A task execution requires a non-empty instruction.');
-      invariant(requestId.trim() && !requestId.includes('\0'), 'INVALID_REQUEST_ID', 'A stable non-empty native prompt identity is required.');
-      const key = JSON.stringify([id, requestId]);
-      const active = admissions.get(key);
-      if (active) {
-        invariant(active.text === text, 'PROMPT_ID_CONFLICT', 'The same prompt identity cannot describe two different instructions.');
-        return active.done;
-      }
-      // The host's own admitted prompt is not user work; record its identity before it can be queued.
-      ownPrompts.add(id, requestId);
-      // Native prompt admission dedupes rpcId in both Inbox lists and durable user/message events.
-      // Join in-flight calls too: the SDK checks identity before asynchronous attachment admission.
-      const done = (async () => {
-        await ctx.sessionController.prompt({
-          sessionId: SessionId(id), requestId: requestId as SessionRequestId,
-          mode: 'queue', content: [{ type: 'text', text }],
-        }, AbortSignal.timeout(READ_TIMEOUT_MS));
-      })();
-      admissions.set(key, { text, done });
-      try { await done; }
-      finally { if (admissions.get(key)?.done === done) admissions.delete(key); }
+      return admitQueuedPrompt(id, [{ type: 'text', text }], requestId, true);
+    },
+    async sendHumanPrompt(id, content, requestId) {
+      return admitQueuedPrompt(id, content, requestId, false);
     },
     async title(id, value) {
       invariant(value.trim() !== '' && !value.includes('\0'), 'INVALID_TITLE', 'A conversation title must be nonempty text.');
@@ -328,6 +342,13 @@ export function createNativePorts(ctx: Context, options: NativePortsOptions = {}
     },
     async facts(id) {
       return sessionFacts.read(id);
+    },
+    // Exact presence, not an aggregate: an unrelated queued prompt must not keep this
+    // request's wait alive after its own prompt was removed.
+    promptQueued(id, requestId) {
+      const agent = ctx.agents.get(SessionId(id));
+      if (agent === undefined) return undefined;
+      return [...agent.inbox.nextTurn, ...agent.inbox.nextStep].some(message => promptIdentity(message) === requestId);
     },
     async locate(id) {
       // Metadata only: the artifact path and its revision, never the log body.

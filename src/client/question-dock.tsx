@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots';
-import type { QuestionRound } from '../shared/types.js';
+import type { QuestionDraftContent, QuestionPageVersion, QuestionRound } from '../shared/types.js';
+import type { RevisionReason } from '../shared/question-revision.js';
 import type { QuestionDraftPort } from './question-draft-state.js';
 import type { QuestionRoundView } from './question-round-cache.js';
 import { selectVisibleRounds } from '../questions/submission.js';
-import { QuestionForm, type QuestionAttachmentPort } from '../questions/QuestionForm.js';
+import { QuestionForm, type QuestionAttachmentPort, type QuestionRevisionRequestPayload } from '../questions/QuestionForm.js';
+import type { QuestionAnswerContent } from '../remote.js';
 import type { ClientApi } from '../shared/types.js';
 import { DockStrip } from './dock-seat.js';
 
@@ -33,6 +35,13 @@ export interface QuestionDockBridge {
   noteRetirementFailure(sessionId: string, roundId: string, message: string): void;
   /** Drop a retirement failure once the same round retired. */
   clearRetirementFailure(roundId: string): void;
+  /** Admit one structured answer through the host, which decides and then records it. */
+  admitQuestionAnswer(request: { sessionId: string; roundId: string; content: QuestionAnswerContent; pageVersions: readonly QuestionPageVersion[] }): Promise<readonly QuestionRound[]>;
+  /**
+   * Admit one revision request through the host, which validates the round, persists the
+   * latest draft and a durable attempt, and only then sends the ordinary message.
+   */
+  requestQuestionRevision(request: { sessionId: string; roundId: string; questionId: string; reason: RevisionReason; draft: QuestionDraftContent }): Promise<string>;
 }
 /** The native conversation operations the dock needs from the composition root. */
 export interface QuestionDockConversation {
@@ -52,8 +61,6 @@ export interface QuestionDockSessions {
 export interface QuestionFileDelivery {
   /** Upload one file for the conversation and return the receipt a prompt cites. */
   upload(sessionId: string, file: { name: string; data: string }): Promise<string>;
-  /** Send the whole answer as one prompt that names the round it answers. */
-  submit(sessionId: string, roundId: string, text: string, receipts: readonly string[]): Promise<void>;
 }
 
 /** Everything the extracted dock needs; no module-level plugin singleton leaks in. */
@@ -84,7 +91,13 @@ export interface QuestionDockServices {
    * identity so the step that receives the reply can exclude it from the open-round
    * notice. Throws and leaves the draft intact when the answer is not admitted.
    */
-  submitWithFiles(sessionId: string, roundId: string, text: string, files: readonly { name: string; data: string }[]): Promise<void>;
+  submitWithFiles(sessionId: string, roundId: string, text: string, files: readonly { name: string; data: string }[], pageVersions: readonly QuestionPageVersion[]): Promise<void>;
+  /**
+   * Persist the draft and admit one confirmed revision request through the host.
+   *
+   * @returns the host's stable request identity, which keys the form's optimistic wait.
+   */
+  requestRevision(sessionId: string, request: QuestionRevisionRequestPayload): Promise<string>;
   focusComposer(sessionId: string): void;
 }
 export interface QuestionDockProps { sessionId: string; services: QuestionDockServices; api?: ClientApi }
@@ -144,13 +157,23 @@ export function createQuestionDockServices(input: {
         await api.removeQuestionAttachment?.({ sessionId, id: attachment.id });
       },
     }),
-    // Both the text-only and the file answer take the same queued human prompt, so a
-    // submitted round is always identified by the reply the step receives.
-    submitWithFiles: async (sessionId, roundId, text, files) => {
+    // Both the text-only and the file answer become one structured prompt the host admits:
+    // it decides eligibility under the round boundary before the native prompt exists.
+    submitWithFiles: async (sessionId, roundId, text, files, pageVersions) => {
       if (fileDelivery === undefined) throw new Error('This host cannot submit an answer yet. Reopen this conversation and retry.');
       const receipts: string[] = [];
       for (const file of files) receipts.push(await fileDelivery.upload(sessionId, { name: file.name, data: file.data }));
-      await fileDelivery.submit(sessionId, roundId, text, receipts);
+      const content: QuestionAnswerContent = [
+        ...receipts.map(receiptId => ({ type: 'file' as const, receiptId })),
+        ...(text === '' ? [] : [{ type: 'text' as const, text }]),
+      ];
+      await bridge.admitQuestionAnswer({ sessionId, roundId, content, pageVersions });
+    },
+    // The durable draft is flushed before admission: a reload during the wait must restore
+    // the answers and Notes the request was composed from.
+    requestRevision: async (sessionId, request) => {
+      await bridge.questionDrafts.flush();
+      return bridge.requestQuestionRevision({ sessionId, ...request });
     },
     /** Delete a stored draft copy after its answer was delivered. */
     discardFile: async (sessionId: string, id: string, api: ClientApi | undefined) => {
@@ -186,7 +209,7 @@ export function QuestionDock({ sessionId, services, api }: QuestionDockProps) {
   const retirementError = failures.at(0)?.message ?? null;
   useEffect(() => { if (attempt > 0) services.retry(sessionId); }, [attempt, services, sessionId]);
   // A closing drawer must not lose the last debounce window; the bridge also flushes on pagehide.
-  useEffect(() => () => services.drafts.flush(), [services]);
+  useEffect(() => () => { void services.drafts.flush(); }, [services]);
   const historyError = view.errors.get(sessionId)?.message;
   const rounds = selectVisibleRounds(view.rounds, sessionId);
   const focused = services.focusedRoundId();
@@ -231,13 +254,13 @@ export function QuestionDock({ sessionId, services, api }: QuestionDockProps) {
       const files = api === undefined ? undefined : services.files(sessionId, api);
       const submitted = services.isSubmitted(round.id);
       return <DockStrip key={round.id} visible={!submitted}>
-        <QuestionForm key={round.id} round={round} hidden={submitted} collapsed={!isExpanded(round.id)} onToggleCollapsed={() => toggle(round.id)} {...(storedDraft === undefined ? {} : { storedDraft })} {...(files === undefined ? {} : { files })} onHide={() => services.focusComposer(sessionId)} onDraftChange={draft => services.drafts.update(sessionId, round.id, draft)} onSubmit={async (text, attached) => {
+        <QuestionForm key={round.id} round={round} hidden={submitted} collapsed={!isExpanded(round.id)} onToggleCollapsed={() => toggle(round.id)} {...(storedDraft === undefined ? {} : { storedDraft })} {...(files === undefined ? {} : { files })} onHide={() => services.focusComposer(sessionId)} onDraftChange={draft => services.drafts.update(sessionId, round.id, draft)} onSubmit={async (text, attached, pageVersions) => {
           // This is ordinary native human text. It does not settle native approvals or userQuestions.
           services.assertSubmissionAllowed(sessionId);
           // The dock hides the round before admission settles; a failure restores it with the draft.
           services.submit(round.id);
           try {
-            await services.submitWithFiles(sessionId, round.id, text, attached);
+            await services.submitWithFiles(sessionId, round.id, text, attached, pageVersions);
             services.settle(round.id);
             services.drafts.clear(sessionId, round.id);
             // The answer keeps its own copy inside the conversation, so the draft copies are
@@ -250,10 +273,14 @@ export function QuestionDock({ sessionId, services, api }: QuestionDockProps) {
             for (const file of attached) {
               await services.discardFile(sessionId, file.id, api).catch(() => undefined);
             }
-            // Only this round retires; the other blocks keep their pages, drafts, and disclosure.
-            void recordAnswer(round.id);
+            // Only this round retires; the host recorded the retirement atomically with the
+            // admission, so no separate client retirement call can race a revision.
           }
           catch (error) { services.rollback(round.id); throw error; }
+        }} onRequestRevision={request => {
+          // The service flushes the draft, persists the attempt, and admits the prompt in
+          // the host; the returned identity keys the form's optimistic wait.
+          return services.requestRevision(sessionId, request);
         }} onDismiss={async draft => {
           // The form reports the files the draft actually holds, after any pick settled, so a
           // draft still inside its debounce window cannot leave bytes behind.
