@@ -37,9 +37,9 @@ describe('the delete_card tool surface', () => {
     const f = await setup();
     const parameters = definition(f, 'delete_card').parameters as { properties: Record<string, unknown>; required?: string[] };
     expect(Object.keys(parameters.properties).sort()).toEqual(['confirmed', 'hub_id', 'task_id']);
-    // The confirmation is deliberately not schema-required: an omitted flag must reach
-    // the product refusal instead of being rejected by the argument validator first.
-    expect(parameters.required ?? []).not.toContain('confirmed');
+    // Both unconditional inputs are schema-required, so an incomplete call is refused
+    // as malformed arguments before any card is read.
+    expect([...(parameters.required ?? [])].sort()).toEqual(['confirmed', 'task_id']);
   });
 
   it('is declared as a card write, not as a concurrency-safe read', async () => {
@@ -85,10 +85,10 @@ describe('admitting a deletion through the tool', () => {
     expect(f.store.snapshot().tasks.some(card => card.id === target.id)).toBe(false);
   });
 
-  it('resolves its own card when a task conversation names none', async () => {
+  it('deletes the card a task conversation names explicitly', async () => {
     const f = await setup();
     const target = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Delete myself', description: '' });
-    const value = await run(f, { confirmed: true }, target.sessionIds[0]!);
+    const value = await run(f, { task_id: target.id, confirmed: true }, target.sessionIds[0]!);
     expect(value.card.id).toBe(target.id);
     expect(value.hubId).toBe(f.hub.id);
     await f.app.worktrees.settle();
@@ -101,7 +101,8 @@ describe('refusals and deferred outcomes', () => {
   it('refuses a call with no confirmation flag at all', async () => {
     const f = await setup();
     const target = await f.app.createTask({ projectId: f.project.id, title: 'No flag', description: '' });
-    await expect(run(f, { task_id: target.id, hub_id: f.hub.id })).rejects.toMatchObject({ code: 'CONFIRMATION_REQUIRED' });
+    // The flag is schema-required, so the omission is refused as malformed arguments.
+    await expect(run(f, { task_id: target.id, hub_id: f.hub.id })).rejects.toMatchObject({ code: 'INVALID_ARGS' });
     expect(f.store.requireTask(target.id).operation).toBeNull();
   });
 
@@ -121,9 +122,14 @@ describe('refusals and deferred outcomes', () => {
     expect(f.store.requireTask(target.id).operation).toBeNull();
   });
 
-  it('refuses a call that names no card outside a task conversation', async () => {
+  it('refuses a call that names no card, inside or outside a task conversation', async () => {
     const f = await setup();
-    await expect(run(f, { confirmed: true })).rejects.toMatchObject({ code: 'MISSING_TASK_CONTEXT' });
+    const mine = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Mine', description: '' });
+    // The identifier is schema-required, so an omission never reaches the deletion path,
+    // in a task conversation or outside one.
+    await expect(run(f, { confirmed: true })).rejects.toMatchObject({ code: 'INVALID_ARGS' });
+    await expect(run(f, { confirmed: true }, mine.sessionIds[0]!)).rejects.toMatchObject({ code: 'INVALID_ARGS' });
+    expect(f.store.requireTask(mine.id).operation).toBeNull();
   });
 
   it('refuses a card identifier that names no task', async () => {

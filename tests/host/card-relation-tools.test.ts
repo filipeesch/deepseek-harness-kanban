@@ -101,6 +101,21 @@ describe('relation writes through tools', () => {
     expect(f.store.snapshot().relations).toBeUndefined();
   });
 
+  it('bounds the submitted deletion batch before de-duplication', async () => {
+    const f = await setup();
+    const { epic, child } = await twoCards(f);
+    const stored = await f.run('create_relation', { relations: [{ type: 'related', from: epic.id, to: child.id }] }) as { relations: Array<{ id: string }> };
+    const relationId = stored.relations[0]!.id;
+    // The declared limit applies to what the caller submitted, not to what survives
+    // de-duplication, so repeated identifiers cannot carry a batch past it.
+    await expect(f.run('delete_relation', { relation_ids: Array.from({ length: 101 }, () => relationId) })).rejects.toMatchObject({ code: 'TOO_MANY_RELATIONS' });
+    expect(f.store.snapshot().relations).toHaveLength(1);
+    // A within-limit batch at the boundary still removes the relation exactly once.
+    const removed = await f.run('delete_relation', { relation_ids: Array.from({ length: 100 }, () => relationId) }) as { relations: unknown[] };
+    expect(removed.relations).toHaveLength(1);
+    expect(f.store.snapshot().relations).toEqual([]);
+  });
+
   it('removes a batch by identifier and names an unknown identifier', async () => {
     const f = await setup();
     const { epic, child } = await twoCards(f);

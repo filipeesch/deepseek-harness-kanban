@@ -273,19 +273,45 @@ describe('agent-declared transition reason limit', () => {
       .rejects.toMatchObject({ code: 'TRANSITION_REASON_TOO_LONG' });
   });
 
-  it('does not hold a clear to the limit', async () => {
+  it('refuses a reason without a destination and keeps the recording', async () => {
     const f = await setup();
     const set = f.named('set_next_transition');
     await set.execute({ column_id: 'plan', reason: 'The work needs a plan.' }, f.exec());
-    const cleared = await set.execute({ reason: 'r'.repeat(201) }, f.exec()) as Record<string, unknown>;
-    expect(cleared.recorded).toBeNull();
+    // A reason justifies a destination: without one the call is a malformed
+    // declaration, not the empty clear, so it must not erase the recording.
+    await expect(set.execute({ reason: 'A declaration fragment.' }, f.exec())).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    await expect(set.execute({ reason: '   ' }, f.exec())).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    await expect(set.execute({ reason: 'r'.repeat(201) }, f.exec())).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    expect(f.app.hubs.requireTask(f.task.id).task.recordedTransition).toMatchObject({ columnId: 'plan' });
+    // The intentional empty clear still clears, and a valid declaration still records.
+    expect((await set.execute({}, f.exec()) as Record<string, unknown>).recorded).toBeNull();
+    expect((await set.execute({ column_id: 'done', reason: 'The work is complete.' }, f.exec()) as Record<string, unknown>).recorded).toMatchObject({ columnId: 'done' });
+  });
+
+  it('refuses parameters and a supplied exception flag without a destination and keeps the recording', async () => {
+    const f = await setup(BRANCHED_WORKFLOW + '  - id: extra\n    label: Extra\n');
+    const set = f.named('set_next_transition');
+    await set.execute({ column_id: 'plan', reason: 'The work needs a plan.' }, f.exec());
+    await expect(set.execute({ parameters: { tone: 'brief' } }, f.exec())).rejects.toMatchObject({ code: 'INVALID_PARAMETERS' });
+    // The presence of the field decides, not its value: a supplied false is still a
+    // declaration fragment, so it cannot erase the route as the empty clear would.
+    for (const exception of [true, false]) {
+      await expect(set.execute({ exception }, f.exec())).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+      expect(f.app.hubs.requireTask(f.task.id).task.recordedTransition).toMatchObject({ columnId: 'plan' });
+    }
+    // An explicit false with a destination still follows the ordinary declaration path.
+    await set.execute({ column_id: 'done', reason: 'Ship it.', exception: false }, f.exec());
+    expect(f.app.hubs.requireTask(f.task.id).task.recordedTransition).toMatchObject({ columnId: 'done' });
+    // The empty call remains the intentional clear.
+    await set.execute({}, f.exec());
+    expect(f.app.hubs.requireTask(f.task.id).task.recordedTransition).toBeUndefined();
   });
 
   it('states the limit in the tool description and in the reason parameter', async () => {
     const f = await setup();
     const definition = f.named('set_next_transition');
     expect(definition.description).toContain('at most 200 characters');
-    expect(JSON.stringify(definition.parameters)).toContain('at most 200 characters; omitted only when clearing');
+    expect(JSON.stringify(definition.parameters)).toContain('Required with a destination, nonblank, and at most 200 characters');
   });
 
   it('leaves the stored ceiling to reasons the host composes', async () => {

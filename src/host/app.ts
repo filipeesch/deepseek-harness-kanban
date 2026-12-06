@@ -2152,6 +2152,10 @@ export class KanbanApp {
   else if(input.boardId){const found=this.hubs.list().find(value=>value.boards.some(board=>board.id===input.boardId));invariant(found,'BOARD_NOT_FOUND','Board does not exist.');hubId=found.id;hub=found;project=hub.projects.find(value=>value.id===input.projectId);invariant(project,'PROJECT_NOT_FOUND','Project does not exist in the board Hub.');}
   else{const located=this.locator.project(input.projectId);invariant(located,'PROJECT_NOT_FOUND','Project does not exist.');hubId=located.hubId;hub=located.hub;project=located.project;}
   boardId??=hub.boards[0]?.id;invariant(boardId,'BOARD_NOT_FOUND','The Hub has no board.');invariant(hub.boards.some(board=>board.id===boardId),'BOARD_NOT_FOUND','Board does not exist in the selected Hub.');
+  // The creation contract is checked before any attachment byte is staged, so an
+  // invalid title or an ineligible project cannot leave stored objects behind. The
+  // persistence step runs the same rule, so a later failure is still authoritative.
+  operations.assertTaskCreation(hub,{boardId,projectId:input.projectId,title:input.title,description:input.description,...(input.autoMode===undefined?{}:{autoMode:input.autoMode})});
   const store=this.hubs.hub(hubId);
   const paths=input.attachments??[];
   const uploads:readonly {name:string;origin:'upload'|'clipboard';data:string}[]=input.attachmentUploads??[];

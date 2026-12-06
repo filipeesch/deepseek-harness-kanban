@@ -24,6 +24,37 @@ export function requireTask(source:TaskScopeSource,args:ToolArgs,exec:ToolRunCon
 }
 
 /**
+ * The card a write acts on: the one named, or the card of the calling
+ * conversation when the identifier is omitted inside a task conversation. That
+ * omission is the only documented fallback, so an explicitly empty or
+ * whitespace-only identifier is a mistake rather than a second spelling of it:
+ * reading it as an omission would redirect the write to the caller's own card.
+ */
+export function requireTaskTarget(source:TaskScopeSource,args:ToolArgs,exec:ToolRunContext):LocatedTask{
+ const named=args.task_id;
+ if(named===undefined)return requireTask(source,{},exec);
+ invariant(named.trim().length>0,'INVALID_INPUT','A task ID cannot be blank. Pass a card identifier, or omit task_id to act on the card of the calling conversation.');
+ const located=source.hubs.findTask(named);
+ invariant(located,'TASK_NOT_FOUND','Task does not exist.');
+ return located;
+}
+
+/**
+ * The card a mutation reaches only by name, so an edit or a deletion can never
+ * resolve to an implicit target, not even the card that owns the calling
+ * conversation. The identifier is required by the declaration; this refuses a
+ * call that bypassed the argument validator, and one that passes it blank.
+ */
+export function requireNamedTask(source:TaskScopeSource,args:ToolArgs,action:'change'|'delete'='change'):LocatedTask{
+ const named=args.task_id;
+ invariant(named!==undefined,'TASK_TARGET_REQUIRED','Pass task_id with the card to '+action+', including when it is the card of the calling conversation; discover it with get_card or list_cards.');
+ invariant(named.trim().length>0,'INVALID_INPUT','A task ID cannot be blank. Pass the identifier of the card you intend to '+action+'.');
+ const located=source.hubs.findTask(named);
+ invariant(located,'TASK_NOT_FOUND','Task does not exist.');
+ return located;
+}
+
+/**
  * The task that owns the calling conversation. A tool that changes where a task
  * goes uses this instead of `requireTask`: the model can only route the task it
  * is working on, never another card of the Hub.
