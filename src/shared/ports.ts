@@ -56,6 +56,18 @@ export interface StageInstructionDelivery {
    */
   readonly refresh?: () => StageInstructionDelivery;
 }
+/**
+ * One part of a person-authored prompt a plugin surface admits.
+ *
+ * Text and uploaded file receipts are the same parts the native prompt accepts, so an
+ * answer that cites files is admitted whole instead of being split across a client call
+ * and a host record.
+ */
+export type HumanPromptPart =
+  | { readonly type: 'text'; readonly text: string }
+  | { readonly type: 'file'; readonly receiptId: string };
+export type HumanPromptContent = readonly HumanPromptPart[];
+
 export interface SessionPort extends SessionTopologyPort {
   create(projectPath: string, workspaceId?: string): Promise<string>;
   /** Raw recorded native directory; recovery must still see a missing current worktree. */
@@ -69,6 +81,14 @@ export interface SessionPort extends SessionTopologyPort {
   /** Cancel a background job owned by this conversation; absent when the host exposes no job registry. */
   cancelJob?(sessionId: string, jobId: string): Promise<'requested' | 'already-finished'>;
   send(sessionId: string, text: string, requestId?: string): Promise<void>;
+  /**
+   * Admit one message the person authored through a plugin surface.
+   *
+   * It is a queued ordinary human prompt, so it counts as user work while it waits and is
+   * delivered as the person's message. Unlike {@link send}, the host does not claim it as
+   * its own work; a queued revision request must remain observable as pending user input.
+   */
+  sendHumanPrompt(sessionId: string, content: HumanPromptContent, requestId: string): Promise<void>;
   /** Set one conversation's native title; absent when the host exposes no rename. */
   title?(sessionId: string, title: string): Promise<void>;
   /** Deliver one stage instruction as a plugin-sourced message that starts the turn. */
@@ -76,6 +96,14 @@ export interface SessionPort extends SessionTopologyPort {
   archive(sessionId: string): Promise<void>;
   /** Native execution facts: running agents, background work, pending interaction, and the last settled turn. */
   facts(sessionId: string): Promise<ConversationFacts>;
+  /**
+   * Whether the exact prompt identity is still queued in the native inbox.
+   *
+   * Unlike {@link facts}, this distinguishes the host's own request from an unrelated
+   * queued prompt. Absent or undefined means the host cannot tell, so the caller keeps
+   * its hold instead of guessing that the prompt is gone.
+   */
+  promptQueued?(sessionId: string, requestId: string): boolean | undefined;
   /** Read-only artifact metadata for a diagnosis; absent when the host exposes no stat. */
   locate?(sessionId: string): Promise<SessionArtifactLocation | undefined>;
   /** Whether this host currently holds the Session live in memory; absent reports not live. */

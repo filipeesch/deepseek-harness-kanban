@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { activeSlide, choose, emptyDraft, hasContent, restoreDraft, setActive, setAnswerText, setGeneralNotes, toStoredDraft } from '../../src/questions/draft.js';
-import { choice, free, multi, round } from './fixtures.js';
+import { activeSlide, answerRevision, choose, emptyDraft, hasContent, reconcileDraft, restoreDraft, setActive, setAnswerText, setGeneralNotes, toStoredDraft } from '../../src/questions/draft.js';
+import { choice, free, multi, round, roundPage } from './fixtures.js';
 
 describe('question draft state', () => {
   it('starts empty and positioned on the round first slide', () => {
     const draft = emptyDraft('round-1');
-    expect(draft).toEqual({ roundId: 'round-1', answers: {}, generalNotes: '', pageAttachments: {}, roundAttachments: [], attachmentOrder: [], active: null });
+    expect(draft).toEqual({ roundId: 'round-1', draftRevision: 0, answers: {}, generalNotes: '', pageAttachments: {}, roundAttachments: [], attachmentOrder: [], active: null });
     expect(hasContent(draft)).toBe(false);
     expect(activeSlide(round(), draft)).toEqual({ kind: 'page', callId: 'page-0' });
     expect(activeSlide(round([]), draft)).toEqual({ kind: 'notes' });
@@ -15,9 +15,9 @@ describe('question draft state', () => {
     const draft = {
       ...emptyDraft('round-1'),
       answers: {
-        'page-0': { choices: [], text: '', other: '', notes: 'Only on the weekend.' },
-        'page-1': { choices: ['Read', 'Write'], text: '', other: 'Audit', notes: '' },
-        'page-2': { choices: [], text: 'Keep histories.', other: '', notes: '' },
+        'page-0': { choices: [], text: '', other: '', notes: 'Only on the weekend.', revision: 0 },
+        'page-1': { choices: ['Read', 'Write'], text: '', other: 'Audit', notes: '', revision: 0 },
+        'page-2': { choices: [], text: 'Keep histories.', other: '', notes: '', revision: 0 },
       },
       generalNotes: 'Stay local.',
       active: { kind: 'notes' as const },
@@ -71,13 +71,50 @@ describe('question draft state', () => {
     expect(multiDraft.answers['page-1']!.choices).toEqual(['Write']);
   });
 
+  it('keeps an answer on a context-only revision and clears it when the page content changes', () => {
+    const answers = {
+      'page-0': { choices: ['Local'], text: '', other: '', notes: 'Team question.', revision: 0 },
+      'page-1': { choices: ['Read'], text: '', other: 'Audit', notes: 'Keep me.', revision: 0 },
+    };
+    const draft = { ...emptyDraft('round-1'), answers, pageAttachments: { 'page-1': [{ id: 'file', name: 'scope.txt', bytes: 10 }] }, attachmentOrder: ['file'] };
+    // The context changed without touching the question or its options.
+    const contextOnly = { ...round([choice, multi]), pages: [roundPage('page-0', { ...choice, context: 'Clearer.' }), roundPage('page-1', multi, 1)] };
+    expect(reconcileDraft(contextOnly, draft)).toBe(draft);
+    // A changed prompt invalidates only that page's active answer; notes and files stay.
+    const changed = { ...round([choice, multi]), pages: [roundPage('page-0', choice, 0, 1), roundPage('page-1', multi, 1)] };
+    const reconciled = reconcileDraft(changed, draft);
+    expect(reconciled.answers['page-0']).toEqual({ choices: [], text: '', other: '', notes: 'Team question.', revision: 0 });
+    expect(reconciled.answers['page-1']).toEqual(answers['page-1']);
+    expect(reconciled.pageAttachments['page-1']).toEqual([{ id: 'file', name: 'scope.txt', bytes: 10 }]);
+    expect(answerRevision(reconciled.answers['page-0'])).toBe(0);
+    expect(changed.pages[0]!.contentRevision).toBe(1);
+    // Reconciling again changes nothing, so a reload cannot bring the invalidated answer back.
+    expect(reconcileDraft(changed, reconciled)).toBe(reconciled);
+    const restored = restoreDraft('round-1', toStoredDraft(reconciled, 'now'));
+    expect(reconcileDraft(changed, restored).answers['page-0']!.choices).toEqual([]);
+  });
+
+  it('stamps the content revision the answer was entered for and only clears redo state on a real answer', () => {
+    const revised = roundPage('page-0', choice, 0, 1);
+    const current = { ...round([choice]), pages: [revised] };
+    let draft = reconcileDraft(current, { ...emptyDraft('round-1'), answers: { 'page-0': { choices: ['Local'], text: '', other: '', notes: 'Note.', revision: 0 } } });
+    // Notes alone never make the page look answered for its new content.
+    draft = setAnswerText(draft, 'page-0', 'notes', 'Updated note.', revised.contentRevision);
+    expect(draft.answers['page-0']!.choices).toEqual([]);
+    expect(answerRevision(draft.answers['page-0'])).toBe(0);
+    // A real answer records the current revision and clears the redo state.
+    draft = choose(draft, choice, 'page-0', 'Remote', true, revised.contentRevision);
+    expect(answerRevision(draft.answers['page-0'])).toBe(1);
+    expect(reconcileDraft(current, draft).answers['page-0']!.choices).toEqual(['Remote']);
+  });
+
   it('keeps the other fields of an answer while replacing one text field', () => {
     let draft = choose(emptyDraft('round-1'), multi, 'page-1', 'Read', true);
     draft = setAnswerText(draft, 'page-1', 'other', 'Audit');
     draft = setAnswerText(draft, 'page-1', 'notes', 'Keep it.');
     draft = setGeneralNotes(draft, 'Stay local.');
     draft = setActive(draft, { kind: 'notes' });
-    expect(draft.answers['page-1']).toEqual({ choices: ['Read'], text: '', other: 'Audit', notes: 'Keep it.' });
+    expect(draft.answers['page-1']).toEqual({ choices: ['Read'], text: '', other: 'Audit', notes: 'Keep it.', revision: 0 });
     expect(draft.generalNotes).toBe('Stay local.');
     expect(draft.active).toEqual({ kind: 'notes' });
   });

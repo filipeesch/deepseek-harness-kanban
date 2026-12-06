@@ -1,0 +1,50 @@
+<Screen id="revision-page-three" title="Request revision · Answer again" layout="question-revision" background="color.canvas">
+  <Stack styleClass="revision-chat" align="start" gap="spacing.sm">
+    <Box id="request-in-chat" styleClass="revision-message revision-user" background="color.soft" radius="radius.md" padding="spacing.sm">
+      <Text fontSize="font.size.sm">Revise question 1 (More context): What counts as one team?</Text>
+    </Box>
+  </Stack>
+  <Box id="question-dock" styleClass="revision-dock" borderColor="color.border" radius="radius.md" background="color.dock">
+    <Stack styleClass="revision-header" direction="row" justify="between" align="center" gap="spacing.sm" padding="spacing.toolbar">
+      <Text variant="label" fontSize="font.size.xs" fontWeight="font.weight.semibold" color="color.muted">Questions from the agent</Text>
+      <Text id="round-progress" fontSize="font.size.xs" color="color.muted">3 / 4</Text>
+    </Stack>
+    <Divider />
+    <Stack styleClass="revision-notice">
+      <Stack id="round-status" styleClass="revision-status" direction="row" justify="between" align="center" wrap gap="spacing.xs" padding="spacing.sm" radius="radius.sm" background="color.notice">
+        <Stack gap="spacing.xs">
+          <Text variant="label" fontSize="font.size.sm" fontWeight="font.weight.semibold">Questions 1 and 3 updated</Text>
+          <Text fontSize="font.size.xs" color="color.muted">1: Answer kept · 3: Answer again</Text>
+        </Stack>
+      </Stack>
+    </Stack>
+    <Stack styleClass="revision-body" gap="spacing.sm" padding="spacing.toolbar">
+      <Stack styleClass="revision-context" gap="spacing.sm">
+        <Text id="page-context" fontSize="font.size.sm" color="color.muted">The team lead reviews the pilot before you expand access.</Text>
+        <Divider />
+      </Stack>
+      <Text id="page-status" variant="label" fontSize="font.size.xs" color="color.muted">Question updated · Answer again</Text>
+      <Text id="question-heading" variant="heading" fontSize="font.size.md" fontWeight="font.weight.semibold">Who should review the results with the team lead?</Text>
+      <Stack align="start">
+        <Button id="revise" styleClass="revision-control" size="sm" variant="secondary">Request revision</Button>
+      </Stack>
+      <Text fontSize="font.size.xs" color="color.muted">Answer again. Your notes and attachment are still here.</Text>
+      <Stack gap="spacing.xs">
+        <Radio id="choice-1" styleClass="revision-choice" name="answer" label="Product owner" value="1" />
+        <Radio id="choice-2" styleClass="revision-choice" name="answer" label="Support lead" value="2" />
+        <Radio id="choice-3" styleClass="revision-choice" name="answer" label="Other" value="3" />
+      </Stack>
+      <TextArea id="answer-notes" styleClass="revision-notes" label="Notes for this answer" rows={2} value="Include one week of feedback." />
+    </Stack>
+    <Divider />
+    <Stack styleClass="revision-footer" direction="row" align="center" wrap gap="spacing.xs" padding="spacing.sm">
+      <Button id="dismiss" styleClass="revision-control" size="sm" variant="ghost">Dismiss</Button>
+      <Button id="attach" styleClass="revision-control" size="sm" variant="ghost">Attach file</Button>
+      <Text id="draft-attachment" styleClass="revision-attach" fontSize="font.size.xs" color="color.muted">feedback-plan.pdf</Text>
+      <Stack styleClass="revision-paging" direction="row" align="center" gap="spacing.sm">
+        <Button id="back" styleClass="revision-control" size="sm" variant="secondary" onPress={navigate("revision-page-two")}>Back</Button>
+        <Button id="next" styleClass="revision-control" size="sm" variant="primary" disabled>Next</Button>
+      </Stack>
+    </Stack>
+  </Box>
+</Screen>

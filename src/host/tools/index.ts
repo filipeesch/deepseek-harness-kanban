@@ -65,7 +65,10 @@ export function productToolDefinitions(app:KanbanApp,boards:BoardAdministration=
   ...teamFileTools(app),
   ...(messaging===undefined?[]:messageTools(messaging)),
   ...(extras.plans===undefined?[]:planTools({source:app,plans:extras.plans,origin:extras.sessionOrigin??(()=>undefined),parentOf:extras.sessionParent??(()=>undefined)})),
-  ...questionTools(),
+  // A replacement is accepted only for a page whose round is waiting for the agent to
+  // revise it, so the tool reads the live conversation projection instead of trusting
+  // the caller's question identity.
+  ...questionTools({ open: sessionId => app.openQuestionRevisions(sessionId), callTurn: (sessionId, callId) => app.questionCallTurn(sessionId, callId) }),
  ];
 }
 

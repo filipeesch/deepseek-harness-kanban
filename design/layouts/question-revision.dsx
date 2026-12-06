@@ -1,0 +1,16 @@
+<Layout>
+  <Box id="revision-drawer" styleClass="drawer-shell revision-shell" width={{ narrow: "size.narrow", desktop: "size.desktop" }} background="color.surface">
+    <Stack direction="row" justify="between" align="center" gap="spacing.sm" padding="spacing.toolbar" background="color.toolbar">
+      <Text variant="heading" fontSize="font.size.lg" fontWeight="font.weight.semibold">Plan a pilot rollout</Text>
+      <Text fontSize="font.size.xs" color="color.muted">Main conversation</Text>
+    </Stack>
+    <Divider />
+    <Stack styleClass="revision-conversation" gap="spacing.sm" padding="spacing.toolbar">
+      <ContentSlot />
+      <Stack styleClass="revision-composer" direction="row" align="center" justify="between" padding="spacing.sm" radius="radius.md" background="color.surface">
+        <Input id="revision-chat-draft" label="Message" placeholder="Send a message" grow />
+        <IconButton id="revision-chat-send" icon="arrow-right" label="Send message" styleClass="revision-control" />
+      </Stack>
+    </Stack>
+  </Box>
+</Layout>

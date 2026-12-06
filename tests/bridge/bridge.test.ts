@@ -44,7 +44,7 @@ function idle(): ConversationFacts { return { running: false, background: [], pe
 function settled(seq: number, outcome: 'ok' | 'error' = 'ok', overrides: Partial<ConversationFacts> = {}): ConversationFacts {
   return { ...idle(), settledTurn: { seq, outcome }, ...overrides };
 }
-const round = (answered = false): QuestionRound => ({ id: 'round', sessionId: 'a', turnId: 'turn', pages: [{ callId: 'call', sequence: 1, page: { type: 'freetext', question: 'Which approach?' } }], complete: true, answered });
+const round = (answered = false): QuestionRound => ({ id: 'round', sessionId: 'a', turnId: 'turn', pages: [{ callId: 'call', sequence: 1, page: { type: 'freetext', question: 'Which approach?' }, questionId: 'question:call', contentRevision: 0 }], complete: true, answered });
 const alive = new Set<ClientBridge>();
 afterEach(async () => { await Promise.all([...alive].map(bridge => bridge.dispose())); alive.clear(); });
 function memoryStorage(): KeyValueStorage {
@@ -67,6 +67,8 @@ function fixture(options: { storage?: KeyValueStorage } = {}) {
       modelCatalog: vi.fn().mockResolvedValue({ ok: true, value: { ok: true, value: { default: { provider: 'deepseek', model: 'chat' }, providers: [], failures: [] } } }),
       mcpServers: vi.fn().mockResolvedValue({ ok: true, value: { ok: true, value: ['atlassian', 'trino'] } }),
       answerQuestionRound: vi.fn().mockResolvedValue({ ok: true, value: { ok: true, value: [] } }),
+      requestQuestionRevision: vi.fn().mockResolvedValue({ ok: true, value: { ok: true, value: { requestId: 'request-1' } } }),
+      admitQuestionAnswer: vi.fn().mockResolvedValue({ ok: true, value: { ok: true, value: [] } }),
       readTaskAttachment: vi.fn().mockResolvedValue({ ok: true, value: { ok: true, value: { name: 'notes.txt', bytes: 3, origin: 'path', data: 'YWJj' } } }),
       saveQuestionAttachment: vi.fn().mockResolvedValue({ ok: true, value: { ok: true, value: { id: 'att-1', name: 'notes.txt', bytes: 3 } } }),
       readQuestionAttachment: vi.fn().mockResolvedValue({ ok: true, value: { ok: true, value: { name: 'notes.txt', data: 'YWJj' } } }),

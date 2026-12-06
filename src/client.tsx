@@ -186,18 +186,10 @@ function initializeClient(raw: Context, pageState: BoardPageState): () => Promis
   const questionDockServices = createQuestionDockServices({
     bridge,
     sessions: ctx.sessions as unknown as QuestionDockSessions,
-    // An answer's files go through the host upload service and the native prompt, so
-    // the reply is one message carrying real attachments rather than inline text.
+    // An answer's files go through the host upload service; the host admits the answer
+    // itself, so the reply is one message carrying real attachments rather than inline text.
     fileDelivery: createAnswerFileDelivery({
       uploads: () => ctx.get('fileUpload') as AnswerFileUploadPort | undefined,
-      // The id is the session this dock was mounted for, so it is already a real
-      // identity; the brand is a compile-time marker, not a runtime check.
-      conversation: sessionId => {
-        const session = ctx.sessions.binding(sessionId as never)?.session;
-        // The answer's own request identity travels into the prompt, because it is what
-        // the admitted reply records about the round it answered.
-        return session === undefined ? undefined : { prompt: (content, mode, signal, requestId) => session.prompt(content, mode, signal, requestId as never) };
-      },
     }),
   });
   // An older host exposes neither call, and the seat then presents the diagnosis

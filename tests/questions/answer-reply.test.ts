@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { answeredRoundIds, isAnswerReply, type HumanReply } from '../../src/questions/answer-reply.js';
 import type { QuestionPage, QuestionRound } from '../../src/shared/types.js';
+import { roundPage } from './fixtures.js';
 
-function page(question: string, type: QuestionPage['type'] = 'freetext'): { callId: string; sequence: number; page: QuestionPage } {
-  return { callId: 'call-' + question, sequence: 1, page: { question, type } as QuestionPage };
+function page(question: string, type: QuestionPage['type'] = 'freetext') {
+  return roundPage('call-' + question, { question, type } as QuestionPage, 1);
 }
 
 function round(id: string, turnId: string, questions: readonly string[], answered = false): QuestionRound {
@@ -13,7 +14,7 @@ function round(id: string, turnId: string, questions: readonly string[], answere
     turnId,
     complete: true,
     answered,
-    pages: questions.map((question, index) => ({ ...page(question), callId: 'call-' + turnId + '-' + index, sequence: Number(turnId) + index })),
+    pages: questions.map((question, index) => roundPage('call-' + turnId + '-' + index, page(question).page, Number(turnId) + index)),
   };
 }
 

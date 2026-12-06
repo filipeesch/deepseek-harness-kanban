@@ -56,7 +56,7 @@ export function validateQuestionPage(value: unknown): QuestionPage {
   return page;
 }
 
-export function emptyAnswer(): QuestionAnswer { return { choices: [], text: '', other: '', notes: '' }; }
+export function emptyAnswer(): QuestionAnswer { return { choices: [], text: '', other: '', notes: '', revision: 0 }; }
 
 export function answerFor(answers: QuestionAnswers, callId: string): QuestionAnswer | undefined {
   if (answers instanceof Map) return answers.get(callId);

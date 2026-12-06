@@ -2,10 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Context } from '@deepseek-ai/cordis';
 import { HubRepository } from '../../src/host/hub-repository.js';
 import { KanbanApp } from '../../src/host/app.js';
-import { openQuestionStorage, type QuestionStore } from '../../src/host/question-storage.js';
+import { openQuestionStorage, QuestionSessionRecordSchema, type QuestionStore } from '../../src/host/question-storage.js';
 import { QuestionIndex, type QuestionSessionRecord } from '../../src/questions/indexer.js';
 import { MemoryHubStorage, TestGit, TestSessions } from './helpers.js';
-import { call, end, human, result } from '../questions/fixtures.js';
+import { call, end, human, revisionRequest, result } from '../questions/fixtures.js';
+import { questionIdForCall } from '../../src/shared/question-revision.js';
 
 afterEach(() => { vi.useRealTimers(); });
 
@@ -72,6 +73,23 @@ describe('conversation question persistence', () => {
     await second.close();
   });
 
+  it('stores the revision projection events and their identity fields', () => {
+    const page = { question: 'Which storage?', type: 'exclusive', options: [{ title: 'Local', description: 'Here.' }, { title: 'Remote', description: 'There.' }] };
+    const requestId = 'kanban.question-revision.v1:question-round:s:1:question:one:0123456789abcdef';
+    const record = {
+      version: 1,
+      sessionId: 's',
+      events: [
+        { kind: 'native-page', seq: 1, turn: 1, callId: 'one', page },
+        { kind: 'revision-request', seq: 2, roundId: 'question-round:s:1', questionId: 'question:one', requestId },
+        { kind: 'revision-page', seq: 3, turn: 2, callId: 'replacement', questionId: 'question:one', page },
+        { kind: 'revision-ptc-page', seq: 4, callId: 'nested', rootCallId: 'root', parentCallId: 'root', questionId: 'question:one', page },
+      ],
+    };
+    expect(QuestionSessionRecordSchema.parse(record)).toEqual(record);
+    expect(() => QuestionSessionRecordSchema.parse({ ...record, events: [{ kind: 'revision-request', seq: 2, roundId: '', questionId: 'question:one', requestId }] })).toThrow();
+  });
+
   it('propagates a domain open failure so the plugin fails loud', async () => {
     const ctx = { storageDomain: { open: async () => { throw new Error('backend down'); } } } as unknown as Context;
     await expect(openQuestionStorage(ctx)).rejects.toThrow('backend down');
@@ -88,7 +106,7 @@ describe('conversation question persistence', () => {
     const record: QuestionSessionRecord = { version: 1, sessionId: 's', events: [
       { kind: 'call', seq: 1, turn: 1, callId: 'c', name: 'decision_request' },
       { kind: 'native-page', seq: 2, turn: 1, callId: 'c', page: { question: 'Stored question', type: 'freetext' } },
-      { kind: 'end', seq: 3, turn: 1 },
+      { kind: 'end', seq: 3, turn: 1, completed: true },
       { kind: 'human', seq: 4 },
     ], dismissedTurns: [1] };
     const store: QuestionStore = { load: id => id === 's' ? record : undefined, save: async () => {}, remove: async () => false };
@@ -98,6 +116,25 @@ describe('conversation question persistence', () => {
     expect(rounds[0]?.answered).toBe(true);
     expect(app.questions.pending('s')).toBe(false);
     await app.close();
+  });
+
+  it('restores a pending revision after a reload without sending the request again', async () => {
+    const saves: QuestionSessionRecord[] = [];
+    const store: QuestionStore = { load: () => undefined, save: async (_id, record) => { saves.push(structuredClone(record)); }, remove: async () => false };
+    const app = await appWith(store);
+    const roundId = 'question-round:s:1';
+    for (const event of [call(1, 1, 'page-1'), result(2, 1, 'page-1'), end(3, 1), revisionRequest(4, roundId, questionIdForCall('page-1'))]) app.observe('s', event);
+    await app.rounds('s');
+    await app.close();
+    const saved = saves.at(-1)!;
+    expect(saved.events.filter(event => event.kind === 'revision-request')).toHaveLength(1);
+    const reopened = await appWith({ load: id => id === 's' ? saved : undefined, save: async () => {}, remove: async () => false });
+    const rounds = await reopened.rounds('s');
+    expect(rounds[0]!.revision).toMatchObject({ status: 'pending', questionId: questionIdForCall('page-1') });
+    expect(await reopened.openQuestionRevisions('s')).toHaveLength(1);
+    // Reopening restores state; it never re-admits the person's prompt.
+    expect((reopened.sessions as unknown as { sent: unknown[] }).sent).toEqual([]);
+    await reopened.close();
   });
 
   it('debounces accepted events into one write and flushes on close', async () => {
@@ -180,7 +217,7 @@ describe('conversation question persistence', () => {
     const record: QuestionSessionRecord = { version: 1, sessionId: 's', events: [
       { kind: 'call', seq: 1, turn: 1, callId: 'c', name: 'decision_request' },
       { kind: 'native-page', seq: 2, turn: 1, callId: 'c', page: { question: 'Legacy question', type: 'freetext' } },
-      { kind: 'end', seq: 3, turn: 1 },
+      { kind: 'end', seq: 3, turn: 1, completed: true },
       { kind: 'human', seq: 4 },
     ] };
     const store: QuestionStore = { load: id => id === 's' ? record : undefined, save: async () => {}, remove: async () => false };
@@ -272,7 +309,7 @@ describe('conversation question persistence', () => {
     const record: QuestionSessionRecord = { version: 1, sessionId: 's', events: [
       { kind: 'call', seq: 1, turn: 1, callId: 'c', name: 'decision_request' },
       { kind: 'native-page', seq: 2, turn: 1, callId: 'c', page: { question: 'Ship it?', type: 'freetext' } },
-      { kind: 'end', seq: 3, turn: 1 },
+      { kind: 'end', seq: 3, turn: 1, completed: true },
       { kind: 'human', seq: 4 },
     ] };
     let saved: QuestionSessionRecord | undefined;
@@ -291,7 +328,7 @@ describe('conversation question persistence', () => {
     const record: QuestionSessionRecord = { version: 1, sessionId: 's', events: [
       { kind: 'call', seq: 1, turn: 1, callId: 'c', name: 'decision_request' },
       { kind: 'native-page', seq: 2, turn: 1, callId: 'c', page: { question: 'Ship it?', type: 'freetext' } },
-      { kind: 'end', seq: 3, turn: 1 },
+      { kind: 'end', seq: 3, turn: 1, completed: true },
       { kind: 'human', seq: 4 },
     ] };
     const store: QuestionStore = { load: id => id === 's' ? record : undefined, save: async () => {}, remove: async () => false };
@@ -305,7 +342,7 @@ describe('conversation question persistence', () => {
     const record: QuestionSessionRecord = { version: 1, sessionId: 's', events: [
       { kind: 'call', seq: 1, turn: 1, callId: 'c', name: 'decision_request' },
       { kind: 'native-page', seq: 2, turn: 1, callId: 'c', page: { question: 'Ship it?', type: 'freetext' } },
-      { kind: 'end', seq: 3, turn: 1 },
+      { kind: 'end', seq: 3, turn: 1, completed: true },
     ] };
     const store: QuestionStore = { load: id => id === 's' ? record : undefined, save: async () => {}, remove: async () => false };
     const context = { type: 'user/message', seq: 5, data: { role: 'user', source: { kind: 'runtime-context' }, content: [{ type: 'text', text: '### 1. Ship it?\n\nAnswer: yes' }] } };

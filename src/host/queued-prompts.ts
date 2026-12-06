@@ -5,7 +5,7 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 /** The durable prompt identity a queued message carries, when it has one. */
-function promptIdentity(item: unknown): string | undefined {
+export function promptIdentity(item: unknown): string | undefined {
   if (!record(item) || !record(item.source)) return undefined;
   const value = item.source.rpcId;
   return typeof value === 'string' && value.length > 0 ? value : undefined;
