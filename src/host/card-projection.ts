@@ -1,4 +1,4 @@
-import type { Board, HubRelation, HubState, HubTask, Project } from '../shared/types.js';
+import type { Board, FirstExecutionOutcome, HubRelation, HubState, HubTask, Project } from '../shared/types.js';
 import type { TaskActivity } from '../domain/task-activity.js';
 import { EPIC_ROLLUP_LIMIT, epicChildren, otherEndpoint, relationReference, type RelationReference } from '../domain/card-relation.js';
 
@@ -8,9 +8,12 @@ import { EPIC_ROLLUP_LIMIT, epicChildren, otherEndpoint, relationReference, type
  * scripted ledger, which the drawer owns.
  */
 
-/** The stored task without the fields a tool payload never carries. */
-export function plainCard(task: HubTask): Omit<HubTask, 'history' | 'scripted'> {
-  const { history: _history, scripted: _ledger, ...rest } = task;
+/**
+ * The stored task without the fields a tool payload never carries. The first-start
+ * record is host state: a detailed read reports its outcome instead of the record.
+ */
+export function plainCard(task: HubTask): Omit<HubTask, 'history' | 'scripted' | 'firstStart'> {
+  const { history: _history, scripted: _ledger, firstStart: _firstStart, ...rest } = task;
   return rest;
 }
 
@@ -66,6 +69,8 @@ export interface DetailCardInput {
   relations: readonly HubRelation[];
   activity: TaskActivity;
   relationDetails: readonly DetailRelation[];
+  /** The creation-triggered start outcome; absent means none applies. */
+  firstExecution?: FirstExecutionOutcome;
   epicRollup?: EpicRollup;
   /** One entry per attachment, each naming the path an agent can read. */
   attachmentDetails?: readonly DetailAttachment[];
@@ -88,6 +93,7 @@ export function detailCard(input: DetailCardInput): Record<string, unknown> {
     board: { id: input.board.id, name: input.board.name },
     hub: { id: input.hubId, name: input.hubName },
     relations: input.relationDetails,
+    firstExecution: input.firstExecution ?? { status: 'not-applicable' },
     attachments: input.attachmentDetails ?? [],
     ...(input.epicRollup === undefined ? {} : { epicRollup: input.epicRollup }),
   };

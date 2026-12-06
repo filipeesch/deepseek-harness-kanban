@@ -482,7 +482,7 @@ function assertAvailableSession(hub: HubState, sessionId: string): void {
   invariant(!hub.tasks.some(task => task.sessionIds.includes(sessionId)), 'SESSION_IN_USE', 'Native session is already associated with a task.');
 }
 
-export function createTask(hub: HubState, input: { boardId: string; projectId: string; title: string; description: string; autoMode?: boolean; /** A caller that already stored bytes under this identity supplies it. */ id?: string; attachments?: readonly TaskAttachmentWriteInput[] }, deps: OperationDeps): HubTask {
+export function createTask(hub: HubState, input: { boardId: string; projectId: string; title: string; description: string; autoMode?: boolean; /** A caller that already stored bytes under this identity supplies it. */ id?: string; attachments?: readonly TaskAttachmentWriteInput[] }, deps: OperationDeps, options: { startFirstExecution?: boolean } = {}): HubTask {
   const value = clone(input);
   invariant(value && typeof value === 'object' && !Array.isArray(value), 'INVALID_INPUT', 'New task input must be a mapping.');
   requiredText(value.title, 'Task title');
@@ -499,6 +499,7 @@ export function createTask(hub: HubState, input: { boardId: string; projectId: s
   }
   const at = timestamp(deps);
   const initialColumn = board.workflow.columns.find(column => column.id === board.workflow.initialColumnId);
+  const initialInstruction = entryInstruction(initialColumn);
   // A caller that already stored this task's attachment bytes supplies the identity,
   // so the files it wrote resolve; otherwise the domain allocates a fresh one.
   const taskId = value.id === undefined ? nextId(hub.tasks, deps.id) : (invariant(!hub.tasks.some(task => task.id === value.id), 'TASK_EXISTS', 'A task with that identity already exists.'), value.id);
@@ -507,9 +508,14 @@ export function createTask(hub: HubState, input: { boardId: string; projectId: s
     columnId: board.workflow.initialColumnId, position, sessionIds: [], closedSessionIds: [], effectiveCwd: requireProjectPath(project),
     worktree: null, operation: null,
     ...(value.autoMode === true ? { autoMode: { enabled: true as const } } : {}),
-    ...(entryInstruction(initialColumn) !== undefined ? { instructionPending: { columnId: initialColumn!.id, enteredAt: nextEnteredAt(Date.parse(at)) } } : {}),
+    ...(initialInstruction !== undefined ? { instructionPending: { columnId: initialColumn!.id, enteredAt: nextEnteredAt(Date.parse(at)) } } : {}),
     createdAt: at, updatedAt: at,
   };
+  // The creation records the start it is about to queue in the same mutation, so the
+  // card is never observable without the entry and instruction that start belongs to.
+  if (options.startFirstExecution === true && initialInstruction !== undefined && task.instructionPending !== undefined && initialColumn !== undefined) {
+    task.firstStart = { columnId: initialColumn.id, enteredAt: task.instructionPending.enteredAt, instruction: initialInstruction, deliveryId: deps.id(), status: 'pending', at };
+  }
   // A creation carrying files records them in the same mutation, so a task is
   // never observable without the evidence it was created with.
   if (value.attachments !== undefined && value.attachments.length > 0) addTaskAttachments(task, value.attachments);

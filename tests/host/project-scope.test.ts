@@ -154,7 +154,7 @@ describe('project scope on the agent surface', () => {
     await f.app.command({ type: 'board.projects.save', hubId: f.hub.id, boardId: f.board.id, projectKeys: [] });
     const tool = toolFor(f.app);
     expect(await tool('get_workflow_summary', { board_id: f.board.id })).toMatchObject({ records: expect.arrayContaining([{ kind: 'projectScope', mode: 'restricted', projectCount: 0 }]) });
-    await expect(tool('create_card', { board_id: f.board.id, project_id: second.id, title: 'Blocked' })).rejects.toMatchObject({ code: 'PROJECT_NOT_ALLOWED_ON_BOARD' });
+    await expect(tool('create_card', { board_id: f.board.id, project_id: second.id, title: 'Blocked', description: 'Body' })).rejects.toMatchObject({ code: 'PROJECT_NOT_ALLOWED_ON_BOARD' });
     expect(f.hubs.requireHub(f.hub.id).tasks).toHaveLength(0);
     await f.close();
   });
@@ -166,7 +166,7 @@ describe('project scope on the agent surface', () => {
     await f.app.command({ type: 'board.projects.save', hubId: f.hub.id, boardId: f.board.id, projectKeys: [] });
     await f.app.command({ type: 'board.projects.save', hubId: f.hub.id, boardId: secondBoardId, projectKeys: [f.project.projectKey] });
     const tool = toolFor(f.app);
-    await tool('create_card', { board_id: secondBoardId, project_id: f.project.id, title: 'Cross board tool' });
+    await tool('create_card', { board_id: secondBoardId, project_id: f.project.id, title: 'Cross board tool', description: 'Body' });
     const task = f.hubs.requireHub(f.hub.id).tasks.find(value => value.title === 'Cross board tool');
     expect(task?.boardId).toBe(secondBoardId);
     await f.close();

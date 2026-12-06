@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Board, HubState, HubTask } from '../shared/types.js';
 import type { StageInstructionDelivery } from '../shared/ports.js';
-import { invariant } from '../shared/errors.js';
+import { KanbanError, invariant } from '../shared/errors.js';
 import { entryInstruction } from '../domain/stage-entry.js';
 import { addressedConversationId } from '../domain/conversation-role.js';
 import { heldMessagesFor } from '../domain/held-message.js';
@@ -44,6 +44,8 @@ export interface StageInstructionDeps {
   assertExecutionContext(sessionId: string): Promise<void>;
   /** Deliver the composed instruction as the plugin-sourced message that starts the turn. */
   deliver(sessionId: string, delivery: StageInstructionDelivery): Promise<void>;
+  /** Record a post-admission local failure without turning it into a delivery refusal. */
+  report?(error: unknown): void;
 }
 
 export interface StageInstructionRequest {
@@ -66,6 +68,11 @@ export interface StageInstructionRequest {
   sessionId?: string;
   /** The declared transition this delivery follows, when the advance consumed one. */
   transition?: { fromColumnId: string; reason: string };
+  /**
+   * The one durable record this delivery settles, applied inside the same guarded
+   * transaction that resolves the entry marker after native acceptance.
+   */
+  onAccepted?: (task: HubTask, sessionId: string) => void;
 }
 
 /**
@@ -82,13 +89,21 @@ export async function admitStageInstruction(deps: StageInstructionDeps, request:
   const handoff = incoming && incoming.entryId === entryId && !incoming.acceptedAt ? incoming : undefined;
   const assertCurrent = () => {
     invariant(request.isCurrent?.() !== false, 'STALE_HANDOFF', 'The host no longer owns this context admission.');
-    const current = deps.locate(request.taskId).task;
+    const live = deps.locate(request.taskId);
+    const current = live.task;
     invariant(current.columnId === request.columnId && (entryId === undefined || current.stageEntry?.id === entryId),
       'TASK_MOVED', 'The task stage entry changed before native instruction admission.');
     if (handoff) invariant(current.scriptedHandoff?.id === handoff.id && current.scriptedHandoff.entryId === entryId,
       'STALE_HANDOFF', 'The scripted handoff belongs to an older stage entry.');
     if (request.expectedEnteredAt !== undefined) invariant(current.instructionPending?.enteredAt === request.expectedEnteredAt,
       'INSTRUCTION_ALREADY_RESOLVED', 'This instruction entry was replaced before admission.');
+    // The reviewed text is part of the admission, not a snapshot taken once: a
+    // workflow edit during a native check must never send the replaced instruction.
+    if (request.reviewedInstruction !== undefined) {
+      const liveInstruction = entryInstruction(live.board.workflow.columns.find(value => value.id === request.columnId));
+      invariant(typeof liveInstruction === 'string' && liveInstruction === request.reviewedInstruction,
+        'INSTRUCTION_CHANGED', 'The workflow instruction changed before native admission. Review the current instruction before running.');
+    }
   };
   assertCurrent();
   invariant(task.columnId === request.columnId, 'TASK_MOVED', 'The task moved to another stage. Review the current stage before running its instruction.');
@@ -97,6 +112,13 @@ export async function admitStageInstruction(deps: StageInstructionDeps, request:
   if (request.expectedEnteredAt !== undefined) {
     invariant(task.instructionPending?.columnId === request.columnId && task.instructionPending.enteredAt === request.expectedEnteredAt,
       'INSTRUCTION_ALREADY_RESOLVED', 'This stage entry was already resolved or replaced. Review the current entry before running.');
+  }
+  // A queued first start owns this entry until it settles. Refusing an unrelated
+  // admission keeps the marker resolution and the native send one-to-one.
+  const queuedStart = task.firstStart;
+  if (queuedStart?.status === 'pending' && queuedStart.columnId === request.columnId && request.expectedEnteredAt !== undefined
+    && queuedStart.enteredAt === request.expectedEnteredAt && request.requestId !== queuedStart.deliveryId) {
+    throw new KanbanError('FIRST_START_PENDING', 'A first start is already queued for this stage entry. Wait for it to settle before running the instruction.');
   }
   let instruction = request.instruction;
   if (request.reviewedInstruction !== undefined) {
@@ -155,7 +177,7 @@ export async function admitStageInstruction(deps: StageInstructionDeps, request:
     // remaining handoffs have no new first step to ride, so they use the separate path, and
     // the entry retires only when nothing is left to deliver.
     try { await deps.releaseHeld?.(request.taskId, request.columnId); } catch { /* reported by the port */ }
-    await settleEntry(false);
+    await finalizeEntry(false);
     return sessionId;
   }
   const delivery = compose(deps.locate(request.taskId));
@@ -169,13 +191,25 @@ export async function admitStageInstruction(deps: StageInstructionDeps, request:
   }
   // Reading the entry again after the send decides acceptance ownership from live state.
   const retains = deps.retainsEntry?.(deps.locate(request.taskId).task, request.columnId, sessionId) === true;
-  await settleEntry(retains);
+  await finalizeEntry(retains);
   // The stage's messages wait for its instruction, so they are released only after it
   // was delivered; the ones that conversation itself receives travel with its first step.
   // A release failure is reported by the host and never undoes the entry.
   try { await deps.releaseHeld?.(request.taskId, request.columnId, sessionId); } catch { /* reported by the port */ }
   return sessionId;
 
+  /**
+   * Apply the finalization of a native acceptance. A caller that can recover the exact
+   * accepted delivery may absorb this local write failure and converge the record; every
+   * other caller keeps the established failure reporting, so a manual run never reports
+   * success with its entry still runnable.
+   */
+  async function finalizeEntry(retains: boolean): Promise<void> {
+    try { await settleEntry(retains); } catch (error) {
+      if (request.onAccepted === undefined) throw error;
+      deps.report?.(error);
+    }
+  }
   /**
    * Record the entry consequence of this admission. A batch entry keeps its marker until the
    * conversation durably records the instruction and every handoff the first step carried;
@@ -184,7 +218,11 @@ export async function admitStageInstruction(deps: StageInstructionDeps, request:
   async function settleEntry(retains: boolean): Promise<void> {
     await deps.transact(target.hubId, draft => {
       const current = draft.tasks.find(value => value.id === task.id);
-      if (!current || (entryId !== undefined && current.stageEntry?.id !== entryId)) return;
+      if (!current) return;
+      // The native admission already happened for this exact entry, so its durable
+      // record settles even if the entry was replaced while the send was in flight.
+      request.onAccepted?.(current, sessionId);
+      if (entryId !== undefined && current.stageEntry?.id !== entryId) return;
       if (handoff && current.scriptedHandoff?.id === handoff.id) {
         const accepted = current.scriptedHandoff; accepted.acceptedAt = new Date().toISOString(); delete accepted.error;
         recordScriptedHandoff(current,{at:accepted.acceptedAt,deliveryId:accepted.id,executionId:accepted.executionId,fromColumnId:accepted.fromColumnId,columnId:current.columnId,outcome:'accepted',exit:accepted.exit,message:accepted.message,...(accepted.params===undefined?{}:{parameters:accepted.params})});

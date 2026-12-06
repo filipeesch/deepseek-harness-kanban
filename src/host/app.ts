@@ -22,7 +22,7 @@ import { openTurnIdentity, type TurnBoundaryPort } from './turn-identity.js';
 import { admitTurnAdvance } from './advance-admission.js';
 import { readPendingUserWork, withQuestionPending } from './pending-source.js';
 import type { ConversationFactsSource } from './native-facts.js';
-import type { AdvanceOrigin, AutoModePauseReason, Board, BoardSettings, Command, ConversationFacts, ConversationModelOutcome, ConversationPresetOutcome, FirstExecutionOutcome, FullHostSnapshot, HeldMessage, HostSnapshot, HubState, HubTask, LocalDriveRequest, LocalDriveResult, ModelSelection, NewTask, PendingTransition, Project, ProjectInput, ProjectLocation, QuestionDraftContent, QuestionRevisionAttempt, QuestionRevisionState, QuestionPageVersion, QuestionRound, RetainedCheckout, RetainedCheckoutReason, SessionInspection, SessionRepairResult, SharingCommand, SnapshotRequest, AttachmentCleanupWarning, StoredQuestionDraft, Task, TaskAttachment, WorkflowAgent, WorktreeDefaults } from '../shared/types.js';
+import type { AdvanceOrigin, AutoModePauseReason, Board, BoardSettings, Command, ConversationFacts, ConversationModelOutcome, ConversationPresetOutcome, FirstExecutionOutcome, FirstExecutionReceipt, FirstStartRecord, FullHostSnapshot, HeldMessage, HostSnapshot, HubState, HubTask, LocalDriveRequest, LocalDriveResult, ModelSelection, NewTask, PendingTransition, Problem, Project, ProjectInput, ProjectLocation, QuestionDraftContent, QuestionRevisionAttempt, QuestionRevisionState, QuestionPageVersion, QuestionRound, RetainedCheckout, RetainedCheckoutReason, SessionInspection, SessionRepairResult, SharingCommand, SnapshotRequest, AttachmentCleanupWarning, StoredQuestionDraft, Task, TaskAttachment, WorkflowAgent, WorktreeDefaults } from '../shared/types.js';
 import type { TaskMessagePreparation } from '../shared/task-message.js';
 import type { StageEntryOrigin } from '../shared/task-history.js';
 import type { GitPort, HumanPromptContent, ProjectProbe, SessionPort, TaskMessageDeliveryPort, WorkspacePort } from '../shared/ports.js';
@@ -51,6 +51,9 @@ import { previewDeletion } from './deletion-preview.js';
 import { resolveDeletionTarget } from './deletion-target.js';
 import { defaultWorktreeDestination, taskTitleSlug } from '../shared/worktree-name.js';
 import { prepareFirstExecution } from './first-execution.js';
+import { firstStartIdentity, settleFirstStart, type FirstStartIdentity } from '../domain/first-start.js';
+import { deliveryRecorded } from './plugin-message-delivery.js';
+import { STAGE_INSTRUCTION_SOURCE_KIND } from './stage-message.js';
 import { worktreeDecision } from '../domain/first-execution.js';
 import { firstOpenSessionId } from '../shared/conversations.js';
 import { admitStageInstruction, type StageInstructionDeps } from './stage-instruction.js';
@@ -123,6 +126,19 @@ function humanReply(event:unknown):HumanReply|undefined{
   .map(part=>part.text)
   .join('\n');
  return text.trim()===''?undefined:{seq:event.seq,text};
+}
+/** One first-execution request: preparation, dispatch, and the start record it settles. */
+interface FirstExecutionRequest { send:boolean; columnId:string; expectedEnteredAt?:number; expectedInstruction?:string; firstStart?:FirstStartIdentity }
+type FirstStartResult = {status:'dispatched';sessionId:string}|{status:'failed';error:Problem};
+interface FirstStartFinalization {identity:FirstStartIdentity;outcome:FirstStartResult}
+
+/** A journaled failure is already a Problem; keep the code the caller can act on. */
+function recordedProblem(error:unknown):Problem{
+ if(!(error instanceof Error)&&typeof error==='object'&&error!==null){
+  const value=error as {code?:unknown;message?:unknown;details?:unknown};
+  if(typeof value.code==='string'&&typeof value.message==='string')return {code:value.code,message:value.message,...(typeof value.details==='object'&&value.details!==null?{details:value.details as Record<string,unknown>}:{})};
+ }
+ return problem(error);
 }
 function userPromptTime(event:unknown):number|undefined{
  if(!isEvent(event)||event.type!=='user/message')return undefined;
@@ -209,6 +225,12 @@ export class KanbanApp {
  private sequence=0; private disposed=false; private driving=false; private driveAgain=false; private drivePromise:Promise<void>|undefined; private commandTail:Promise<void>=Promise.resolve();
  /** One lane per task for first-execution preparations, separate from the command lane. */
  private firstExecutionTails=new Map<string,Promise<void>>();
+ /** Tool-created cards whose queued first start is still running on this host. */
+ private readonly firstStarts=new Map<string,Promise<void>>();
+ /** Known first-start results whose guarded local write still has to land on storage. */
+ private readonly unresolvedFirstStarts=new Map<string,FirstStartFinalization>();
+ /** One guarded recovery per task at a time, so a healthy write cannot duplicate it. */
+ private readonly recoveringFirstStarts=new Map<string,Promise<void>>();
  private readonly saveTimers=new Map<string,ReturnType<typeof setTimeout>>();
  /** One durable-write lane per conversation, so no autosave can overwrite a retirement. */
  private readonly persistLanes=new Map<string,Promise<void>>();
@@ -321,7 +343,7 @@ export class KanbanApp {
   this.assembler=new SnapshotAssembler({hubs,onChange:()=>this.markChanged(),...(options.report===undefined?{}:{report:options.report}),...(options.sharing===undefined?{}:{sharing:()=>options.sharing!.views()}),...(options.sharingAuth===undefined?{}:{sharingAuth:options.sharingAuth})});
   this.startup=new StartupReconciler({...(options.signal===undefined?{}:{signal:options.signal}),...(options.report===undefined?{}:{report:options.report})});
   this.pendingTransitions.refresh(this.locator.summaries());
-  this.disposers.push(hubs.subscribe(()=>{if(this.initialized)this.scriptedRuntime?.sync();this.assembler.invalidateState();this.pendingTransitions.refresh(this.locator.summaries());this.markChanged();void this.dispatchPending().catch(error=>options.report?.(error));void this.dispatchScriptedHandoffs().catch(error=>options.report?.(error));}));
+  this.disposers.push(hubs.subscribe(()=>{if(this.initialized)this.scriptedRuntime?.sync();this.assembler.invalidateState();this.pendingTransitions.refresh(this.locator.summaries());this.markChanged();void this.dispatchPending().catch(error=>options.report?.(error));void this.dispatchScriptedHandoffs().catch(error=>options.report?.(error));this.retryUnresolvedFirstStarts();}));
  }
  /** Attach the live schedule runtime once the app exists; commands require it. */
  attachScheduleRuntime(port:ScheduleRuntimePort):void{this.scheduleRuntime=port;}
@@ -674,6 +696,7 @@ export class KanbanApp {
   for(const summary of summaries){
    for(const sessionId of summary.sessionIds)jobs.push(()=>this.prepareQuestions(sessionId));
    if(summary.instructionPending!==null)jobs.push(()=>this.reconcileTaskInstructionPending(summary.taskId));
+   if(summary.firstStartPending)jobs.push(()=>this.reconcileFirstStart(summary.taskId));
   }
   this.startup.run(jobs);
  }
@@ -1340,6 +1363,54 @@ export class KanbanApp {
   }
   if(resolved)await this.hubStore(located.hubId).transact(draft=>{const current=draft.tasks.find(value=>value.id===task.id);if(current?.instructionPending?.enteredAt===marker.enteredAt)delete current.instructionPending;});
  }
+ /** The exact native delivery evidence for one queued attempt: the message identity
+  * the adapter admitted, found either as an inbox insertion or as a displayed
+  * message. Unreadable history is "unverified", never "absent".
+  */
+ private async firstStartEvidence(task:HubTask,record:FirstStartRecord):Promise<{kind:'delivered';sessionId:string}|{kind:'absent'}|{kind:'unverified'}>{
+  if(task.sessionIds.length===0)return {kind:'absent'};
+  if(!this.options.history)return {kind:'unverified'};
+  let unverified=false;
+  for(const sessionId of task.sessionIds){
+   let events:readonly unknown[];
+   try{events=await this.options.history(sessionId);}
+   catch(error){this.options.report?.(error);unverified=true;continue;}
+   if(deliveryRecorded(events,STAGE_INSTRUCTION_SOURCE_KIND,record.deliveryId))return {kind:'delivered',sessionId};
+  }
+  return unverified?{kind:'unverified'}:{kind:'absent'};
+ }
+ /**
+  * Settle a start that was still pending when this host last stopped. The attempt did
+  * not survive the restart, so it is never resent blindly: only the exact native
+  * delivery identity this attempt recorded can prove it was dispatched. Known absence
+  * and unverifiable history are reported separately, and the replacement entry is
+  * never touched.
+  */
+ private async reconcileFirstStart(taskId:string):Promise<void>{
+  const located=this.locator.byTask(taskId);const record=located?.task.firstStart;
+  if(!located||record===undefined||record.status!=='pending')return;
+  const task=located.task;
+  const entryCurrent=task.columnId===record.columnId&&task.instructionPending?.columnId===record.columnId&&task.instructionPending.enteredAt===record.enteredAt;
+  const evidence=await this.firstStartEvidence(task,record);
+  const at=new Date().toISOString();
+  try{
+   await this.hubStore(located.hubId).transact(draft=>{
+    const current=draft.tasks.find(value=>value.id===task.id);if(current===undefined)return;
+    const identity={columnId:record.columnId,enteredAt:record.enteredAt,instruction:record.instruction,deliveryId:record.deliveryId};
+    if(evidence.kind==='delivered'){
+     settleFirstStart(current,identity,{status:'dispatched',sessionId:evidence.sessionId},at);
+     if(current.instructionPending?.columnId===record.columnId&&current.instructionPending.enteredAt===record.enteredAt&&this.batchHandoffsFor(current,evidence.sessionId).length===0)delete current.instructionPending;
+     return;
+    }
+    const failure=evidence.kind==='unverified'
+     ?{code:'START_UNVERIFIED',message:'The queued first start could not be verified because conversation history is unavailable. Check the conversation before running the instruction from the card.'}
+     :entryCurrent
+      ?{code:'START_INTERRUPTED',message:'The queued first start was interrupted before it was dispatched. Run the stage instruction from the card to start this task.'}
+      :{code:'START_SUPERSEDED',message:'The stage entry or its instruction changed before the queued first start could dispatch. Run the current stage instruction from the card.'};
+    settleFirstStart(current,identity,{status:'failed',error:failure},at);
+   });
+  }catch(error){this.options.report?.(error);}
+ }
  activityChanged():void{if(this.disposed)return;this.attention.touch();this.markChanged();}
  /** The question-aware conversation facts shared by attention and scheduled archiving. */
  conversationFacts(sessionId:string):Promise<ConversationFacts>{return this.factsSource.read(sessionId);}
@@ -1813,7 +1884,7 @@ export class KanbanApp {
    return {requested,applied:false,reason:'failed'};
   }
  }
- private async createConversationNow(taskId:string,options:{allowUndecided?:boolean;ensureFirst?:boolean;agent?:WorkflowAgent;columnId?:string}={}):Promise<CreatedConversation>{
+ private async createConversationNow(taskId:string,options:{allowUndecided?:boolean;ensureFirst?:boolean;agent?:WorkflowAgent;columnId?:string;outsideLane?:boolean}={}):Promise<CreatedConversation>{
   this.assertContext(taskId);let located=this.locatedTask(taskId);const store=this.hubs.hub(located.hubId);let before=located.task;const project=located.project;
   this.assertProjectRelocation(project,'creating a conversation');
   // A first-start request queued behind a message preparation must reuse the
@@ -1843,11 +1914,23 @@ export class KanbanApp {
    // per-session selection applied afterwards.
    const preset=agent===undefined?await this.applyBoardDefaultPreset(located.board,id):await this.applyAgentPreset(agent,id);
    const model=agent===undefined?await this.applyBoardDefaultModel(located.board,id):await this.applyAgentModel(located.board,agent,id);
-   this.assertContext(taskId);const current=store.requireTask(taskId);invariant(current.effectiveCwd===before.effectiveCwd,'CONTEXT_CHANGED','Task directory changed while the conversation was being created.');
-   // The binding and the route it fell back from are one durable record, written with
-   // the attachment; the card and the instruction read it instead of a second field.
-   const fallback=agent!==undefined&&model!==undefined&&!model.applied?{requested:model.requested,...(model.inUse===undefined?{}:{inUse:model.inUse})}:undefined;
-   await store.addSession(taskId,id,undefined,agent?.id,fallback);await this.applyBoardToolPolicy(id);
+   // The commit arbitrates ensure-first reuse: another path may have opened the main
+   // conversation while this native session was being created. Only the persisted
+   // winner is messaged; a speculative loser is archived, never persisted.
+   const commit=async():Promise<{winner?:string}>=>{
+    this.assertContext(taskId);const current=store.requireTask(taskId);invariant(current.effectiveCwd===before.effectiveCwd,'CONTEXT_CHANGED','Task directory changed while the conversation was being created.');
+    if(options.ensureFirst===true&&agent===undefined){const winner=mainConversationId(current);if(winner!==undefined)return {winner};}
+    // The binding and the route it fell back from are one durable record, written with
+    // the attachment; the card and the instruction read it instead of a second field.
+    const fallback=agent!==undefined&&model!==undefined&&!model.applied?{requested:model.requested,...(model.inUse===undefined?{}:{inUse:model.inUse})}:undefined;
+    await store.addSession(taskId,id,undefined,agent?.id,fallback);return {};
+   };
+   const committed=options.outsideLane===true?await this.serial(commit):await commit();
+   if(committed.winner!==undefined){
+    try{await this.sessions.archive(id);}catch(archiveError){this.options.report?.(archiveError);}
+    return {sessionId:committed.winner};
+   }
+   await this.applyBoardToolPolicy(id);
    return {...(preset===undefined?{}:{preset}),...(model===undefined?{}:{model}),sessionId:id};}
   catch(error){
    // A creation that failed after the session existed leaves no task reference: the
@@ -1910,21 +1993,23 @@ export class KanbanApp {
   * conversation when the stage names no agent. A closed agent conversation is reopened
   * rather than replaced, so its history survives the close.
   */
- private async ensureStageConversation(taskId:string,columnId:string,options:{allowUndecided?:boolean}={}):Promise<string>{
+ private async ensureStageConversation(taskId:string,columnId:string,options:{allowUndecided?:boolean;outsideLane?:boolean}={}):Promise<string>{
   const located=this.locatedTask(taskId);
   const agent=stageAgent(located.board.workflow,columnId);
-  if(agent===undefined)return this.ensureMainConversation(taskId);
-  return this.ensureAgentConversation(taskId,agent.id,columnId);
+  if(agent===undefined)return this.ensureMainConversation(taskId,options);
+  return this.ensureAgentConversation(taskId,agent.id,columnId,options);
  }
  /** The main conversation, created for the board's main agent when none is open. */
- private async ensureMainConversation(taskId:string):Promise<string>{
+ private async ensureMainConversation(taskId:string,options:{outsideLane?:boolean}={}):Promise<string>{
   const located=this.locatedTask(taskId);
   const main=mainConversationId(located.task);
   if(main!==undefined)return main;
-  return (await this.createConversationNow(taskId,{allowUndecided:true})).sessionId;
+  // This path wants the one main conversation: asking the commit to arbitrate reuse
+  // keeps a concurrent ensure-first from leaving two main sessions associated.
+  return (await this.createConversationNow(taskId,{allowUndecided:true,ensureFirst:true,...(options.outsideLane===true?{outsideLane:true}:{})})).sessionId;
  }
  /** One agent's conversation, created with the agent's preset and model when missing. */
- private async ensureAgentConversation(taskId:string,agentId:string,columnId?:string):Promise<string>{
+ private async ensureAgentConversation(taskId:string,agentId:string,columnId?:string,options:{outsideLane?:boolean}={}):Promise<string>{
   const located=this.locatedTask(taskId);
   const open=agentConversationId(located.task,agentId);
   if(open!==undefined)return open;
@@ -1933,7 +2018,7 @@ export class KanbanApp {
   const agent=agentFor(located.board.workflow,agentId);
   invariant(agent!==undefined,'AGENT_NOT_FOUND','The workflow does not declare that agent.');
   try{
-   return (await this.createConversationNow(taskId,{allowUndecided:true,agent,...(columnId===undefined?{}:{columnId})})).sessionId;
+   return (await this.createConversationNow(taskId,{allowUndecided:true,agent,...(columnId===undefined?{}:{columnId}),...(options.outsideLane===true?{outsideLane:true}:{})})).sessionId;
   }catch(error){
    if(error instanceof KanbanError&&error.code==='AGENT_PRESET_UNAVAILABLE'&&columnId!==undefined)await this.recordAgentPresetHold(taskId,columnId,agent);
    throw error;
@@ -2059,8 +2144,8 @@ export class KanbanApp {
    for(const message of dropHeldMessages(task,stranded))recordHeldMessageDiscard(task,{at:new Date().toISOString(),action:'discarded',columnId:message.columnId,reason:'task-terminal',...(message.agent===undefined?{}:{agent:message.agent})});
   });
  }
- createTask(input:NewTask){return this.serial(()=>this.createTaskNow(input));}
- private async createTaskNow(input:NewTask&{hubId?:string;attachmentUploads?:readonly {name:string;origin:'upload'|'clipboard';data:string}[]}){
+ async createTask(input:NewTask&{hubId?:string},options:{startFirstExecution?:boolean}={}){return this.serial(()=>this.createTaskNow(input,options));}
+ private async createTaskNow(input:NewTask&{hubId?:string;attachmentUploads?:readonly {name:string;origin:'upload'|'clipboard';data:string}[]},options:{startFirstExecution?:boolean}={}){
   invariant(!this.disposed,'PLUGIN_DISPOSED','The Kanban plugin is shutting down.');
   let hubId:string;let hub:HubState;let project:Project|undefined;let boardId=input.boardId;
   if(input.hubId){hubId=this.hubs.resolveHubId(input.hubId);hub=this.hubs.requireHub(hubId);project=hub.projects.find(value=>value.id===input.projectId);invariant(project,'PROJECT_NOT_FOUND','Project does not exist in the selected Hub.');}
@@ -2070,7 +2155,7 @@ export class KanbanApp {
   const store=this.hubs.hub(hubId);
   const paths=input.attachments??[];
   const uploads:readonly {name:string;origin:'upload'|'clipboard';data:string}[]=input.attachmentUploads??[];
-  if(paths.length===0&&uploads.length===0)return store.createTask({...input,boardId});
+  if(paths.length===0&&uploads.length===0)return store.createTask({...input,boardId},options);
   // Both sources resolve before the task exists, so a failure in either creates no task.
   const sources=[...await TaskAttachments.resolvePaths(paths),...uploads.map(upload=>({name:upload.name,origin:upload.origin,data:new Uint8Array(Buffer.from(upload.data,'base64'))}))];
   const service=this.taskAttachmentService();
@@ -2080,13 +2165,13 @@ export class KanbanApp {
   const id=this.allocateTaskId(store);
   const written=await service.storeAll(id,sources);
   try{
-   return await store.createTask({...input,boardId,id,attachmentRecords:written});
+   return await store.createTask({...input,boardId,id,attachmentRecords:written},options);
   }catch(error){
    await service.removeAll(id,written).catch(cleanup=>this.options.report?.(cleanup));
    throw error;
   }
  }
- startFirstExecution(taskId:string,request:{send:boolean;columnId:string;expectedEnteredAt?:number;expectedInstruction?:string}):Promise<{sessionId:string;sent:boolean}>{
+ startFirstExecution(taskId:string,request:FirstExecutionRequest):Promise<{sessionId:string;sent:boolean}>{
   // Each step re-enters the command lane on its own, because the worktree wait must
   // not hold the lane: see startFirstExecutionNow.
   return this.startFirstExecutionNow(taskId,request);
@@ -2096,29 +2181,87 @@ export class KanbanApp {
   * the command lane, and the first execution that follows re-enters it per step, so
   * the background worktree wait never holds the lane for other commands.
   */
- async createTaskAndStart(input:NewTask&{hubId?:string},send:boolean):Promise<{task:HubTask;firstExecution:FirstExecutionOutcome}>{
-  const created=await this.createTask(input);return this.finishTaskAndStart(created.id,send);
+ async createTaskAndStart(input:NewTask&{hubId?:string},send:boolean):Promise<{task:HubTask;firstExecution:FirstExecutionReceipt}>{
+  const created=await this.createTask(input,{startFirstExecution:send});
+  const intent=firstStartIdentity(created);
+  if(intent===undefined)return {task:this.locatedTask(created.id).task,firstExecution:{status:'not-applicable'}};
+  this.launchFirstStart(created.id,intent);
+  return {task:this.locatedTask(created.id).task,firstExecution:{status:'queued'}};
  }
- private async finishTaskAndStart(createdId:string,send:boolean):Promise<{task:HubTask;firstExecution:FirstExecutionOutcome}>{
-  const located=this.locatedTask(createdId);const board=located.board;
-  const initial=board.workflow.columns.find(column=>column.id===board.workflow.initialColumnId);
-  const instruction=entryInstruction(initial);const marker=located.task.instructionPending;
-  if(!send||initial===undefined||instruction===undefined||marker?.columnId!==initial.id){
-   return {task:located.task,firstExecution:{status:'not-applicable'}};
-  }
-  try{
-   await this.startFirstExecutionNow(createdId,{send:true,columnId:initial.id,expectedEnteredAt:marker.enteredAt,expectedInstruction:instruction});
-   return {task:this.locatedTask(createdId).task,firstExecution:{status:'sent'}};
-  }catch(error){
-   return {task:this.locatedTask(createdId).task,firstExecution:{status:'failed',error:problem(error)}};
+ /**
+  * Prepare and dispatch the recorded start from a host-owned background attempt. The
+  * attempt outlives the calling tool turn, records its known result durably, and never
+  * retries: a failure keeps the card and, while its entry is still current, leaves that
+  * entry unresolved for the person to run from the card.
+  */
+ private launchFirstStart(taskId:string,intent:FirstStartIdentity):void{
+  const attempt=this.startFirstExecutionNow(taskId,{send:true,columnId:intent.columnId,expectedEnteredAt:intent.enteredAt,expectedInstruction:intent.instruction,firstStart:intent})
+   .then<FirstStartResult,FirstStartResult>(
+    prepared=>({status:'dispatched',sessionId:prepared.sessionId}),
+    error=>({status:'failed',error:recordedProblem(error)}),
+   ).then(outcome=>this.finalizeFirstStart(taskId,{identity:intent,outcome}));
+  this.firstStarts.set(taskId,attempt);
+  void attempt.finally(()=>{if(this.firstStarts.get(taskId)===attempt)this.firstStarts.delete(taskId);});
+ }
+ /**
+  * Record a known result without repeating preparation or delivery. If storage is
+  * unavailable, keep the result for a later write or status read; a restart still
+  * reconciles it from the durable delivery identity.
+  */
+ private async finalizeFirstStart(taskId:string,finalization:FirstStartFinalization):Promise<void>{
+   const {identity,outcome}=finalization;
+  for(let attempt=0;attempt<3;attempt++){
+   const located=this.locator.byTask(taskId);if(!located){this.unresolvedFirstStarts.delete(taskId);return;}
+   try{
+    await this.hubStore(located.hubId).transact(draft=>{
+     const task=draft.tasks.find(value=>value.id===taskId);if(task===undefined)return;
+     const settled=settleFirstStart(task,identity,outcome,new Date().toISOString());
+         // A batch entry keeps its marker until its instruction and every handoff it
+     // carries are durable; only an entry with nothing left is retired here.
+     if(settled&&outcome.status==='dispatched'&&task.instructionPending?.columnId===identity.columnId&&task.instructionPending.enteredAt===identity.enteredAt&&this.batchHandoffsFor(task,outcome.sessionId).length===0)delete task.instructionPending;
+    });
+    this.unresolvedFirstStarts.delete(taskId);
+    return;
+   }catch(error){
+       if(attempt===2){
+     this.unresolvedFirstStarts.set(taskId,finalization);
+     this.options.report?.(error);
+     return;
+    }
+    await new Promise<void>(resolve=>setTimeout(resolve,0));
+   }
   }
  }
+ /**
+  * Recover one known first-start result whose guarded write has not landed yet. The
+  * status read is the supported on-demand path; the repository-change edge also
+  * retries opportunistically, and both use the same guarded transaction.
+  */
+ async recoverFirstStart(taskId:string):Promise<void>{
+  const unresolved=this.unresolvedFirstStarts.get(taskId);
+  if(unresolved===undefined)return;
+  await this.recoverFirstStartNow(taskId,unresolved);
+ }
+ private recoverFirstStartNow(taskId:string,unresolved:FirstStartFinalization):Promise<void>{
+  const active=this.recoveringFirstStarts.get(taskId);
+  if(active!==undefined)return active;
+  const recovery=Promise.resolve().then(()=>this.finalizeFirstStart(taskId,unresolved))
+   .finally(()=>this.recoveringFirstStarts.delete(taskId));
+  this.recoveringFirstStarts.set(taskId,recovery);
+  return recovery;
+ }
+ private retryUnresolvedFirstStarts():void{
+  if(this.disposed)return;
+  for(const [taskId,unresolved] of [...this.unresolvedFirstStarts])void this.recoverFirstStartNow(taskId,unresolved);
+ }
+ /** Resolves when every queued first start this host is running has settled. */
+ async whenFirstStartsSettled():Promise<void>{while(this.firstStarts.size>0)await Promise.allSettled([...this.firstStarts.values()]);}
  /**
   * The one application entry for an automatic first execution. The preparation
   * creates the default worktree and the first conversation; `send` then dispatches
   * the stage instruction through the same admission as a user run action.
   */
- private async startFirstExecutionNow(taskId:string,request:{send:boolean;columnId:string;expectedEnteredAt?:number;expectedInstruction?:string}):Promise<{sessionId:string;sent:boolean;model?:ConversationModelOutcome;preset?:ConversationPresetOutcome}>{
+ private async startFirstExecutionNow(taskId:string,request:FirstExecutionRequest):Promise<{sessionId:string;sent:boolean;model?:ConversationModelOutcome;preset?:ConversationPresetOutcome}>{
   // One preparation per task at a time, without holding the command lane: a second
   // caller then joins the conversation the first created instead of deriving a second
   // worktree name behind its back.
@@ -2132,7 +2275,7 @@ export class KanbanApp {
   void tail.then(()=>{if(this.firstExecutionTails.get(taskId)===tail)this.firstExecutionTails.delete(taskId);});
   return result;
  }
- private async runFirstExecution(taskId:string,request:{send:boolean;columnId:string;expectedEnteredAt?:number;expectedInstruction?:string}):Promise<{sessionId:string;sent:boolean;model?:ConversationModelOutcome;preset?:ConversationPresetOutcome}>{
+ private async runFirstExecution(taskId:string,request:FirstExecutionRequest):Promise<{sessionId:string;sent:boolean;model?:ConversationModelOutcome;preset?:ConversationPresetOutcome}>{
   const located=this.locatedTask(taskId);const marker=located.task.instructionPending;
   invariant(located.task.columnId===request.columnId,'TASK_MOVED','The task moved to another stage. Review the current stage before starting its first execution.');
   invariant(marker!==undefined&&marker.columnId===request.columnId,'INSTRUCTION_ALREADY_RESOLVED','The stage entry is no longer unresolved.');
@@ -2152,10 +2295,22 @@ export class KanbanApp {
     if(settled.task.worktree?.status!=='ready')throw settled.task.operation?.error??new KanbanError('WORKTREE_NOT_READY','The worktree creation did not complete; resolve it in the Git section before starting the first execution.');
    },
    existingConversation:(value,columnId)=>{const task=this.locator.byTask(value);return task===undefined?undefined:stageConversationId(task.task,task.board.workflow,columnId);},
-   createConversation:async(value,columnId)=>({sessionId:await this.serial(()=>this.ensureStageConversation(value,columnId,{allowUndecided:false}))}),
+   // Native conversation creation is slow and belongs to this task only: it must
+   // never hold the shared command lane. Its final commit re-enters the lane briefly.
+   createConversation:async(value,columnId)=>({sessionId:await this.ensureStageConversation(value,columnId,{allowUndecided:false,outsideLane:true})}),
   },{taskId,columnId,expectedEnteredAt,...(request.expectedInstruction===undefined?{}:{expectedInstruction:request.expectedInstruction})});
   if(!request.send)return {...prepared,sent:false};
-  await this.serial(()=>admitStageInstruction(this.stageInstructionDeps(),{taskId,columnId,instruction,expectedEnteredAt,sessionId:prepared.sessionId}));
+  // Admission revalidates the entry and the reviewed text after every native check,
+  // so it runs outside the shared lane: a slow native send belongs to this task and
+  // must not hold an unrelated tool write.
+  await admitStageInstruction(this.stageInstructionDeps(),{
+   taskId,columnId,instruction,expectedEnteredAt,sessionId:prepared.sessionId,
+   ...(request.expectedInstruction===undefined?{}:{reviewedInstruction:request.expectedInstruction}),
+   ...(request.firstStart===undefined?{}:{
+    requestId:request.firstStart.deliveryId,
+    onAccepted:(task,sessionId)=>settleFirstStart(task,request.firstStart!,{status:'dispatched',sessionId},new Date().toISOString()),
+   }),
+  });
   return {...prepared,sent:true};
  }
  /** Refuse an unknown task, then abort that task's pass without joining its serial lane. */
@@ -2518,6 +2673,7 @@ export class KanbanApp {
     return heldMessagesFor(located.task,columnId).some(message=>addressedConversationId(located.task,message.agent)===sessionId);
    },
    assertExecutionContext:sessionId=>this.assertExecutionContext(sessionId),
+   report:error=>this.options.report?.(error),
    deliver:async(sessionId,delivery)=>{
     // A conversation the plugin cannot observe cannot receive a stage instruction:
     // the write would fail at the host, so it is refused with the diagnosis instead.
@@ -2752,5 +2908,9 @@ export class KanbanApp {
   this.draftPruneTimers.clear();
   await Promise.allSettled(pendingPrunes.map(sessionId=>this.enqueueDraftWrite(sessionId,()=>this.pruneAnsweredDrafts(sessionId))));
   await this.retentionPrune;
-  await this.flushQuestions();await this.flushQuestionDrafts();await this.flushRevisionAttempts();this.publisher.flush();this.disposed=true;this.publisher.dispose();this.attention.dispose();this.turnAdvance.dispose();this.exceptionalTurn.dispose();for(const dispose of this.disposers)dispose();this.listeners.clear();this.worktrees.dispose();this.relocations.dispose();this.operationQueue.dispose();await this.commandTail;await this.drivePromise?.catch(error=>this.options.report?.(error));this.questions.dispose();await this.relocations.settle();}
+  await this.flushQuestions();await this.flushQuestionDrafts();await this.flushRevisionAttempts();this.publisher.flush();this.disposed=true;this.publisher.dispose();this.attention.dispose();this.turnAdvance.dispose();this.exceptionalTurn.dispose();for(const dispose of this.disposers)dispose();this.listeners.clear();this.worktrees.dispose();this.relocations.dispose();this.operationQueue.dispose();
+  // Disposing the worktree coordinator releases its waiters, so a queued start finishes
+  // by recording its known result instead of writing after the host is gone.
+  await this.whenFirstStartsSettled();
+  await this.commandTail;await this.drivePromise?.catch(error=>this.options.report?.(error));this.questions.dispose();await this.relocations.settle();}
 }

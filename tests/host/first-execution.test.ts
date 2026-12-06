@@ -5,7 +5,8 @@ import { KanbanError } from '../../src/shared/errors.js';
 import type { ModelSelection } from '../../src/shared/types.js';
 import type { SessionModelPort } from '../../src/host/session-model.js';
 import type { SessionPresetPort } from '../../src/host/session-preset.js';
-import { fixture } from './helpers.js';
+import { KanbanApp } from '../../src/host/app.js';
+import { fixture, taskWithConversation } from './helpers.js';
 import { oriented } from '../support/stage-delivery.js';
 
 let active: Array<Awaited<ReturnType<typeof fixture>>> = [];
@@ -206,24 +207,32 @@ describe('prepareFirstExecution', () => {
     expect(f.sessions.dirs.size).toBe(1);
   });
 
-  it('does not hold the command lane while the tool creation waits for its checkout', async () => {
+  it('returns the create receipt while the queued tool start still waits for its checkout', async () => {
     const f = await setup(); await instructed(f);
     let release!: () => void;
     const gate = new Promise<void>(done => { release = done; });
+    let entered!: () => void;
+    const atGate = new Promise<void>(done => { entered = done; });
     const create = f.git.create.bind(f.git);
-    f.git.create = async (...args: Parameters<typeof create>) => { await gate; return create(...args); };
-    const pending = f.app.createTaskAndStart({ projectId: f.project.id, title: 'Lane free', description: '' }, true);
-    // The creation is admitted and its checkout is pending in the queue.
-    await expect.poll(() => f.store.snapshot().tasks.some(task => task.title === 'Lane free' && task.operation !== null), { timeout: 5000 }).toBe(true);
-    const queueing = f.store.snapshot().tasks.find(task => task.title === 'Lane free')!;
-    expect(queueing.operation?.request.kind).toBe('create');
+    f.git.create = async (...args: Parameters<typeof create>) => { entered(); await gate; return create(...args); };
+    const result = await f.app.createTaskAndStart({ projectId: f.project.id, title: 'Lane free', description: '' }, true);
+    expect(result.firstExecution).toEqual({ status: 'queued' });
+    await atGate;
+    // The persisted entry is still unresolved and the durable record still reports a
+    // pending start, so a read never claims the instruction was dispatched.
+    const queueing = f.store.requireTask(result.task.id);
+    expect(queueing.firstStart?.status).toBe('pending');
+    expect(queueing.instructionPending).toBeDefined();
+    expect(f.sessions.sent).toEqual([]);
     // Another write lands on the command lane while the checkout is still pending.
-    await f.app.command({ type: 'task.edit', taskId: queueing.id, title: 'Lane free edited' });
-    expect(f.store.requireTask(queueing.id).title).toBe('Lane free edited');
+    await f.app.command({ type: 'task.edit', taskId: result.task.id, title: 'Lane free edited' });
+    expect(f.store.requireTask(result.task.id).title).toBe('Lane free edited');
     release();
-    const result = await pending;
-    expect(result.firstExecution.status).toBe('sent');
-    expect(f.store.requireTask(queueing.id).worktree?.status).toBe('ready');
+    await f.app.whenFirstStartsSettled();
+    const settled = f.store.requireTask(result.task.id);
+    expect(settled.firstStart?.status).toBe('dispatched');
+    expect(settled.worktree?.status).toBe('ready');
+    expect(settled.instructionPending).toBeUndefined();
     expect(f.sessions.sent).toHaveLength(1);
   });
 
@@ -275,5 +284,234 @@ describe('prepareFirstExecution', () => {
     expect(f.store.requireTask(task.id).sessionIds).toEqual([prepared.sessionId]);
     expect(f.git.created).toBe(1);
     expect(f.sessions.dirs.size).toBe(1);
+  });
+  it('settles the first start when pending work resumes behind the admitted job', async () => {
+    const f = await setup(); await instructed(f);
+    const task = await created(f);
+    let entered!: () => void; const atGate = new Promise<void>(resolve => { entered = resolve; });
+    let releaseGate!: () => void; const gate = new Promise<void>(resolve => { releaseGate = resolve; });
+    const create = f.git.create.bind(f.git);
+    f.git.create = async (...args) => { entered(); await gate; return create(...args); };
+    const start = f.app.startFirstExecution(task.id, { send: true, columnId: 'backlog' });
+    await atGate;
+    // A native activity edge resumes pending work and registers a later per-task tail
+    // behind the admitted job; the start must still settle once both finish.
+    const resumed = f.app.worktrees.resumePending();
+    releaseGate();
+    await resumed;
+    const opened = await start;
+    expect(opened.sent).toBe(true);
+    const current = f.store.requireTask(task.id);
+    expect(current.worktree?.status).toBe('ready');
+    expect(current.sessionIds).toHaveLength(1);
+    expect(current.instructionPending).toBeUndefined();
+    expect(f.sessions.sent).toHaveLength(1);
+  });
+
+  it('records a failed start and sends nothing when the workflow instruction changed while preparing', async () => {
+    const f = await setup(); await instructed(f);
+    let entered!: () => void; const atGate = new Promise<void>(resolve => { entered = resolve; });
+    let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
+    const create = f.git.create.bind(f.git);
+    f.git.create = async (...args) => { entered(); await gate; return create(...args); };
+    const receipt = await f.app.createTaskAndStart({ projectId: f.project.id, title: 'Replaced entry', description: '' }, true);
+    await atGate;
+    await f.store.saveBoardWorkflow(f.board.id, INSTRUCTED_WORKFLOW.replace('Start the task.', 'Start it differently.'));
+    release();
+    await f.app.whenFirstStartsSettled();
+    const current = f.store.requireTask(receipt.task.id);
+    expect(f.sessions.sent).toEqual([]);
+    expect(current.firstStart?.status).toBe('failed');
+    expect(current.firstStart?.error?.code).toBe('INSTRUCTION_CHANGED');
+    // The original entry stays unresolved: nothing was dispatched for it.
+    expect(current.instructionPending).toBeDefined();
+    expect(current.sessionIds).toHaveLength(1);
+  });
+
+  it('records a failed start and sends nothing when the card moved while preparing', async () => {
+    const f = await setup(); await instructed(f);
+    let entered!: () => void; const atGate = new Promise<void>(resolve => { entered = resolve; });
+    let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
+    const create = f.git.create.bind(f.git);
+    f.git.create = async (...args) => { entered(); await gate; return create(...args); };
+    const receipt = await f.app.createTaskAndStart({ projectId: f.project.id, title: 'Moved entry', description: '' }, true);
+    await atGate;
+    await f.store.transact(draft => {
+      const value = draft.tasks.find(candidate => candidate.id === receipt.task.id)!;
+      value.columnId = 'done';
+      delete value.instructionPending;
+    });
+    release();
+    await f.app.whenFirstStartsSettled();
+    const current = f.store.requireTask(receipt.task.id);
+    expect(f.sessions.sent).toEqual([]);
+    expect(current.firstStart?.status).toBe('failed');
+    expect(current.firstStart?.error?.code).toBe('TASK_MOVED');
+    expect(current.columnId).toBe('done');
+  });
+
+  it('dispatches once when a manual start competes with the queued background start', async () => {
+    const f = await setup(); await instructed(f);
+    let entered!: () => void; const atGate = new Promise<void>(resolve => { entered = resolve; });
+    let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
+    const create = f.git.create.bind(f.git);
+    f.git.create = async (...args) => { entered(); await gate; return create(...args); };
+    const receipt = await f.app.createTaskAndStart({ projectId: f.project.id, title: 'Competing start', description: '' }, true);
+    await atGate;
+    const manual = f.app.startFirstExecution(receipt.task.id, { send: true, columnId: 'backlog' }).catch(error => error);
+    release();
+    await f.app.whenFirstStartsSettled();
+    expect(f.sessions.sent).toHaveLength(1);
+    expect(await manual).toMatchObject({ code: 'INSTRUCTION_ALREADY_RESOLVED' });
+    expect(f.store.requireTask(receipt.task.id).firstStart?.status).toBe('dispatched');
+  });
+
+  it('records an actionable failed start without retrying or losing the card', async () => {
+    const f = await setup(); await instructed(f);
+    let attempts = 0;
+    f.git.create = async () => { attempts++; throw new KanbanError('GIT_FAILED', 'No checkout.'); };
+    const receipt = await f.app.createTaskAndStart({ projectId: f.project.id, title: 'Failed start', description: '' }, true);
+    expect(receipt.firstExecution).toEqual({ status: 'queued' });
+    await f.app.whenFirstStartsSettled();
+    const current = f.store.requireTask(receipt.task.id);
+    expect(current.firstStart).toMatchObject({ status: 'failed', error: { code: 'GIT_FAILED' } });
+    expect(current.instructionPending).toEqual({ columnId: 'backlog', enteredAt: expect.any(Number) });
+    expect(current.sessionIds).toEqual([]);
+    expect(f.sessions.sent).toEqual([]);
+    expect(attempts).toBe(1);
+  });
+
+  const visibleStage = (requestId: string) => ({ type: 'user/message', seq: 1, time: Date.now(), data: { source: { kind: 'stage-instruction', form: 'notice', summary: 'Stage: Backlog', requestId } } });
+  const inboxStage = (requestId: string) => ({ type: 'agent/inbox/spliced', data: { inserted: [{ source: { kind: 'stage-instruction', form: 'notice', summary: 'Stage: Backlog', requestId } }] } });
+  const humanPrompt = () => ({ type: 'user/message', seq: 1, time: Date.now(), data: { source: { kind: 'user' } } });
+
+  async function pendingStart(f: Awaited<ReturnType<typeof setup>>, taskId: string, deliveryId: string, enteredAt: number, instruction: string): Promise<void> {
+    await f.store.transact(draft => {
+      const value = draft.tasks.find(candidate => candidate.id === taskId)!;
+      value.firstStart = { columnId: 'backlog', enteredAt, instruction, deliveryId, status: 'pending', at: new Date().toISOString() };
+    });
+  }
+  async function restart(f: Awaited<ReturnType<typeof setup>>, history?: (sessionId: string) => Promise<readonly unknown[]>): Promise<KanbanApp> {
+    const second = new KanbanApp(f.hubs, f.sessions, f.git, { probe: f.probe, ...(history === undefined ? {} : { history }) });
+    await second.initialize();
+    await second.whenSettled();
+    return second;
+  }
+
+  it('settles a pending start after a restart without resending it', async () => {
+    const f = await setup(); await instructed(f);
+    const task = await created(f);
+    const marker = f.store.requireTask(task.id).instructionPending!;
+    const instruction = f.store.snapshot().workflow.columns.find(column => column.id === 'backlog')!.onEnterPrompt!;
+    await pendingStart(f, task.id, 'delivery-interrupted', marker.enteredAt, instruction);
+    const second = await restart(f, async () => []);
+    try {
+      const current = f.store.requireTask(task.id);
+      expect(current.firstStart).toMatchObject({ status: 'failed', error: { code: 'START_INTERRUPTED' } });
+      // The card survives with its entry still unresolved, and nothing was resent.
+      expect(current.instructionPending).toEqual(marker);
+      expect(current.sessionIds).toEqual([]);
+      expect(f.sessions.sent).toEqual([]);
+      expect(f.git.created).toBe(0);
+    } finally { await second.close(); }
+  });
+
+  it('recovers a restart dispatch from the exact visible stage-instruction identity', async () => {
+    const f = await setup(); await instructed(f);
+    const task = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Durable start', description: '' });
+    const marker = f.store.requireTask(task.id).instructionPending!;
+    const instruction = f.store.snapshot().workflow.columns.find(column => column.id === 'backlog')!.onEnterPrompt!;
+    await pendingStart(f, task.id, 'delivery-visible', marker.enteredAt, instruction);
+    const second = await restart(f, async () => [visibleStage('delivery-visible')]);
+    try {
+      const current = f.store.requireTask(task.id);
+      expect(current.firstStart).toMatchObject({ status: 'dispatched', sessionId: task.sessionIds[0] });
+      expect(current.instructionPending).toBeUndefined();
+      expect(f.sessions.sent).toEqual([]);
+    } finally { await second.close(); }
+  });
+
+  it('recovers a restart dispatch from an inbox insertion that carries the exact identity', async () => {
+    const f = await setup(); await instructed(f);
+    const task = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Inbox admission', description: '' });
+    const marker = f.store.requireTask(task.id).instructionPending!;
+    const instruction = f.store.snapshot().workflow.columns.find(column => column.id === 'backlog')!.onEnterPrompt!;
+    await pendingStart(f, task.id, 'delivery-inbox', marker.enteredAt, instruction);
+    const second = await restart(f, async () => [inboxStage('delivery-inbox')]);
+    try {
+      const current = f.store.requireTask(task.id);
+      expect(current.firstStart).toMatchObject({ status: 'dispatched', sessionId: task.sessionIds[0] });
+      expect(current.instructionPending).toBeUndefined();
+      expect(f.sessions.sent).toEqual([]);
+    } finally { await second.close(); }
+  });
+
+  it('never treats a human prompt or a foreign delivery identity as the queued dispatch', async () => {
+    const human = await setup(); await instructed(human);
+    const humanTask = await taskWithConversation(human.app, { projectId: human.project.id, title: 'Human prompt', description: '' });
+    const humanMarker = human.store.requireTask(humanTask.id).instructionPending!;
+    const instruction = human.store.snapshot().workflow.columns.find(column => column.id === 'backlog')!.onEnterPrompt!;
+    await pendingStart(human, humanTask.id, 'delivery-human-mismatch', humanMarker.enteredAt, instruction);
+    const first = await restart(human, async () => [humanPrompt()]);
+    try {
+      expect(human.store.requireTask(humanTask.id).firstStart).toMatchObject({ status: 'failed', error: { code: 'START_INTERRUPTED' } });
+      expect(human.sessions.sent).toEqual([]);
+    } finally { await first.close(); }
+
+    const foreign = await setup(); await instructed(foreign);
+    const foreignTask = await taskWithConversation(foreign.app, { projectId: foreign.project.id, title: 'Foreign identity', description: '' });
+    const foreignMarker = foreign.store.requireTask(foreignTask.id).instructionPending!;
+    await pendingStart(foreign, foreignTask.id, 'delivery-expected', foreignMarker.enteredAt, instruction);
+    const second = await restart(foreign, async () => [visibleStage('delivery-unrelated')]);
+    try {
+      expect(foreign.store.requireTask(foreignTask.id).firstStart).toMatchObject({ status: 'failed', error: { code: 'START_INTERRUPTED' } });
+      expect(foreign.sessions.sent).toEqual([]);
+    } finally { await second.close(); }
+  });
+
+  it('reports unverifiable history without claiming the start was refused', async () => {
+    const f = await setup(); await instructed(f);
+    const task = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Unverifiable', description: '' });
+    const marker = f.store.requireTask(task.id).instructionPending!;
+    const instruction = f.store.snapshot().workflow.columns.find(column => column.id === 'backlog')!.onEnterPrompt!;
+    await pendingStart(f, task.id, 'delivery-unknown', marker.enteredAt, instruction);
+    const second = await restart(f, async () => { throw new Error('history unavailable'); });
+    try {
+      const current = f.store.requireTask(task.id);
+      expect(current.firstStart).toMatchObject({ status: 'failed', error: { code: 'START_UNVERIFIED' } });
+      expect(current.firstStart!.error!.message).toContain('could not be verified');
+      expect(current.instructionPending).toEqual(marker);
+      expect(f.sessions.sent).toEqual([]);
+    } finally { await second.close(); }
+  });
+
+  it('reports a superseded pending start after a restart without touching the replacement entry', async () => {
+    const f = await setup(); await instructed(f);
+    const task = await created(f);
+    const marker = f.store.requireTask(task.id).instructionPending!;
+    const instruction = f.store.snapshot().workflow.columns.find(column => column.id === 'backlog')!.onEnterPrompt!;
+    await pendingStart(f, task.id, 'delivery-superseded', marker.enteredAt - 1, instruction);
+    const second = await restart(f, async () => []);
+    try {
+      const current = f.store.requireTask(task.id);
+      expect(current.firstStart).toMatchObject({ status: 'failed', error: { code: 'START_SUPERSEDED' } });
+      expect(current.instructionPending).toEqual(marker);
+      expect(f.sessions.sent).toEqual([]);
+    } finally { await second.close(); }
+  });
+
+  it('keeps the replacement entry intact when exact evidence settles only the older attempt', async () => {
+    const f = await setup(); await instructed(f);
+    const task = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Replacement entry', description: '' });
+    const marker = f.store.requireTask(task.id).instructionPending!;
+    const instruction = f.store.snapshot().workflow.columns.find(column => column.id === 'backlog')!.onEnterPrompt!;
+    await pendingStart(f, task.id, 'delivery-old-entry', marker.enteredAt - 1, instruction);
+    const second = await restart(f, async () => [visibleStage('delivery-old-entry')]);
+    try {
+      const current = f.store.requireTask(task.id);
+      expect(current.firstStart).toMatchObject({ status: 'dispatched' });
+      expect(current.instructionPending).toEqual(marker);
+      expect(f.sessions.sent).toEqual([]);
+    } finally { await second.close(); }
   });
 });

@@ -34,6 +34,8 @@ export interface TaskSummary {
   readonly closedSessionIds: readonly string[];
   readonly autoModeEnabled: boolean;
   readonly instructionPending: { readonly columnId: string; readonly enteredAt: number } | null;
+  /** A tool-created card still has a queued first start that did not settle before restart. */
+  readonly firstStartPending: boolean;
   readonly hasOperation: boolean;
   readonly hasPendingTransition: boolean;
   readonly worktreePath: string | null;
@@ -419,6 +421,7 @@ export class HubRepository {
           closedSessionIds: task.closedSessionIds,
           autoModeEnabled: task.autoMode?.enabled === true,
           instructionPending: task.instructionPending === undefined ? null : { columnId: task.instructionPending.columnId, enteredAt: task.instructionPending.enteredAt },
+          firstStartPending: task.firstStart?.status === 'pending',
           hasOperation: task.operation !== null,
           hasPendingTransition: task.pendingTransition !== undefined,
           worktreePath: task.worktree?.path ?? null,
@@ -689,13 +692,13 @@ export class HubStore {
    * stored the bytes under that identity, so the task is created carrying the files
    * in the same mutation; omitted, the domain allocates the id and records nothing.
    */
-  async createTask(input: NewTask & { id?: string; attachmentRecords?: readonly TaskAttachment[] }): Promise<HubTask> {
+  async createTask(input: NewTask & { id?: string; attachmentRecords?: readonly TaskAttachment[] }, options: { startFirstExecution?: boolean } = {}): Promise<HubTask> {
     return this.transact(draft => {
       const boardId = input.boardId ?? draft.boards[0]?.id;
       invariant(boardId, 'BOARD_NOT_FOUND', 'The Hub has no board.');
       // Absolute paths are the host's to resolve; the domain records metadata only.
       const { attachments: _paths, id, attachmentRecords, ...rest } = input;
-      return operations.createTask(draft, { ...rest, boardId, ...(id === undefined ? {} : { id }), ...(attachmentRecords === undefined ? {} : { attachments: attachmentRecords }) }, this.deps());
+      return operations.createTask(draft, { ...rest, boardId, ...(id === undefined ? {} : { id }), ...(attachmentRecords === undefined ? {} : { attachments: attachmentRecords }) }, this.deps(), options);
     });
   }
   async dismissWorktree(taskId: string): Promise<HubTask> {

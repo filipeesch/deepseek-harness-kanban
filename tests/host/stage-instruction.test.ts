@@ -273,4 +273,84 @@ describe('stage instruction composition', () => {
     expect(refreshed.text).not.toContain('Owns the first review.');
     expect(refreshed).toMatchObject({ requestId: 'fixed-identity', entryId: 'entry-1', columnId: 'review' });
   });
+  it('rejects the review text when a workflow edit lands after the context check', async () => {
+    const workflow = flow(column('review', { onEnterPrompt: 'Review it.' }), column('done'));
+    const f = fixture(task(), workflow);
+    f.deps.assertExecutionContext = async () => { workflow.columns[0]!.onEnterPrompt = 'Review the new thing.'; };
+    await expect(admitStageInstruction(f.deps, { taskId: 'task', columnId: 'review', instruction: 'Review it.', reviewedInstruction: 'Review it.' }))
+      .rejects.toMatchObject({ code: 'INSTRUCTION_CHANGED' });
+    expect(f.delivered).toEqual([]);
+  });
+
+  it('rejects a replaced instruction at the adapter final guard after its last async read', async () => {
+    const workflow = flow(column('review', { onEnterPrompt: 'Review it.' }), column('done'));
+    const f = fixture(task(), workflow);
+    f.deps.deliver = async (_sessionId, delivery) => {
+      workflow.columns[0]!.onEnterPrompt = 'Review the new thing.';
+      delivery.assertCurrent!();
+      f.delivered.push({ sessionId: 's1', delivery });
+    };
+    await expect(admitStageInstruction(f.deps, { taskId: 'task', columnId: 'review', instruction: 'Review it.', reviewedInstruction: 'Review it.' }))
+      .rejects.toMatchObject({ code: 'INSTRUCTION_CHANGED' });
+    expect(f.delivered).toEqual([]);
+  });
+
+  it('settles the accepted record in the same transaction that clears the entry marker', async () => {
+    const value = task();
+    const f = fixture(value, flow(column('review', { onEnterPrompt: 'Review it.' }), column('done')));
+    const settled: string[] = [];
+    await admitStageInstruction(f.deps, {
+      taskId: 'task', columnId: 'review', instruction: 'Review it.', reviewedInstruction: 'Review it.', expectedEnteredAt: 1,
+      onAccepted: (current, sessionId) => settled.push(sessionId + ':' + String(current.instructionPending?.enteredAt)),
+    });
+    expect(settled).toEqual(['s1:1']);
+    expect(value.instructionPending).toBeUndefined();
+  });
+
+  it('keeps native acceptance when the local finalization write fails', async () => {
+    const value = task();
+    const f = fixture(value, flow(column('review', { onEnterPrompt: 'Review it.' }), column('done')));
+    const reports: unknown[] = [];
+    f.deps.report = error => reports.push(error);
+    f.deps.transact = async () => { throw new Error('storage unavailable'); };
+    const sessionId = await admitStageInstruction(f.deps, { taskId: 'task', columnId: 'review', instruction: 'Review it.', reviewedInstruction: 'Review it.', expectedEnteredAt: 1, onAccepted: () => undefined });
+    expect(sessionId).toBe('s1');
+    expect(f.delivered).toHaveLength(1);
+    expect(reports).toHaveLength(1);
+    expect(value.instructionPending).toEqual({ columnId: 'review', enteredAt: 1 });
+  });
+
+  it('reports a finalization failure to a caller without the recovery contract', async () => {
+    const value = task();
+    const f = fixture(value, flow(column('review', { onEnterPrompt: 'Review it.' }), column('done')));
+    f.deps.transact = async () => { throw new Error('storage unavailable'); };
+    await expect(admitStageInstruction(f.deps, { taskId: 'task', columnId: 'review', instruction: 'Review it.', reviewedInstruction: 'Review it.', expectedEnteredAt: 1 }))
+      .rejects.toThrow('storage unavailable');
+    expect(f.delivered).toHaveLength(1);
+    expect(value.instructionPending).toEqual({ columnId: 'review', enteredAt: 1 });
+  });
+
+  it('refuses a competing admission while a first start is pending for the entry', async () => {
+    const value = task({ firstStart: { columnId: 'review', enteredAt: 1, instruction: 'Review it.', deliveryId: 'delivery-1', status: 'pending', at: now } });
+    const f = fixture(value, flow(column('review', { onEnterPrompt: 'Review it.' }), column('done')));
+    await expect(admitStageInstruction(f.deps, { taskId: 'task', columnId: 'review', instruction: 'Review it.', reviewedInstruction: 'Review it.', expectedEnteredAt: 1 }))
+      .rejects.toMatchObject({ code: 'FIRST_START_PENDING' });
+    expect(f.delivered).toEqual([]);
+    // The owning attempt still admits with the identity its record carries.
+    await admitStageInstruction(f.deps, { taskId: 'task', columnId: 'review', instruction: 'Review it.', reviewedInstruction: 'Review it.', expectedEnteredAt: 1, requestId: 'delivery-1' });
+    expect(f.delivered).toHaveLength(1);
+  });
+
+  it('does not clear a replacement entry when finalization runs after the entry changed', async () => {
+    const value = task();
+    const f = fixture(value, flow(column('review', { onEnterPrompt: 'Review it.' }), column('done')));
+    let accepted = 0;
+    f.deps.deliver = async () => { value.instructionPending = { columnId: 'review', enteredAt: 2 }; };
+    await admitStageInstruction(f.deps, {
+      taskId: 'task', columnId: 'review', instruction: 'Review it.', reviewedInstruction: 'Review it.', expectedEnteredAt: 1,
+      onAccepted: () => { accepted += 1; },
+    });
+    expect(value.instructionPending).toEqual({ columnId: 'review', enteredAt: 2 });
+    expect(accepted).toBe(1);
+  });
 });
