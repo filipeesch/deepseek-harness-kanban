@@ -25,13 +25,19 @@ The `create_card` declaration SHALL describe an explicit destination board, an e
 - **THEN** the note tools describe the nonblank content rule, the fields that can satisfy an update, and the difference between omitting and clearing tags
 - **AND** the relation tools describe nonempty batches and their validated limits and scope
 - **AND** the pause and resume tools describe when task context can supply the target and the pause reason's nonblank and length constraints
-- **AND** the transition tool describes its own-task scope and the separate declaration and clear forms, including the conditional reason and scripted parameter requirements
+- **AND** the transition tool describes its own-task scope and the separate declaration and clear forms, including the conditional reason and scripted parameter requirements, and states that a clear carries no destination, reason, parameters, or exception flag
 - **AND** the message tool distinguishes task and agent addressing from current-task-only deferred delivery
 
 #### Scenario: Reject invalid conditional inputs without effects
 
 - **WHEN** a call attempts a note write with blank content or an update with neither content nor tags, a relation write with an empty batch, a pause with an invalid reason, or a transition with invalid destination arguments
 - **THEN** the tool refuses the invalid request and the corresponding notes, relations, pause, or recorded transition are unchanged
+
+#### Scenario: Refuse a declaration fragment that carries no destination
+
+- **WHEN** a call supplies a reason, parameters, or the exception flag without a destination stage
+- **THEN** the transition tool rejects the request with an actionable error
+- **AND** the recorded transition is unchanged, while a clear that carries none of them still clears it
 
 ### Requirement: Explicit target and patch for card editing
 

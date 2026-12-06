@@ -482,8 +482,22 @@ function assertAvailableSession(hub: HubState, sessionId: string): void {
   invariant(!hub.tasks.some(task => task.sessionIds.includes(sessionId)), 'SESSION_IN_USE', 'Native session is already associated with a task.');
 }
 
-export function createTask(hub: HubState, input: { boardId: string; projectId: string; title: string; description: string; autoMode?: boolean; /** A caller that already stored bytes under this identity supplies it. */ id?: string; attachments?: readonly TaskAttachmentWriteInput[] }, deps: OperationDeps, options: { startFirstExecution?: boolean } = {}): HubTask {
-  const value = clone(input);
+/** The creation fields a caller validates before it stages anything else. */
+export interface TaskCreationInput {
+  boardId: string;
+  projectId: string;
+  title: string;
+  description: string;
+  autoMode?: boolean;
+}
+
+/**
+ * The one creation gate: the visible input rules plus the board and project
+ * eligibility. A caller that writes anything before creating the task runs this
+ * first, so an invalid creation cannot leave staged bytes or a queued start
+ * behind; the persistence step runs the same rule, so the two cannot drift.
+ */
+export function assertTaskCreation(hub: HubState, value: TaskCreationInput): { board: Board; project: Project } {
   invariant(value && typeof value === 'object' && !Array.isArray(value), 'INVALID_INPUT', 'New task input must be a mapping.');
   requiredText(value.title, 'Task title');
   invariant(typeof value.description === 'string', 'INVALID_INPUT', 'Task description must be text.');
@@ -491,6 +505,12 @@ export function createTask(hub: HubState, input: { boardId: string; projectId: s
   const board = requireBoard(hub, value.boardId);
   const project = requireProject(hub, value.projectId);
   assertProjectCreatable(board, project);
+  return { board, project };
+}
+
+export function createTask(hub: HubState, input: { boardId: string; projectId: string; title: string; description: string; autoMode?: boolean; /** A caller that already stored bytes under this identity supplies it. */ id?: string; attachments?: readonly TaskAttachmentWriteInput[] }, deps: OperationDeps, options: { startFirstExecution?: boolean } = {}): HubTask {
+  const value = clone(input);
+  const { board, project } = assertTaskCreation(hub, value);
   const peers = hub.tasks.filter(task => task.boardId === board.id && task.columnId === board.workflow.initialColumnId);
   let position = peers.length ? peers.reduce((minimum, task) => Math.min(minimum, task.position), Infinity) - 1 : 0;
   if (!Number.isFinite(position) || peers.some(task => task.position === position)) {

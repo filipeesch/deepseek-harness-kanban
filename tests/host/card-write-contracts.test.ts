@@ -27,8 +27,9 @@ const exec = (sessionId = 'ordinary-session') => ({ signal: new AbortController(
  * every test can tell the two possible targets apart.
  */
 async function setup() {
+  const attachmentStore = new TaskAttachmentStore(attachmentsRoot);
   const f = await fixture({
-    taskAttachments: new TaskAttachmentStore(attachmentsRoot),
+    taskAttachments: attachmentStore,
     answerAttachments: new TaskAttachmentStore(path.join(attachmentsRoot, 'answers')),
   });
   active.push(f);
@@ -56,7 +57,7 @@ async function setup() {
   const run = (name: string, args: Record<string, unknown>, sessionId = 'ordinary-session'): Promise<unknown> => named(name).execute(args, exec(sessionId));
   const schema = (name: string) => named(name).parameters as { properties: Record<string, any>; required?: string[] };
   const file = async (name: string, body: string): Promise<string> => { const target = path.join(attachmentsRoot, name); await writeFile(target, body); return target; };
-  return { ...f, destinationBoardId, calling, destination, callingSessionId: calling.sessionIds[0]!, tools, named, run, schema, delivered, held, file };
+  return { ...f, destinationBoardId, calling, destination, callingSessionId: calling.sessionIds[0]!, tools, named, run, schema, delivered, held, file, attachmentStore };
 }
 
 function sorted(value: readonly string[] | undefined): string[] {
@@ -127,7 +128,7 @@ describe('emitted write declarations', () => {
     expect(JSON.stringify(f.named('pause_task').parameters)).toContain('Required, nonblank, and shown on the card');
     const transition = f.named('set_next_transition');
     expect(transition.description).toContain('Only the task owning this conversation can be affected');
-    expect(transition.description).toContain('omit column_id, with no exception flag, to clear the declaration');
+    expect(transition.description).toContain('omit column_id, reason, parameters, and exception to clear the declaration');
     expect(JSON.stringify(transition.parameters)).toContain('It requires column_id');
     expect(JSON.stringify(transition.parameters)).toContain('Supply exactly the declared names with nonempty string values');
     const message = f.named('send_task_message');
@@ -139,6 +140,20 @@ describe('emitted write declarations', () => {
 });
 
 describe('card creation contract', () => {
+  it('describes the intended card target instead of an own-card-only rule', async () => {
+    const f = await setup();
+    for (const name of ['edit_card', 'delete_card']) {
+      const description = String(f.schema(name).properties.task_id.description);
+      expect(description, name).toContain('Name the card you intend');
+      expect(description, name).toContain('A blank ID is refused');
+      expect(description, name).not.toContain('must name its own card');
+    }
+    // The handlers accept both explicit targets: the calling card and a same-Hub
+    // card on another board (covered by the editing and deletion tests below).
+    await expect(f.run('edit_card', { task_id: f.calling.id, title: 'Calling updated' })).resolves.toMatchObject({ id: f.calling.id });
+    await expect(f.run('edit_card', { task_id: f.destination.id, title: 'Destination updated' })).resolves.toMatchObject({ id: f.destination.id });
+  });
+
   it('refuses a missing, blank, unknown, or ineligible destination before any side effect', async () => {
     const f = await setup();
     await f.store.saveBoardWorkflow(f.destinationBoardId, INSTRUCTED_WORKFLOW);
@@ -160,6 +175,29 @@ describe('card creation contract', () => {
     expect(f.git.created).toBe(0);
     expect(f.sessions.dirs.size).toBe(sessionsBefore);
     expect(f.sessions.sent).toEqual([]);
+  });
+
+  it('refuses an invalid required creation input before staging any attachment byte', async () => {
+    const f = await setup();
+    const stored = vi.spyOn(f.attachmentStore, 'store');
+    const source = await f.file('evidence.txt', 'synthetic review fixture');
+    const common = { board_id: f.destinationBoardId, project_id: f.project.id, title: 'Valid title', description: 'Body', attachments: [source] };
+    const before = f.store.snapshot().tasks.length;
+    await expect(f.run('create_card', { ...common, title: '   ' }, f.callingSessionId)).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    expect(stored).not.toHaveBeenCalled();
+    // A readable attachment does not save a project the destination board refuses.
+    const other = await f.store.saveProject({ name: 'Other', projectPath: f.projectPath, gitRootPath: f.gitRoot });
+    await f.app.command({ type: 'board.projects.save', hubId: f.hub.id, boardId: f.destinationBoardId, projectKeys: [f.project.projectKey] });
+    await expect(f.run('create_card', { ...common, project_id: other.id }, f.callingSessionId)).rejects.toMatchObject({ code: 'PROJECT_NOT_ALLOWED_ON_BOARD' });
+    expect(stored).not.toHaveBeenCalled();
+    expect(f.store.snapshot().tasks).toHaveLength(before);
+    expect(f.git.created).toBe(0);
+    expect(f.sessions.sent).toEqual([]);
+    // The valid call still stages and records exactly one file on the named board.
+    const created = await f.run('create_card', common, f.callingSessionId) as { id: string; boardId: string };
+    expect(stored).toHaveBeenCalledTimes(1);
+    expect(f.store.requireTask(created.id).attachments).toHaveLength(1);
+    expect(f.store.requireTask(created.id).boardId).toBe(f.destinationBoardId);
   });
 
   it('creates exactly one card on the named board and returns its receipt while the first start is pending', async () => {

@@ -56,8 +56,11 @@ export function relationTools(app: KanbanApp): ToolDefinition[] {
         items: { type: 'string' },
       },
     }, async (args) => {
-      const relationIds = [...new Set(args.relation_ids)];
-      assertBoundedCount(relationIds, 'relation ID');
+      // The declared limit bounds what the caller submitted, not what survives
+      // de-duplication, so a repeated identifier cannot carry a batch past it.
+      const submitted = args.relation_ids;
+      assertBoundedCount(submitted, 'relation ID');
+      const relationIds = [...new Set(submitted)];
       const owners = app.hubs.relationOwners(relationIds);
       const unknown = relationIds.filter(relationId => !owners.has(relationId));
       invariant(unknown.length === 0, 'RELATION_NOT_FOUND', 'A relation does not exist: ' + unknown.join(', ') + '.');
