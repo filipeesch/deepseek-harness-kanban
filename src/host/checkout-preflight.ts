@@ -32,11 +32,13 @@ export interface CheckoutPreflightInput {
 
 /**
  * The one authoritative checkout preflight. It reaches every refusal a
- * destructive operation needs — checkout sharing, another task's active
- * operation, and local changes still requiring consent — in a single pass, and
- * returns the plan the removal executes. The sharing refusal is evaluated again
- * immediately before removal by the removal step itself, because the host may
- * report a new user of the checkout at any point.
+ * destructive operation needs — checkout sharing for worktree-only removal,
+ * another task's active operation, and local changes still requiring consent — in
+ * a single pass, and returns the plan the removal executes. Card deletion removes
+ * only a checkout Kanban created and does not treat another task or a native
+ * session as a veto, so it decides no sharing refusal. The removal step repeats
+ * the sharing refusal for worktree-only removal immediately before removal,
+ * because the host may report a new user of the checkout at any point.
  */
 export class CheckoutPreflight {
   constructor(private readonly dependencies: CheckoutPreflightDependencies) {}
@@ -48,8 +50,13 @@ export class CheckoutPreflight {
       : { directoryTarget: isGitProject(project) ? await this.dependencies.git.projectDirectory(project) : undefined, checkout: 'remove' as const };
     if (!task.worktree || disposition.checkout !== 'remove') return disposition;
     const target = request.expectedWorktreePath ?? task.worktree.path;
-    if (request.force === true) await this.assertNoForeignOperation(task.id, target);
-    await this.dependencies.sharing.assertExclusive(task.id, target, { force: request.force === true });
+    // Card deletion does not consult other bindings or foreign sessions: the owner
+    // accepted that their references may point at the removed checkout. Worktree-only
+    // removal keeps its sharing refusal and its consented force.
+    if (request.kind === 'remove') {
+      if (request.force === true) await this.assertNoForeignOperation(task.id, target);
+      await this.dependencies.sharing.assertExclusive(task.id, target, { force: request.force === true });
+    }
     // Without resolved repository facts the removal cannot be proven safe here, so
     // the plan retires it: the checkout is retained rather than removed.
     if (input.repository === undefined) return disposition;

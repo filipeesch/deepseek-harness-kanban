@@ -57,6 +57,7 @@ export const GROUP_ORDER: readonly NoticeGroup[] = ['failure', 'relocation', 'op
 
 /** The reasons a deletion keeps a checkout, as the retained group states them. */
 const RETAINED_REASONS: Record<RetainedCheckout['reason'], string> = {
+  external: ' because it was attached externally and is left untouched.',
   folder: ' because the project is not Git-managed.',
   unresolved: ' because its project path or Git root could not be resolved.',
 };

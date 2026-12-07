@@ -185,11 +185,16 @@ describe('WorktreeCoordinator', () => {
     expect(f.store.snapshot().tasks[0]!.worktree).toBeNull();
   });
 
-  it('protects canonical aliases shared by another task', async () => {
+  it('deletes a checkout another task aliases and leaves that binding untouched', async () => {
     const f = await setup(); await create(f); const alias = path.join(f.root, 'tree-alias'); await symlink(f.tree, alias);
     f.store.state.tasks.push({ ...structuredClone(f.store.state.tasks[0]!), id: 'other', sessionIds: [], worktree: { ...f.store.state.tasks[0]!.worktree!, path: alias } });
-    await expect(f.coordinator.request('task', { kind: 'delete', discardChanges: true })).rejects.toMatchObject({ code: 'SHARED_WORKTREE' });
-    expect(f.store.snapshot().tasks).toHaveLength(2); expect((await stat(f.tree)).isDirectory()).toBe(true);
+    await f.coordinator.request('task', { kind: 'delete', discardChanges: true });
+    const other = f.store.snapshot().tasks[0]!;
+    expect(f.store.snapshot().tasks).toHaveLength(1);
+    expect(other.id).toBe('other');
+    expect(other.worktree).toMatchObject({ path: alias, status: 'ready' });
+    expect(other.worktree?.error).toBeUndefined();
+    await expect(stat(f.tree)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('deletes a task without a worktree without deleting base project or Git root', async () => {
@@ -607,15 +612,19 @@ describe('task lineage and destructive sharing', () => {
     expect(f.store.snapshot().tasks).toEqual([]);
   });
 
-  it('still blocks a fork outside the task lineage', async () => {
+  it('deletes despite a fork outside the task lineage without moving or archiving it', async () => {
     const f = await setup(); await create(f);
+    f.sessions.setCalls.length = 0;
     const target = path.join(f.tree, 'packages/api');
     f.sessions.dirs.set('peer', target);
     f.sessions.lineage.set('peer', { parentSessionId: 'a' });
-    await expect(f.coordinator.request('task', { kind: 'delete', discardChanges: false })).rejects.toMatchObject({ code: 'SHARED_WORKTREE' });
-    expect(f.store.snapshot().tasks).toHaveLength(1);
-    expect(f.sessions.archiveCalls).toEqual([]);
-    expect((await stat(f.tree)).isDirectory()).toBe(true);
+    await f.coordinator.request('task', { kind: 'delete', discardChanges: false });
+    expect(f.store.snapshot().tasks).toEqual([]);
+    expect(f.sessions.archiveCalls).toEqual(['a', 'b']);
+    expect(f.sessions.archiveCalls).not.toContain('peer');
+    expect(f.sessions.setCalls.map(call => call.id)).toEqual(['a', 'b']);
+    expect(f.sessions.dirs.get('peer')).toBe(target);
+    await expect(stat(f.tree)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('treats an adopted fork as owned and archives it with the task', async () => {
@@ -630,13 +639,18 @@ describe('task lineage and destructive sharing', () => {
     await expect(stat(f.tree)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it('still blocks a foreign native session outside the task lineage', async () => {
+  it('deletes despite a foreign native session without moving or archiving it', async () => {
     const f = await setup(); await create(f);
-    f.sessions.seedSubagent('outside-parent', 'peer', path.join(f.tree, 'packages/api'));
-    await expect(f.coordinator.request('task', { kind: 'delete', discardChanges: false })).rejects.toMatchObject({ code: 'SHARED_WORKTREE' });
-    expect(f.store.snapshot().tasks).toHaveLength(1);
-    expect(f.sessions.archiveCalls).toEqual([]);
-    expect((await stat(f.tree)).isDirectory()).toBe(true);
+    f.sessions.setCalls.length = 0;
+    const target = path.join(f.tree, 'packages/api');
+    f.sessions.seedSubagent('outside-parent', 'peer', target);
+    await f.coordinator.request('task', { kind: 'delete', discardChanges: false });
+    expect(f.store.snapshot().tasks).toEqual([]);
+    expect(f.sessions.archiveCalls).toEqual(['a', 'b']);
+    expect(f.sessions.archiveCalls).not.toContain('peer');
+    expect(f.sessions.setCalls.map(call => call.id)).toEqual(['a', 'b']);
+    expect(f.sessions.dirs.get('peer')).toBe(target);
+    await expect(stat(f.tree)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('removes an already-absent worktree registration and still deletes the task', async () => {
@@ -649,14 +663,21 @@ describe('task lineage and destructive sharing', () => {
     expect((await git(f.project.gitRootPath, ['show-ref', '--verify', 'refs/heads/feature'])).exitCode).toBe(0);
   });
 
-  it('deletes a task with an externally attached worktree and keeps its branch', async () => {
+  it('deletes a task with an externally attached worktree and leaves the checkout on disk', async () => {
     const f = await setup();
     await f.adapter.create(f.project, { mode: 'new', path: f.tree, branchName: 'external' }, []);
     await f.coordinator.request('task', { kind: 'attach', path: f.tree });
-    await f.coordinator.request('task', { kind: 'delete', discardChanges: false });
+    f.sessions.setCalls.length = 0; f.sessions.archiveCalls.length = 0;
+    const retained: Array<{ path: string; reason: string }> = [];
+    const coordinator = new WorktreeCoordinator(f.store, f.sessions, f.adapter, { onCheckoutRetained: (_task, _project, retainedPath, reason) => { retained.push({ path: retainedPath, reason }); } });
+    await coordinator.request('task', { kind: 'delete', discardChanges: false });
     expect(f.store.snapshot().tasks).toEqual([]);
     expect(f.sessions.archiveCalls).toEqual(['a', 'b']);
-    await expect(stat(f.tree)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await stat(f.tree)).isDirectory()).toBe(true);
+    // The attached checkout needs no repository probe, dirty read, or directory return.
+    expect(f.executor.calls.some(args => args.includes('remove'))).toBe(false);
+    expect(f.sessions.setCalls).toEqual([]);
+    expect(retained).toEqual([{ path: f.tree, reason: 'external' }]);
     expect((await git(f.project.gitRootPath, ['show-ref', '--verify', 'refs/heads/external'])).exitCode).toBe(0);
   });
 

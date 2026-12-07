@@ -81,6 +81,19 @@ describe('the deletion preview', () => {
     expect(preview.checkout).toMatchObject({ plainFolder: true, owned: false, localChanges: 'not-applicable' });
   });
 
+  it('reports an attached checkout as retained with no discard consent', async () => {
+    const task = card({ worktree: { path: '/trees/app', branch: 'task/a', owned: false, status: 'ready' } });
+    const hub = hubWith([task]);
+    const preview = await previewDeletion({
+      hub, task, project: gitProject,
+      resolveTarget: () => resolveDeletionTarget({ task, project: gitProject, git: { projectDirectory: async () => { throw new Error('Git must not be read'); } } }),
+      git: gitPort(new Error('Git must not be read')),
+    });
+    expect(preview.checkout).toEqual({
+      path: '/trees/app', branch: 'task/a', owned: false, branchKept: true, plainFolder: false, retainedReason: 'external', disposition: 'retain', localChanges: 'not-applicable',
+    });
+  });
+
   it('reports local changes as unavailable when the read fails', async () => {
     const task = card({ worktree: { path: '/trees/app', branch: 'task/a', owned: true, status: 'ready' } });
     const hub = hubWith([task]);

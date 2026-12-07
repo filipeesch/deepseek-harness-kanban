@@ -5,6 +5,7 @@ import type { ContextOperation, GitProject, HubState, Project, RetainedCheckoutR
 import { canonicalPath, containsPath } from './git.js';
 import { CheckoutPreflight, type DestructiveRequest } from './checkout-preflight.js';
 import { CheckoutRemoval } from './checkout-removal.js';
+import { checkoutSettled } from './context-operation-admission.js';
 import type { ConversationProbe } from './conversation-probe.js';
 import type { DestructiveJournal } from './destructive-journal.js';
 import type { WorktreeBinding } from './hub-repository.js';
@@ -117,8 +118,12 @@ export class DestructiveExecution {
     const operation = this.operation(taskId, operationId);
     const request = operation.request as DestructiveRequest;
     // The confirmed target is revalidated against the current binding before any
-    // removal, so a binding changed after admission fails instead of removing it.
-    if (request.expectedWorktreePath !== undefined) {
+    // removal, so a binding changed after admission fails instead of removing it. A
+    // journal that already settled its checkout holds the expected cleared binding,
+    // and a resumed pass continues only its remaining steps: no Git is replayed, no
+    // discard is granted, and a newly bound checkout still fails this comparison.
+    const settledCheckout = checkoutSettled(operation, task);
+    if (request.expectedWorktreePath !== undefined && !settledCheckout) {
       const actual = task.worktree?.path ?? null;
       if (request.expectedWorktreePath !== actual) throw new KanbanError('WORKTREE_CHANGED', 'The worktree changed since this confirmation was displayed.', { expectedWorktreePath: request.expectedWorktreePath, actualWorktreePath: actual });
     }
@@ -134,7 +139,11 @@ export class DestructiveExecution {
 
     const journal = this.scoped(taskId);
     const preflight = new CheckoutPreflight({ git: this.git, sharing: this.sharing, index: this.index });
-    const needsCheckout = task.worktree !== null && !operation.gitCompleted;
+    // A deletion removes only a checkout Kanban created. An attached checkout is
+    // retained by the plan, so the repository probe, working-tree read, and base
+    // directory resolution are skipped for it instead of paid for and discarded.
+    const ownsCheckout = task.worktree !== null && (request.kind === 'remove' || task.worktree.owned);
+    const needsCheckout = ownsCheckout && !operation.gitCompleted;
     const repository = needsCheckout && gitProject !== undefined ? await this.resolvableRepository(gitProject, task.sessionIds, pass) : undefined;
     const plan = await preflight.plan({ task, project, request, ...(repository === undefined ? {} : { repository }) });
 
@@ -149,7 +158,8 @@ export class DestructiveExecution {
     let archivedInTeardown = false;
     const removable = !operation.gitCompleted && plan.checkout === 'remove' && gitProject !== undefined && task.worktree !== null && repository !== undefined;
     if (!operation.gitCompleted && !removable) {
-      // A deletion tolerates a context it cannot verify; the checkout stays on disk.
+      // A deletion retains an attached checkout by provenance, and tolerates a
+      // context it cannot verify; either way the directory stays on disk.
       await this.update(taskId, operationId, (draft, current) => {
         if (plan.checkout === 'retain' && plan.retainedPath !== undefined) {
           current.retainedCheckoutPath = plan.retainedPath;
@@ -171,8 +181,8 @@ export class DestructiveExecution {
       if (await this.settle(taskId, operationId, outcome) === 'waiting') return 'waiting';
     }
 
-    const target = operation.targetPath;
     if (request.kind === 'remove') {
+      const target = operation.targetPath;
       if (request.force === true && checkoutRemoved && target !== undefined) await this.markAffectedBindings(taskId, target);
       const settledAt = this.now();
       await this.update(taskId, operationId, (draft, current) => {
@@ -191,11 +201,9 @@ export class DestructiveExecution {
     const deleted = this.host.read(taskId);
     const settled = deleted.task.operation!;
     const retainedPath = settled.retainedCheckoutPath;
-    // A checkout recorded as retained was never removed, so it cannot count as removed
-    // on a resumed execution either.
-    const removedCheckout = checkoutRemoved || (settled.gitCompleted && settled.targetPath !== undefined && retainedPath === undefined && gitProject !== undefined);
-    const affected = request.force === true && removedCheckout && target !== undefined ? await this.affectedBindings(taskId, target) : [];
-    if (affected.length > 0 && target !== undefined) await this.markAffectedBindings(taskId, target, affected);
+    // Card deletion never rewrites another task's binding, including when a legacy
+    // journal carries a force flag it can no longer act on: those references are the
+    // owner-accepted stale state, not a cleanup this path performs.
     await this.store.transactTask(taskId, state => {
       if (requireTask(state, taskId).operation?.id !== operationId) throw new KanbanError('OPERATION_CHANGED', 'The deletion operation changed.');
       // The cascade removes the card, its notes, and every relation that names it in this

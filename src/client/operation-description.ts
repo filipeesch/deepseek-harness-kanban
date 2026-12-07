@@ -94,6 +94,22 @@ function checkoutFact(operation: ContextOperation): OperationFact | undefined {
   return value === undefined ? undefined : { label: 'Checkout', value };
 }
 
+/**
+ * What the checkout step did. A retained directory is named for the reason it
+ * stayed, so a deletion never reports an attached or unverifiable checkout as
+ * removed.
+ */
+function checkoutOutcomeValue(operation: ContextOperation): string {
+  if (operation.retainedCheckoutPath !== undefined) {
+    switch (operation.retainedCheckoutReason) {
+      case 'external': return 'Retained (attached externally)';
+      case 'folder': return 'Retained (project not Git-managed)';
+      default: return 'Retained (project path or Git root unresolved)';
+    }
+  }
+  return operation.gitCompleted ? 'Removed' : 'Not completed';
+}
+
 /** Whether the failed creation left a checkout the discard may remove. */
 function incompleteCheckout(operation: ContextOperation): boolean {
   if (operation.request.kind !== 'create' || operation.phase !== 'failed') return false;
@@ -144,7 +160,7 @@ export function describeOperation(task: Task, operation: ContextOperation): Oper
     facts.push({ label: 'Target', value: target });
   }
   if (operation.request.kind === 'remove' || operation.request.kind === 'delete') {
-    facts.push({ label: 'Checkout', value: operation.gitCompleted ? 'Removed' : 'Not completed' });
+    facts.push({ label: 'Checkout', value: checkoutOutcomeValue(operation) });
   }
   const checkout = checkoutFact(operation);
   if (checkout !== undefined) facts.push(checkout);
@@ -162,7 +178,8 @@ export function describeOperation(task: Task, operation: ContextOperation): Oper
     facts,
     retry: operation.phase === 'queued' || operation.phase === 'waiting' || failed,
     return: failed && operation.request.kind !== 'return' && !archivingStarted(operation),
-    force: failed && (operation.request.kind === 'delete' || operation.request.kind === 'remove') && operation.error?.code === 'SHARED_WORKTREE',
+    // Only worktree-only removal can fail on sharing, so only it offers force.
+    force: failed && operation.request.kind === 'remove' && operation.error?.code === 'SHARED_WORKTREE',
     discard: incompleteCheckout(operation),
     cancel: operation.phase === 'git' || operation.phase === 'removing',
     retryLabel: operation.request.kind === 'delete' ? 'Retry deletion' : 'Retry ' + label.toLowerCase(),

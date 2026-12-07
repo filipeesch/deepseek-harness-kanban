@@ -674,7 +674,7 @@ export type LocalDriveResult =
   | { action: 'roots'; discovery: DriveDiscoveryView }
   | { action: 'list'; page: DriveBrowseView };
 /** Why a deletion kept a checkout on disk. */
-export type RetainedCheckoutReason = 'folder' | 'unresolved';
+export type RetainedCheckoutReason = 'folder' | 'unresolved' | 'external';
 /** A checkout left on disk because a deletion kept it. */
 export interface RetainedCheckout { path: string; projectId: string; taskTitle: string; reason: RetainedCheckoutReason }
 /**

@@ -1475,7 +1475,7 @@ The tool SHALL admit the deletion through the same confirmed deletion command th
 
 The tool SHALL honor cancellation of its own call until the deletion journal is handed to storage, and SHALL NOT honor it afterwards: a storage write that has begun cannot be called back, so that handoff is the point of no return. The check SHALL run before the command side effects, and again inside the transaction that writes the journal, which is the first moment after the repository write queue; a call cancelled while either queue is busy SHALL be refused with nothing recorded. A card SHALL NOT lose its pending transition without the journal that replaces it: the removal SHALL happen in the same write that records the journal. An admitted deletion SHALL always finish or fail through its own recovery surfaces.
 
-The tool SHALL NOT stop a running conversation, SHALL NOT discard local worktree changes, SHALL NOT bypass any existing deletion refusal, and SHALL refuse a card that still holds a native scripted execution lease: it SHALL check that ownership read-only, without stopping or reclaiming anything, and in both cases SHALL direct the person to interface recovery — when the lease is present, and when its record is unreadable so that no lease can be ruled out. That check SHALL read the lease from the host's execution storage itself, independently of whether an execution runtime is currently attached, because a lease outlives the host that wrote it; a host that mounts scripted execution without that reader SHALL be refused at composition rather than admit a deletion it cannot verify. A queued preflight failure, including local changes that require consent, SHALL be recorded on the card operation and reported through the existing recovery surfaces rather than as a tool-level error. The tool SHALL NOT re-admit a recorded deletion that failed, because that journal may carry force or discard consent the person gave in the interface: such a call SHALL be refused with an actionable problem that directs the person to interface recovery, and the recorded journal and its checkout SHALL be left untouched. A refusal raised before admission SHALL be reported as an actionable problem with no operation recorded.
+The tool SHALL NOT stop a running conversation, SHALL NOT discard local worktree changes, SHALL NOT bypass applicable deletion refusals, and SHALL refuse a card that still holds a native scripted execution lease: it SHALL check that ownership read-only, without stopping or reclaiming anything, and in both cases SHALL direct the person to interface recovery — when the lease is present, and when its record is unreadable so that no lease can be ruled out. That check SHALL read the lease from the host's execution storage itself, independently of whether an execution runtime is currently attached, because a lease outlives the host that wrote it; a host that mounts scripted execution without that reader SHALL be refused at composition rather than admit a deletion it cannot verify. A queued preflight failure, including local changes that require consent, SHALL be recorded on the card operation and reported through the existing recovery surfaces rather than as a tool-level error. The tool SHALL NOT re-admit a recorded deletion that failed, because that journal may carry discard consent or a legacy force flag the person gave in the interface: such a call SHALL be refused with an actionable problem that directs the person to interface recovery, and the recorded journal and its checkout SHALL be left untouched. A refusal raised before admission SHALL be reported as an actionable problem with no operation recorded.
 #### Scenario: Delete a card in the calling conversation Hub
 
 - **WHEN** the user asks an agent in a task conversation to delete another card of the same Hub and the agent invokes `delete_card` for that card with confirmation
@@ -1508,7 +1508,7 @@ The tool SHALL NOT stop a running conversation, SHALL NOT discard local worktree
 
 #### Scenario: Report local changes without discarding them
 
-- **WHEN** the target card has a worktree with local changes and the tool is invoked
+- **WHEN** the target card has a removable Kanban-created worktree with local changes and the tool is invoked
 - **THEN** the consequence summary reports that local changes require a separate discard confirmation
 - **AND** the admitted deletion does not discard them, and the queued preflight records the applicable failure on the card
 
@@ -1589,6 +1589,12 @@ The tool SHALL NOT stop a running conversation, SHALL NOT discard local worktree
 - **WHEN** the tool parameter surface is read
 - **THEN** it contains no parameter that discards local changes and no parameter that forces a shared checkout removal
 - **AND** neither recovery is reachable through this tool
+
+#### Scenario: Report an externally attached checkout as retained
+
+- **WHEN** the target card is bound to an externally attached checkout
+- **THEN** the consequence summary reports that the checkout stays on disk and that discard consent is not applicable
+- **AND** the deletion archives the card's conversations and removes the card without removing the checkout or changing its local files
 
 ### Requirement: Transition discovery reports what each stage is
 

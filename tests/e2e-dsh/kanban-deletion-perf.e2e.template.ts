@@ -5,11 +5,12 @@
 // describe the deletion path rather than a page. Evidence is written under the
 // ignored .verification/ directory; nothing here is committed as a run result.
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { it, onTestFinished } from 'vitest';
+import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session';
 import { launchWebScaffold } from './scaffold.ts';
 
 const ROOT = process.env.KANBAN_ROOT!;
@@ -17,15 +18,18 @@ const exec = promisify(execFile);
 const LABEL = process.env.KANBAN_PERF_LABEL ?? 'unlabelled';
 const REPORT_DIR = process.env.KANBAN_PERF_REPORT_DIR ?? join(ROOT, '.verification/deletion-perf');
 const REPEATS = Number(process.env.KANBAN_PERF_REPEATS ?? '3');
-const BATCH = Number(process.env.KANBAN_PERF_BATCH ?? '4');
+const BATCH = Number(process.env.KANBAN_PERF_BATCH ?? '2');
 const INVENTORY = Number(process.env.KANBAN_PERF_INVENTORY ?? '32');
-// Cold sessions whose recorded directory is gone: the ownership scan must read those
-// exactly, which is the expensive branch a production profile carries.
+// Sessions whose recorded directory does not exist. The ownership scan must read
+// those exactly, which is the expensive branch a production profile carries.
 const STALE = Number(process.env.KANBAN_PERF_STALE ?? '8');
 const RETAINED = Number(process.env.KANBAN_PERF_RETAINED ?? '4');
+// One unmeasured deletion warms the profile before the first measured block. Both
+// builds run the same warm-up order so the first block is not paying boot costs.
+const WARMUP = Number(process.env.KANBAN_PERF_WARMUP ?? '1');
 const POLL_MS = Number(process.env.KANBAN_PERF_POLL_MS ?? '15');
 const BUILD = process.env.KANBAN_PERF_BUILD ?? 'unlabelled';
-const TIMEOUT_MS = 180_000;
+const TIMEOUT_MS = 900_000;
 
 function unwrap(result: any): any {
   if (!result.ok) throw new Error(result.error.code + ': ' + result.error.message);
@@ -46,12 +50,16 @@ interface WorkloadMeasurement {
   repeat: number;
   completionMs: number;
   settleMs: number;
+  /** Exact native reads of the dead-path inventory during this workload. */
+  exactColdReads: number;
+  /** Native session-catalog listings during this workload. */
+  catalogLists: number;
   cards: CardMeasurement[];
 }
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
-it('measures individual and same-repository batch deletion in a seeded profile', { timeout: 600_000 }, async () => {
+it('measures individual and same-repository batch deletion in a seeded profile', { timeout: 1800_000 }, async () => {
   const fixture = await mkdtemp(join(tmpdir(), 'kanban-deletion-perf-'));
   const overlay = join(fixture, 'native-test-policy.yaml');
   // Explicit deployment policy for this disposable world, not script escalation.
@@ -93,22 +101,46 @@ it('measures individual and same-repository batch deletion in a seeded profile',
   await command({ type: 'project.save', hubId, project: { name: 'Perf lane', projectPath: repository, gitRootPath: repository, projectKey: 'perf-lane' } });
   const projectId = (await snapshot()).state.hubs[0].projects[0].id;
 
-  // Unrelated conversation inventory: every one of these is listed by the host
-  // and appears in the native workspace registry the deletion preflight scans.
-  for (let index = 0; index < INVENTORY; index += 1) {
-    const directory = join(fixture, 'inventory', 'agent-' + index);
-    await mkdir(directory, { recursive: true });
-    await scaffold.ctx.sessionController.create({ cwd: directory });
-  }
+  // A persisted-only inventory: the host lists these sessions but never loads them
+  // into a live agent. The dead-path half keeps a recorded directory that does not
+  // exist, so resolving it fails and the ownership scan falls back to an exact read.
+  const paths = { present: join(fixture, 'present'), missing: join(fixture, 'missing') };
+  await mkdir(paths.present);
+  const seed = async (count: number, cwd: string, prefix: string) => {
+    for (let index = 0; index < count; index += 1) {
+      const handle = await scaffold.ctx.sessionPersistence.create({ version: SESSION_FORMAT_VERSION, id: (prefix + '-' + index) as never, cwd, createdAt: Date.now() - 60000, isSeeded: false, delegationDepth: 0 });
+      await handle.append([{ seq: 0, type: 'working-directory/change', time: Date.now(), data: { cwd } }] as never);
+      await handle.close();
+    }
+  };
+  await seed(INVENTORY, paths.present, 'present');
+  await seed(STALE, paths.missing, 'missing');
+  const list = await scaffold.ctx.sessionController.list({}, AbortSignal.timeout(60000));
+  const ids = list.items.map(item => String(item.sessionId));
+  const cold = ids.filter(id => id.startsWith('missing-') || id.startsWith('present-'));
+  if (cold.length !== INVENTORY + STALE || cold.some(id => scaffold.ctx.sessions.get(id as never))) throw new Error('Invalid detached fixture: ' + cold.length);
+  // The inventory is only a baseline if the host actually lists every fixture.
+  if (list.items.length < INVENTORY + STALE) throw new Error('The host listed ' + list.items.length + ' sessions; the fixture needs ' + (INVENTORY + STALE) + '.');
 
-  // Stale inventory: the session exists and keeps its recorded directory in the
-  // registry, but the directory itself is gone, so the scan cannot resolve it cheaply.
-  for (let index = 0; index < STALE; index += 1) {
-    const directory = join(fixture, 'stale', 'agent-' + index);
-    await mkdir(directory, { recursive: true });
-    await scaffold.ctx.sessionController.create({ cwd: directory });
-    await rm(directory, { recursive: true, force: true });
-  }
+  // Count the exact reads and catalog listings a deletion spends. A sharing scan
+  // lists the catalog and reads each dead-path session exactly; a deletion that
+  // decides no sharing refusal must spend neither.
+  const controllerPort = scaffold.ctx.sessionController;
+  const exact = controllerPort.projections.bind(controllerPort);
+  const listing = controllerPort.list.bind(controllerPort);
+  const timing = { exact: 0, exactMs: 0, lists: 0, listMs: 0 };
+  controllerPort.projections = async (request, signal) => {
+    const measured = String(request.sessionId).startsWith('missing-');
+    const start = performance.now();
+    try { return await exact(request, signal); }
+    finally { if (measured) { timing.exact += 1; timing.exactMs += performance.now() - start; } }
+  };
+  controllerPort.list = async (request, signal) => {
+    const start = performance.now();
+    try { return await listing(request, signal); }
+    finally { timing.lists += 1; timing.listMs += performance.now() - start; }
+  };
+  const counters = () => ({ exact: timing.exact, lists: timing.lists });
 
   let nextTitle = 0;
   /** Create a task with a clean, unshared worktree and one retained conversation. */
@@ -143,6 +175,7 @@ it('measures individual and same-repository batch deletion in a seeded profile',
   ): Promise<WorkloadMeasurement> => {
     const records = new Map<string, CardMeasurement>();
     for (const card of cards) records.set(card.taskId, { taskId: card.taskId, issuedMs: 0, firstCheckingMs: null, leftCheckingMs: null, removalMs: null, phases: [] });
+    const before = counters();
     const startedAt = performance.now();
     const mark = (taskId: string): void => { const record = records.get(taskId); if (record !== undefined) record.issuedMs = performance.now() - startedAt; };
     const lastPhase = new Map<string, string>();
@@ -170,13 +203,24 @@ it('measures individual and same-repository batch deletion in a seeded profile',
     // Command settlement is recorded separately from the user-visible disappearance.
     const settleMs = performance.now() - startedAt;
     await polling;
+    const after = counters();
     const gone = [...records.values()].map(record => record.removalMs ?? 0);
-    return { workload, repeat, completionMs: Math.max(...gone), settleMs, cards: [...records.values()] };
+    return { workload, repeat, completionMs: Math.max(...gone), settleMs, exactColdReads: after.exact - before.exact, catalogLists: after.lists - before.lists, cards: [...records.values()] };
   };
 
   // A handful of unrelated cards keep worktree bindings and conversations in the
   // profile while the measured cards are deleted.
   for (let index = 0; index < RETAINED; index += 1) await createCard();
+
+  const warmups: number[] = [];
+  for (let index = 0; index < WARMUP; index += 1) {
+    const card = await createCard();
+    const measured = await measure('individual', 0, [card], async mark => {
+      mark(card.taskId);
+      await command({ type: 'task.delete', hubId, taskId: card.taskId, confirmed: true, expectedWorktreePath: card.path });
+    });
+    warmups.push(Math.round(measured.completionMs));
+  }
 
   const workloads: WorkloadMeasurement[] = [];
   for (let repeat = 1; repeat <= REPEATS; repeat += 1) {
@@ -209,7 +253,6 @@ it('measures individual and same-repository batch deletion in a seeded profile',
     // before its own preflight starts.
     const queue = entry.cards.map(card => card.firstCheckingMs === null ? null : card.firstCheckingMs - card.issuedMs).filter((value): value is number => value !== null);
     const median = (values: number[]) => { const sorted = [...values].sort((a, b) => a - b); return sorted.length === 0 ? null : sorted[Math.floor(sorted.length / 2)]!; };
-    const rounded = (values: number[]) => values.length === 0 ? null : Math.round(median(values)!);
     return {
       workload: entry.workload, repeat: entry.repeat,
       completionMs: Math.round(entry.completionMs),
@@ -219,13 +262,15 @@ it('measures individual and same-repository batch deletion in a seeded profile',
       lastQueueMs: queue.length === 0 ? null : Math.round(Math.max(...queue)),
       medianRemovalMs: Math.round(median(removal)!),
       lastRemovalMs: Math.round(Math.max(...removal)),
+      exactColdReads: entry.exactColdReads,
+      catalogLists: entry.catalogLists,
     };
   });
 
   await mkdir(REPORT_DIR, { recursive: true });
   const report = {
     label: LABEL, build: BUILD, node: process.version, inventory: INVENTORY, retainedCards: RETAINED, repeats: REPEATS, batchSize: BATCH, pollMs: POLL_MS,
-    staleSessions: STALE, workloads, summary,
+    staleSessions: STALE, verified: { listedSessions: list.items.length, detachedSessions: cold.length, deadPathSessions: STALE }, warmupMs: warmups, workloads, summary,
   };
   await writeFile(join(REPORT_DIR, LABEL + '.json'), JSON.stringify(report, null, 2) + '\n');
   console.log('deletion-perf ' + LABEL + ': ' + JSON.stringify(summary));

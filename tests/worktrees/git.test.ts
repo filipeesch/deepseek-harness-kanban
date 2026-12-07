@@ -47,15 +47,35 @@ describe('GitAdapter through the injected executor', () => {
     await expect(adapter.inspect(f.project, path.join(f.tree, 'packages/api'), [])).rejects.toMatchObject({ code: 'WORKTREE_ROOT_REQUIRED' });
   });
 
-  it('requires separate discard consent for tracked and untracked changes', async () => {
+  it('requires separate discard consent for staged, unstaged, and untracked changes', async () => {
     const f = await fixture(); const adapter = new GitAdapter(new LocalExecutor());
     await adapter.create(f.project, { mode: 'new', path: f.tree, branchName: 'dirty' }, []);
     await writeFile(path.join(f.tree, 'packages/api/app.txt'), 'modified');
     await writeFile(path.join(f.tree, 'untracked.txt'), 'new');
+    // Staging the tracked modification must not change the consent requirement.
+    await gitOk(f.tree, ['add', 'packages/api/app.txt']);
+    expect(await adapter.localChanges(f.project, f.tree, [])).toBe(true);
     await expect(adapter.remove(f.project, f.tree, false, [])).rejects.toMatchObject({ code: 'DISCARD_REQUIRED' });
     expect((await stat(f.tree)).isDirectory()).toBe(true);
     await adapter.remove(f.project, f.tree, true, []);
     expect((await git(f.project.gitRootPath, ['show-ref', '--verify', 'refs/heads/dirty'])).exitCode).toBe(0);
+  });
+
+  it('treats ignored-only files as clean and never forces without consent', async () => {
+    const f = await fixture(); const executor = new LocalExecutor(); const adapter = new GitAdapter(executor);
+    // A committed ignore rule in the base project makes the generated file ignored
+    // in the new worktree, which is created from that same branch.
+    await writeFile(path.join(f.project.gitRootPath, '.gitignore'), 'build/' + String.fromCharCode(10));
+    await gitOk(f.project.gitRootPath, ['add', '.gitignore']);
+    await gitOk(f.project.gitRootPath, ['commit', '-m', 'Ignore build output']);
+    await adapter.create(f.project, { mode: 'new', path: f.tree, branchName: 'ignored' }, []);
+    await mkdir(path.join(f.tree, 'build'), { recursive: true });
+    await writeFile(path.join(f.tree, 'build', 'output.txt'), 'generated');
+    expect(await adapter.localChanges(f.project, f.tree, [])).toBe(false);
+    executor.calls.length = 0;
+    await adapter.remove(f.project, f.tree, false, []);
+    expect(executor.calls.some(args => args.includes('remove') && args.includes('--force'))).toBe(false);
+    await expect(stat(f.tree)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('never removes the base path, Git root, their ancestors, or a symlink alias', async () => {

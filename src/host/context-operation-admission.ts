@@ -1,5 +1,5 @@
 import { KanbanError, invariant } from '../shared/errors.js';
-import type { OperationRequest, Project, Task } from '../shared/types.js';
+import type { ContextOperation, OperationRequest, Project, Task } from '../shared/types.js';
 import type { OperationJournal } from './operation-journal.js';
 import { repositoryLane } from './repository-lane.js';
 
@@ -18,6 +18,19 @@ export interface BackgroundOperationJob {
 /** The one persisted-binding comparison shared by admission and the command path. */
 export function bindingMatches(task: Task, expectedWorktreePath: string | null): boolean {
   return (task.worktree?.path ?? null) === expectedWorktreePath;
+}
+
+/**
+ * Whether the journal itself already completed the checkout step and cleared the
+ * binding: it removed the checkout, or it retained an attached or unverifiable one.
+ * Resuming that journal repeats only its remaining archive and removal steps, so the
+ * cleared binding is the expected state rather than a moved target. A journal that
+ * has not settled its checkout keeps the strict comparison, and a checkout newly
+ * bound by another operation is a real change even when a legacy journal records the
+ * Git step as done.
+ */
+export function checkoutSettled(operation: ContextOperation, task: Task): boolean {
+  return operation.gitCompleted && task.worktree === null;
 }
 
 /**
@@ -52,7 +65,9 @@ export class ContextOperationAdmission {
     invariant(task.pendingTransition?.status !== 'sending', 'EXECUTION_ADMISSION_PENDING', 'Wait until native prompt admission completes.');
     if (operation.request.kind === 'remove' || operation.request.kind === 'delete') {
       const expected = operation.request.expectedWorktreePath;
-      if (expected !== undefined && !bindingMatches(task, expected)) {
+      // A journal that settled its checkout already cleared the binding before its
+      // archive finished; admitting it continues only the remaining work.
+      if (expected !== undefined && !bindingMatches(task, expected) && !checkoutSettled(operation, task)) {
         throw new KanbanError('WORKTREE_CHANGED', 'The worktree changed since this confirmation was displayed.', { expectedWorktreePath: expected, actualWorktreePath: task.worktree?.path ?? null });
       }
     }

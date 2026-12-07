@@ -217,17 +217,12 @@ describe('bounded integrated product walkthrough', () => {
     await f.app.worktrees.settle();
     expect(f.app.store.requireTask(t.id).operation).toMatchObject({ phase: 'failed', error: { code: 'DISCARD_REQUIRED' } });
     expect(f.executor.removals).toEqual([]); expect((await stat(f.tree)).isDirectory()).toBe(true);
+    // Checkout sharing is not a deletion gate any more: an unavailable session catalog
+    // cannot stop the deletion of the task's own Kanban-created checkout.
     const unavailable = vi.spyOn(f.sessions, 'topology').mockRejectedValue(new KanbanError('SESSION_CONTEXT_UNAVAILABLE', 'Synthetic public directory catalog unavailable.'));
     await f.app.command({ type: 'task.delete', taskId: t.id, confirmed: true, expectedWorktreePath: f.tree, discardChanges: true });
     await f.app.worktrees.settle();
-    expect(f.app.store.requireTask(t.id).operation).toMatchObject({ phase: 'failed', error: { code: 'SESSION_CONTEXT_UNAVAILABLE' } });
-    expect(f.app.store.requireTask(t.id).sessionIds).toEqual([t.a, t.b, c]);
-    expect(f.app.store.snapshot().notes).toEqual([note]);
-    expect(f.executor.removals).toEqual([]); expect(f.sessions.archived).toEqual([]);
-    expect((await stat(f.tree)).isDirectory()).toBe(true);
     unavailable.mockRestore();
-    await f.app.command({ type: 'task.delete', taskId: t.id, confirmed: true, expectedWorktreePath: f.tree, discardChanges: true });
-    await f.app.worktrees.settle();
     // Archiving now overlaps the removal, so only the returned directories are fixed at that point.
     expect(f.executor.removals.map(entry => entry.directories)).toEqual([[[t.a, f.project.projectPath], [t.b, f.project.projectPath], [c, f.project.projectPath]]]);
     expect(f.app.store.snapshot().tasks).toEqual([]); expect(f.app.store.snapshot().notes).toEqual([]);

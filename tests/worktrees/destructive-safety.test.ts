@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { GitAdapter } from '../../src/host/git.js';
 import { WorktreeCoordinator } from '../../src/host/worktrees.js';
@@ -55,13 +55,35 @@ describe('every removal refusal is decided before archiving can start', () => {
     await mkdir(path.dirname(replacement), { recursive: true });
     await mkdir(replacement);
     let calls = 0;
-    // The second sharing evaluation runs inside the removal preparation.
-    const sharing = { assertExclusive: async () => { calls += 1; if (calls === 2) f.store.state.tasks[0]!.worktree = { path: replacement, branch: 'other', owned: true, status: 'ready' }; } };
-    const coordinator = new WorktreeCoordinator(f.store, f.sessions, f.adapter, { sharing: sharing as never });
+    // The second removability evaluation runs inside the removal preparation.
+    const port = wrap(f.adapter, { assertRemovable: async (...args) => { calls += 1; if (calls === 2) f.store.state.tasks[0]!.worktree = { path: replacement, branch: 'other', owned: true, status: 'ready' }; await f.adapter.assertRemovable(...args); } });
+    const coordinator = new WorktreeCoordinator(f.store, f.sessions, port);
 
     await expect(coordinator.request('task', { kind: 'delete', discardChanges: true })).rejects.toMatchObject({ code: 'OPERATION_TARGET_CHANGED' });
     expect(f.sessions.archiveCalls).toEqual([]);
     expect(f.store.snapshot().tasks[0]!.operation?.error?.details).toMatchObject({ failedPhase: 'removing' });
+  });
+
+  it('rechecks checkout provenance at the same path before deleting a card', async () => {
+    const f = await setup();
+    await f.coordinator.request('task', { kind: 'create', mode: 'new', path: f.tree, branchName: 'feature' });
+    const marker = path.join(f.tree, 'keep.txt');
+    await writeFile(marker, 'keep this local file');
+    // Fault-inject a stale plan at the awaited teardown policy check. The path
+    // is unchanged; only the persisted authority to remove the checkout changed.
+    const port = wrap(f.adapter, { assertPolicy: async (...args) => {
+      await f.adapter.assertPolicy(...args);
+      if (args[3] && args[1].includes(f.tree)) {
+        await f.store.transact(draft => { draft.tasks[0]!.worktree!.owned = false; });
+      }
+    } });
+    const coordinator = new WorktreeCoordinator(f.store, f.sessions, port);
+
+    await expect(coordinator.request('task', { kind: 'delete', expectedWorktreePath: f.tree, discardChanges: true })).rejects.toMatchObject({ code: 'OPERATION_TARGET_CHANGED' });
+    expect(f.store.snapshot().tasks[0]).toMatchObject({ worktree: { path: f.tree, owned: false }, operation: { phase: 'failed', gitCompleted: false } });
+    expect(f.sessions.archiveCalls).toEqual([]);
+    expect(count(f, args => args.includes('worktree') && args.includes('remove'))).toBe(0);
+    expect(await readFile(marker, 'utf8')).toBe('keep this local file');
   });
 
   it('refuses a denied write policy without archiving a single conversation', async () => {

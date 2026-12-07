@@ -1723,9 +1723,9 @@ A dismissed board command-failure notice SHALL remain dismissed for the current 
 
 The active board SHALL present one persistent notice above the board body while a destructive operation is queued or running, while a destructive operation needs attention, or while a deletion retained a checkout path on disk. The notice SHALL present running, queued, and failed operations in an operation group and retained checkouts in a retained group; the operation group SHALL NOT be dismissible, and the retained group SHALL be dismissible.
 
-The operation group SHALL summarize in-progress and queued deletions and worktree removals with the affected task titles. For a failed operation, the operation group SHALL identify the task and offer recovery actions appropriate to the recorded operation, including retry, return when permitted, and force when the failure is `SHARED_WORKTREE`.
+The operation group SHALL summarize in-progress and queued deletions and worktree removals with the affected task titles. For a failed operation, the operation group SHALL identify the task and offer recovery actions appropriate to the recorded operation, including retry, return when permitted, and force only for worktree-only removal when the failure is `SHARED_WORKTREE`.
 
-The retained group SHALL have its own heading, separate from the operation group, and SHALL report each retained path with the reason its checkout was kept: the checkout is not Git-managed, or the project path or Git root could not be resolved. Each retained entry SHALL be dismissible on its own, and the retained group SHALL offer one action that dismisses every entry it reports, present whenever it reports more than one. Dismissing a retained entry SHALL record the dismissal on the host, SHALL leave the directory on disk untouched, SHALL NOT affect any task, and SHALL NOT be undone by a reload, a panel switch, or another client. A retained record whose directory no longer exists SHALL be removed without a user action.
+The retained group SHALL have its own heading, separate from the operation group, and SHALL report each retained path with the reason its checkout was kept: the checkout was attached externally, the checkout is not Git-managed, or the project path or Git root could not be resolved. Each retained entry SHALL be dismissible on its own, and the retained group SHALL offer one action that dismisses every entry it reports, present whenever it reports more than one. Dismissing a retained entry SHALL record the dismissal on the host, SHALL leave the directory on disk untouched, SHALL NOT affect any task, and SHALL NOT be undone by a reload, a panel switch, or another client. A retained record whose directory no longer exists SHALL be removed without a user action.
 
 The notice SHALL update from host state without a reload, SHALL not claim success for an unresolved or failed operation, and SHALL NOT replace the drawer operation status or the card status.
 
@@ -1740,7 +1740,7 @@ The notice SHALL update from host state without a reload, SHALL not claim succes
 
 - **WHEN** an accepted deletion or worktree removal fails
 - **THEN** the board notice presents the failure and the recovery actions
-- **AND** it offers force only when the failure is `SHARED_WORKTREE`
+- **AND** it offers force only for worktree-only removal when the failure is `SHARED_WORKTREE`
 - **AND** it offers return only when returning the task's conversations is permitted
 - **AND** the operation group presents no dismiss control
 
@@ -1788,6 +1788,12 @@ The notice SHALL update from host state without a reload, SHALL not claim succes
 - **WHEN** every tracked queued or failed destructive operation resolves or is cleared
 - **THEN** the notice no longer presents that operation
 - **AND** the card and drawer status remain the authoritative per-task surfaces
+
+#### Scenario: Report a retained external checkout
+
+- **WHEN** card deletion keeps an externally attached checkout on disk
+- **THEN** the retained group identifies the checkout path and states that it was attached externally
+- **AND** the entry is dismissible and the checkout is not reported as removed
 
 ### Requirement: Pending user work
 Pending user work SHALL mean any input a task's conversation still owes the user's counterpart: an unanswered structured question round, an unanswered native question, a pending approval or permission request, and a user message queued for the next turn. Pending user work SHALL be evaluated for every conversation of the task, including a conversation whose tab is closed and a conversation the client has never displayed. A stage-instruction message the host delivered to a conversation SHALL NOT count as pending user work: it carries a plugin source instead of a user source, so it is never input the user owes the task.

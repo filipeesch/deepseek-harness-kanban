@@ -23,12 +23,14 @@ function dialogContrast(page: Page) {
   });
 }
 
-test('failed destructive work is visible in the board notice and opens the force consent', async ({ page }) => {
+test('failed worktree removal is visible in the board notice and opens the force consent', async ({ page }) => {
   await page.goto(HARNESS + '?scenario=appearance');
   const notice = page.getByRole('region', { name: 'Destructive operations' });
   await expect(notice).toBeVisible();
-  await expect(notice.getByText('Task deletion needs attention: Failed delete')).toBeVisible();
-  await notice.getByRole('button', { name: 'Force remove checkout… — Failed delete' }).click();
+  await expect(notice.getByText('Worktree removal needs attention: Failed removal')).toBeVisible();
+  // A task deletion never offers force, including one recorded by an older build.
+  await expect(notice.getByRole('button', { name: /Force remove checkout.*Failed delete/ })).toHaveCount(0);
+  await notice.getByRole('button', { name: 'Force remove checkout… — Failed removal' }).click();
   const dialog = page.getByRole('dialog', { name: 'Force remove shared checkout?' });
   await expect(dialog).toBeVisible();
   const confirm = dialog.getByRole('button', { name: 'Force remove checkout' });
@@ -44,7 +46,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme: scheme });
     await page.goto(HARNESS + '?scenario=appearance');
     if (scheme === 'dark') await expect.poll(() => page.locator('body').getAttribute('data-ds-dark-theme')).toBe('');
-    await page.getByRole('region', { name: 'Destructive operations' }).getByRole('button', { name: 'Force remove checkout… — Failed delete' }).click();
+    await page.getByRole('region', { name: 'Destructive operations' }).getByRole('button', { name: 'Force remove checkout… — Failed removal' }).click();
     const dialog = page.getByRole('dialog', { name: 'Force remove shared checkout?' });
     await expect(dialog).toBeVisible();
     const appearance = await dialogContrast(page);
@@ -67,6 +69,18 @@ test('reports a checkout retained because its Git context could not be resolved'
   await notice.getByRole('button', { name: 'Dismiss the retained checkout at /worktrees/gone' }).click();
   await expect(notice).not.toContainText('/worktrees/gone');
 });
+test('reports an externally attached checkout as deliberately kept', async ({ page }) => {
+  await page.goto(HARNESS + '?scenario=retained-external');
+  const notice = page.getByRole('region', { name: 'Destructive operations' });
+  await expect(notice).toBeVisible();
+  await expect(notice).toContainText('/worktrees/team/attached');
+  await expect(notice).toContainText('was left on disk because it was attached externally and is left untouched');
+  await expect(notice.getByText('Checkouts left on disk')).toBeVisible();
+  await notice.screenshot({ path: '.verification/destructive-notice-retained-external.png' });
+  await page.setViewportSize({ width: 760, height: 900 });
+  await notice.screenshot({ path: '.verification/destructive-notice-retained-external-narrow.png' });
+});
+
 for (const scheme of ['light', 'dark'] as const) {
   test(`retained checkout group keeps host contrast in ${scheme}`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: scheme });
