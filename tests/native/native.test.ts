@@ -15,6 +15,26 @@ import { registerTaskExecutionGuards } from '../../src/index.js';
 
 const { spawnMock } = vi.hoisted(() => ({ spawnMock: vi.fn() }));
 vi.mock('node:child_process', () => ({ spawn: spawnMock }));
+// Count the filesystem path reads the ownership scan starts, so its bound is a
+// measured fact rather than an assumption about the loop shape.
+const { pathProbe } = vi.hoisted(() => ({ pathProbe: { delayMs: 0, inFlight: 0, peak: 0 } }));
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  const realpath = actual.realpath as (...args: unknown[]) => Promise<string>;
+  return {
+    ...actual,
+    async realpath(...args: unknown[]): Promise<string> {
+      pathProbe.inFlight += 1;
+      pathProbe.peak = Math.max(pathProbe.peak, pathProbe.inFlight);
+      try {
+        if (pathProbe.delayMs > 0) await new Promise<void>(resolve => setTimeout(resolve, pathProbe.delayMs));
+        return await realpath(...args);
+      } finally {
+        pathProbe.inFlight -= 1;
+      }
+    },
+  };
+});
 type Inspection = SessionHistory;
 type Projection = Awaited<ReturnType<Context['sessionController']['projections']>>;
 const fixturesRoot = resolve('tests/native');
@@ -136,6 +156,21 @@ describe('native conversations', () => {
     expect(f.prompt).not.toHaveBeenCalled();
     await expect(f.sessions.create(join(root, 'missing'))).rejects.toThrow();
   });
+  it('reports ownership from the exact directory when the cached list hint says outside', async () => {
+    const f = fixture();
+    const cold = SessionId('cold');
+    // The cached list projection (header cwd) disagrees with the persisted log.
+    f.list.mockResolvedValue({ items: [{ sessionId: cold, cwd: '/elsewhere', agentAvailable: false, updatedAt: 1, running: false, blank: false, projections: { kind: 'sequenced', asOfSeq: 1, values: { workingDirectory: '/elsewhere' } } }] } as never);
+    f.projection.mockResolvedValue({ kind: 'migration-required', values: {} } as unknown as Projection);
+    f.inspections.set('cold', {
+      header: { id: cold, version: SESSION_FORMAT_VERSION, createdAt: 1, isSeeded: false, cwd: '/elsewhere' },
+      events: [envelope('working-directory/change', { cwd: root })],
+      inheritedEventCount: SessionLogOffset(1),
+    });
+    const topology = await f.sessions.topology(root);
+    expect(topology.related.find(value => value.sessionId === 'cold')).toEqual({ sessionId: 'cold', directory: root });
+  });
+
   it('keeps identity when changing the native effective directory', async () => {
     const f = fixture(); const destination = join(root, 'tree'); await mkdir(destination);
     await f.sessions.setDirectory('a', destination);
@@ -461,6 +496,127 @@ describe('native conversations', () => {
     f.list.mockResolvedValue({ items: [{ sessionId: SessionId('missing'), agentAvailable: false, running: false, updatedAt: 1, blank: false, cwd: root }] });
     await expect(f.sessions.topology(root)).rejects.toThrow('session missing');
     expect(f.resolveAgent).not.toHaveBeenCalled();
+  });
+
+  it('decides a later foreign peer after the earlier exact read, never from a stale snapshot', async () => {
+    const f = fixture();
+    const tree = join(root, 'tree');
+    const outside = join(root, 'outside');
+    await mkdir(tree, { recursive: true });
+    await mkdir(outside, { recursive: true });
+    const foreignId = SessionId('foreign');
+    f.live.set(String(foreignId), Session.create(foreignId, [], { ...f.session.header, id: foreignId, cwd: outside }));
+    f.inspections.set(String(foreignId), { header: { ...f.session.header, id: foreignId, cwd: outside }, events: [], inheritedEventCount: SessionLogOffset(0) });
+    f.list.mockResolvedValue({ items: [
+      { sessionId: SessionId('a'), cwd: outside },
+      { sessionId: foreignId, cwd: outside },
+    ] } as never);
+    // The live read decides this peer: its static cwd stays outside the checkout.
+    let foreignLive = outside;
+    let releaseEarlier!: () => void;
+    const earlierHeld = new Promise<void>(resolve => { releaseEarlier = resolve; });
+    let startedEarlier!: () => void;
+    const earlierStarted = new Promise<void>(resolve => { startedEarlier = resolve; });
+    let readsOfEarlier = 0;
+    (f.getDirectory as unknown as { mockImplementation: (value: (session: Session) => unknown) => void }).mockImplementation((session: Session) => {
+      const id = String(session.id);
+      if (id === 'a') {
+        readsOfEarlier += 1;
+        // The first read is the ordered decision; the second is the exact read the
+        // scan performs before it moves on to the next peer.
+        if (readsOfEarlier === 2) return (async () => { startedEarlier(); await earlierHeld; return tree; })();
+        return tree;
+      }
+      if (id === String(foreignId)) return foreignLive;
+      return root;
+    });
+    const scan = f.sessions.topology(tree);
+    await earlierStarted;
+    // The foreign peer moves into the checkout while the earlier exact read is still
+    // in flight, and only its live directory changes.
+    foreignLive = tree;
+    releaseEarlier();
+    const topology = await scan;
+    expect(topology.related).toEqual([
+      { sessionId: 'a', directory: tree },
+      { sessionId: String(foreignId), directory: tree },
+    ]);
+    expect(f.resolveAgent).not.toHaveBeenCalled();
+  });
+
+  it('re-resolves a shared listed path for a later foreign peer', async () => {
+    const f = fixture();
+    const tree = join(root, 'tree');
+    const outside = join(root, 'outside');
+    const shared = join(root, 'shared');
+    await mkdir(tree, { recursive: true });
+    await mkdir(outside);
+    await mkdir(shared);
+    const foreignId = SessionId('foreign');
+    f.live.set(String(foreignId), Session.create(foreignId, [], { ...f.session.header, id: foreignId, cwd: outside }));
+    f.inspections.set(String(foreignId), { header: { ...f.session.header, id: foreignId, cwd: outside }, events: [], inheritedEventCount: SessionLogOffset(0) });
+    // Both peers list the same shared directory; the target is the task session's listed cwd.
+    f.list.mockResolvedValue({ items: [
+      { sessionId: SessionId('a'), cwd: tree, projections: { kind: 'sequenced', asOfSeq: 1, values: { workingDirectory: shared } } },
+      { sessionId: foreignId, cwd: outside, projections: { kind: 'sequenced', asOfSeq: 1, values: { workingDirectory: shared } } },
+    ] } as never);
+    let releaseEarlier!: () => void;
+    const earlierHeld = new Promise<void>(resolve => { releaseEarlier = resolve; });
+    let startedEarlier!: () => void;
+    const earlierStarted = new Promise<void>(resolve => { startedEarlier = resolve; });
+    let readsOfEarlier = 0;
+    (f.getDirectory as unknown as { mockImplementation: (value: (session: Session) => unknown) => void }).mockImplementation((session: Session) => {
+      const id = String(session.id);
+      if (id === 'a') {
+        readsOfEarlier += 1;
+        // Live candidate first, then the held exact read after the target matched.
+        if (readsOfEarlier === 2) return (async () => { startedEarlier(); await earlierHeld; return tree; })();
+        return outside;
+      }
+      if (id === String(foreignId)) return outside;
+      return root;
+    });
+    const scan = f.sessions.topology(tree);
+    await earlierStarted;
+    // The shared path keeps its spelling but stops pointing outside while the
+    // earlier peer's exact read is held: it becomes a symlink into the checkout.
+    await rm(shared, { recursive: true, force: true });
+    await symlink(tree, shared, 'dir');
+    releaseEarlier();
+    const topology = await scan;
+    expect(topology.related.map(entry => entry.sessionId)).toContain(String(foreignId));
+  });
+
+  it('reads one path at a time, including workspace lookups', async () => {
+    const f = fixture();
+    const tree = join(root, 'tree');
+    const outside = join(root, 'outside');
+    await mkdir(tree, { recursive: true });
+    await mkdir(outside, { recursive: true });
+    for (let index = 0; index < 12; index += 1) {
+      const path = join(root, 'workspaces', String(index));
+      await mkdir(path, { recursive: true });
+      await f.createWorkspace(path, { title: 'workspace ' + index });
+    }
+    // A registered workspace whose directory no longer exists must not fail the scan.
+    await f.createWorkspace(join(root, 'workspaces', 'unreadable'), { title: 'unreadable workspace' });
+    const targetWorkspace = await f.createWorkspace(tree, { title: 'target workspace' });
+    targetWorkspace.sessionIds.push('workspace-session');
+    f.inspections.set('workspace-session', { header: { ...f.session.header, id: SessionId('workspace-session'), cwd: tree }, events: [], inheritedEventCount: SessionLogOffset(0) });
+    f.list.mockResolvedValue({ items: [{ sessionId: SessionId('workspace-session'), cwd: outside }] } as never);
+    pathProbe.delayMs = 2;
+    pathProbe.inFlight = 0;
+    pathProbe.peak = 0;
+    try {
+      const topology = await f.sessions.topology(tree);
+      // Membership still comes from the workspace that names the scanned checkout,
+      // and the unreadable workspace never fails the scan.
+      expect(topology.related).toContainEqual({ sessionId: 'workspace-session', directory: tree });
+      // One path read at a time: no workspace or candidate lookup is queued ahead.
+      expect(pathProbe.peak).toBe(1);
+    } finally {
+      pathProbe.delayMs = 0;
+    }
   });
 });
 
