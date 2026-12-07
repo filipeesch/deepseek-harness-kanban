@@ -38,7 +38,7 @@ export class CheckoutRemoval {
     if (target === undefined) return;
     // The persisted binding must still describe the persisted target before either
     // teardown step mutates anything.
-    this.assertConfirmedTarget();
+    this.assertConfirmedTarget(input);
     // The phase is journaled before the refusals so a refusal is reported from the
     // step that produced it, and a checkout shared after the preflight is still caught.
     await this.dependencies.journal.update(input.operationId, (_task, operation) => { operation.phase = 'removing'; });
@@ -64,16 +64,16 @@ export class CheckoutRemoval {
     await this.dependencies.git.assertPolicy(project, [input.repository.commonDirectory, target], input.task.sessionIds, true);
     // Any awaited refusal above can observe a binding that changed meanwhile, and the
     // archiving that follows cannot be undone, so the binding is compared again here.
-    this.assertConfirmedTarget();
+    this.assertConfirmedTarget(input);
     this.dependencies.journal.assertOpen();
   }
 
-  /** Compare the persisted binding with the persisted target, verbatim as admission recorded it. */
-  private assertConfirmedTarget(): void {
+  /** Revalidate the recorded target and its authority before starting teardown or removal. */
+  private assertConfirmedTarget(input: CheckoutRemovalInput): void {
     const { task } = this.dependencies.journal.read();
     const operation = task.operation;
-    if (!operation) throw new KanbanError('OPERATION_CHANGED', 'The deletion operation changed.');
-    if (!task.worktree || task.worktree.path !== operation.targetPath) {
+    if (operation?.id !== input.operationId) throw new KanbanError('OPERATION_CHANGED', 'The deletion operation changed.');
+    if (!task.worktree || task.worktree.path !== operation.targetPath || (input.request.kind === 'delete' && task.worktree.owned !== true)) {
       throw new KanbanError('OPERATION_TARGET_CHANGED', 'The worktree binding changed before removal.');
     }
   }
@@ -82,7 +82,7 @@ export class CheckoutRemoval {
   async run(input: CheckoutRemovalInput): Promise<boolean> {
     const target = input.plan.removalTarget;
     if (target === undefined) return false;
-    this.assertConfirmedTarget();
+    this.assertConfirmedTarget(input);
     this.dependencies.journal.assertOpen();
     const { task, project } = this.dependencies.journal.read();
     await this.dependencies.git.remove(requireGitProject(project), target, input.request.discardChanges, task.sessionIds, this.dependencies.signal, input.repository, { verifiedClean: input.plan.verifiedClean === true });
