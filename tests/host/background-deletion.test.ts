@@ -56,40 +56,35 @@ describe('background destructive commands', () => {
 
   it('records a queued preflight failure instead of rejecting the command', async () => {
     const f = await setup();
-    const { task, root } = await worktreeTask(f, 'Shared admission');
-    await bindSecondTask(f, 'other-binding', root);
+    const { task, root } = await worktreeTask(f, 'Discard admission');
+    f.git.trees.set(root, { path: root, branch: 'task/Discard-admission', dirty: true, commonDirectory: path.join(f.gitRoot, '.git') });
     await f.app.command({ type: 'task.delete', taskId: task.id, confirmed: true, expectedWorktreePath: root });
     expect(f.store.requireTask(task.id).operation).not.toBeNull();
     expect(f.git.removed).toEqual([]);
     await f.app.worktrees.settle();
     const failed = f.store.requireTask(task.id);
     expect(failed.operation?.phase).toBe('failed');
-    expect(failed.operation?.error?.code).toBe('SHARED_WORKTREE');
+    expect(failed.operation?.error?.code).toBe('DISCARD_REQUIRED');
+    expect(failed.worktree?.path).toBe(root);
     expect(f.git.removed).toEqual([]);
-    expect(f.store.requireTask('other-binding').worktree?.status).toBe('ready');
   });
 
-  it('force deletes a checkout shared with another task and marks that binding', async () => {
+  it('deletes a checkout shared with another task without force and leaves that binding alone', async () => {
     const f = await setup();
-    const { task, root } = await worktreeTask(f, 'Force delete');
+    const { task, root } = await worktreeTask(f, 'Shared delete');
     await bindSecondTask(f, 'other-binding', root);
     await bindSecondTask(f, 'third-binding', root);
     await f.app.command({ type: 'task.delete', taskId: task.id, confirmed: true, expectedWorktreePath: root });
     await f.app.worktrees.settle();
-    const failed = f.store.requireTask(task.id).operation!;
-    expect(failed.phase).toBe('failed');
-    expect(failed.error?.code).toBe('SHARED_WORKTREE');
-    const blockers = failed.error?.details?.blockers as Array<{ kind: string; taskId?: string }>;
-    expect(blockers).toHaveLength(2);
-    expect(blockers).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'task', taskId: 'other-binding' }), expect.objectContaining({ kind: 'task', taskId: 'third-binding' })]));
-    await f.app.command({ type: 'task.delete', taskId: task.id, confirmed: true, expectedWorktreePath: root, force: true });
-    await f.app.worktrees.settle();
     expect(f.store.snapshot().tasks.some(value => value.id === task.id)).toBe(false);
-    const other = f.store.requireTask('other-binding');
-    expect(other.worktree?.status).toBe('error');
-    expect(other.worktree?.error).toMatchObject({ code: 'WORKTREE_REMOVED', details: { removedByTaskId: task.id } });
-    expect(other.effectiveCwd).toBe(path.join(root, 'apps', 'web'));
-    expect(f.store.requireTask('third-binding').worktree?.status).toBe('error');
+    // The other bindings are left exactly as they were: no rewrite, no error mark,
+    // and no effective-directory change, even though the checkout is gone.
+    for (const id of ['other-binding', 'third-binding']) {
+      const other = f.store.requireTask(id);
+      expect(other.worktree).toMatchObject({ path: root, status: 'ready' });
+      expect(other.worktree?.error).toBeUndefined();
+      expect(other.effectiveCwd).toBe(path.join(root, 'apps', 'web'));
+    }
     expect(f.git.removed).toEqual([root]);
   });
 
@@ -103,7 +98,7 @@ describe('background destructive commands', () => {
         previousDirectories: {}, switchedSessionIds: [], archivedSessionIds: [], gitCompleted: false, createdAt: new Date().toISOString(),
       };
     });
-    await f.app.command({ type: 'task.delete', taskId: task.id, confirmed: true, expectedWorktreePath: root, force: true });
+    await f.app.command({ type: 'worktree.remove', taskId: task.id, confirmed: true, expectedWorktreePath: root, force: true });
     await f.app.worktrees.settle();
     const refused = f.store.requireTask(task.id).operation!;
     expect(refused.phase).toBe('failed');
@@ -111,10 +106,11 @@ describe('background destructive commands', () => {
     expect(f.git.removed).toEqual([]);
     expect((await f.store.requireTask('active-binding')).worktree?.status).toBe('ready');
     await f.store.transact(draft => { draft.tasks.find(value => value.id === 'active-binding')!.operation = null; });
-    await f.app.command({ type: 'task.delete', taskId: task.id, confirmed: true, expectedWorktreePath: root, force: true });
+    await f.app.command({ type: 'worktree.remove', taskId: task.id, confirmed: true, expectedWorktreePath: root, force: true });
     await f.app.worktrees.settle();
     expect(f.git.removed).toEqual([root]);
-    expect(f.store.snapshot().tasks.some(value => value.id === task.id)).toBe(false);
+    // Worktree-only removal keeps the task and clears its binding.
+    expect(f.store.requireTask(task.id).worktree).toBeNull();
   });
 
   it('force still requires the separate discard consent', async () => {
@@ -122,7 +118,7 @@ describe('background destructive commands', () => {
     const { task, root } = await worktreeTask(f, 'Force dirty');
     await bindSecondTask(f, 'other-binding', root);
     f.git.trees.set(root, { path: root, branch: 'task/Force-dirty', dirty: true, commonDirectory: path.join(f.gitRoot, '.git') });
-    await f.app.command({ type: 'task.delete', taskId: task.id, confirmed: true, expectedWorktreePath: root, force: true });
+    await f.app.command({ type: 'worktree.remove', taskId: task.id, confirmed: true, expectedWorktreePath: root, force: true });
     await f.app.worktrees.settle();
     const failed = f.store.requireTask(task.id).operation!;
     expect(failed.phase).toBe('failed');
@@ -163,7 +159,7 @@ describe('background destructive commands', () => {
       value.worktree = { path: root, branch: 'task/cross', owned: true, status: 'ready' };
       value.effectiveCwd = path.join(root, 'apps', 'web');
     });
-    await f.app.command({ type: 'task.delete', taskId: task.id, confirmed: true, expectedWorktreePath: root, force: true });
+    await f.app.command({ type: 'worktree.remove', taskId: task.id, confirmed: true, expectedWorktreePath: root, force: true });
     await f.app.worktrees.settle();
     const marked = f.hubs.requireTask(other.id).task;
     expect(marked.worktree?.status).toBe('error');
@@ -363,10 +359,11 @@ describe('destructive admission and repository lanes', () => {
   it('records a failed retry when admission is rejected', async () => {
     const f = await setup();
     const { task, root } = await worktreeTask(f, 'Retry stale');
-    await bindSecondTask(f, 'other-binding', root);
+    f.git.trees.set(root, { path: root, branch: 'task/Retry-stale', dirty: true, commonDirectory: path.join(f.gitRoot, '.git') });
     await f.app.command({ type: 'task.delete', taskId: task.id, confirmed: true, expectedWorktreePath: root });
     await f.app.worktrees.settle();
     expect(f.store.requireTask(task.id).operation?.phase).toBe('failed');
+    expect(f.store.requireTask(task.id).operation?.error?.code).toBe('DISCARD_REQUIRED');
     const replacement = path.join(f.root, 'trees', 'retry-replacement');
     await mkdir(path.join(replacement, 'apps', 'web'), { recursive: true });
     await f.store.transact(draft => {
@@ -388,7 +385,7 @@ describe('destructive admission and repository lanes', () => {
   it('refuses a new confirmation that would substitute the recorded target', async () => {
     const f = await setup();
     const { task, root } = await worktreeTask(f, 'Reconfirm stale');
-    await bindSecondTask(f, 'other-binding', root);
+    f.git.trees.set(root, { path: root, branch: 'task/Reconfirm-stale', dirty: true, commonDirectory: path.join(f.gitRoot, '.git') });
     await f.app.command({ type: 'task.delete', taskId: task.id, confirmed: true, expectedWorktreePath: root });
     await f.app.worktrees.settle();
     const failed = f.store.requireTask(task.id).operation!;
@@ -494,26 +491,32 @@ describe('destructive admission and repository lanes', () => {
     expect(f.store.snapshot().tasks.some(value => value.id === task.id)).toBe(false);
   });
 
-  it('refuses at the fresh sharing check before removing or archiving anything', async () => {
+  it('deletes without any sharing scan, even for a foreign session whose directory is gone', async () => {
     const f = await setup();
-    const { task, root } = await worktreeTask(f, 'Final sharing');
+    const task = await taskWithConversation(f.app, { projectId: f.project.id, title: 'No sharing scan', description: '' });
+    const root = path.join(f.root, 'trees', 'No-sharing-scan');
+    await f.app.command({ type: 'worktree.create', taskId: task.id, mode: 'new', path: root, branchName: 'task/no-sharing-scan', sourceBranch: 'main' });
+    await bindSecondTask(f, 'other-binding', root);
+    // A cold foreign session whose recorded directory would be inside the checkout
+    // but no longer exists, plus one whose persisted directory points inside it.
+    const own = new Set(f.store.requireTask(task.id).sessionIds);
+    const gone = path.join(root, 'gone', 'apps', 'web');
+    f.sessions.seedSubagent('outside-parent', 'stale-peer', gone);
+    f.sessions.seedSubagent('outside-parent', 'persisted-peer', path.join(root, 'apps', 'web'));
     const topology = f.sessions.topology.bind(f.sessions);
+    const directories = f.sessions.directory.bind(f.sessions);
     let scans = 0;
-    f.sessions.topology = async (within?: string) => {
-      scans += 1;
-      const result = await topology(within);
-      // The preflight scan passes; the fresh scan the removal step runs immediately
-      // before teardown sees a foreign conversation using the checkout.
-      return scans >= 2 ? { ...result, related: [...result.related, { sessionId: 'foreign', directory: root }] } : result;
-    };
+    let foreignReads = 0;
+    f.sessions.topology = async (within?: string) => { if (within !== undefined) scans += 1; return topology(within); };
+    f.sessions.directory = async (id: string) => { if (!own.has(id)) foreignReads += 1; return directories(id); };
     await f.app.command({ type: 'task.delete', taskId: task.id, confirmed: true, expectedWorktreePath: root });
     await f.app.worktrees.settle();
-    const failed = f.store.requireTask(task.id).operation!;
-    expect(failed.phase).toBe('failed');
-    expect(failed.error?.code).toBe('SHARED_WORKTREE');
-    expect(scans).toBeGreaterThanOrEqual(2);
-    expect(f.git.removed).toEqual([]);
-    expect(f.sessions.archived).toEqual([]);
-    expect(f.store.requireTask(task.id).worktree?.path).toBe(root);
+    expect(scans).toBe(0);
+    expect(foreignReads).toBe(0);
+    expect(f.store.snapshot().tasks.some(value => value.id === task.id)).toBe(false);
+    expect(f.git.removed).toEqual([root]);
+    expect(f.sessions.archived).toEqual([...own]);
+    expect(f.sessions.dirs.get('stale-peer')).toBe(gone);
+    expect(f.store.requireTask('other-binding').worktree?.status).toBe('ready');
   });
 });

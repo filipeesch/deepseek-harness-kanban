@@ -11,6 +11,7 @@ test('failed deletion recovery is visible from Info and Notes', async ({ page })
   await expect(status.getByText('Task deletion needs attention').first()).toBeVisible();
   await expect(status.getByRole('button', { name: 'Retry deletion' })).toBeVisible();
   await expect(status.getByRole('button', { name: 'Return chats to project' })).toHaveCount(0);
+  await expect(status.getByRole('button', { name: 'Force remove checkout…' })).toHaveCount(0);
   await page.getByRole('tab', { name: 'Notes' }).click();
   await expect(status).toBeVisible();
   await expect(status.getByText('Task deletion needs attention').first()).toBeVisible();
@@ -30,4 +31,6 @@ test('failed preflight deletion keeps Return visible from Notes', async ({ page 
   await expect(status).toBeVisible();
   await expect(status.getByRole('button', { name: 'Retry deletion' })).toBeVisible();
   await expect(status.getByRole('button', { name: 'Return chats to project' })).toBeVisible();
+  // A deletion that recorded a sharing failure by an older build offers no force.
+  await expect(status.getByRole('button', { name: 'Force remove checkout…' })).toHaveCount(0);
 });

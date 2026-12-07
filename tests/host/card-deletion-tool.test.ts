@@ -4,6 +4,7 @@ import { productToolDefinitions } from '../../src/host/tools.js';
 import { KanbanError } from '../../src/shared/errors.js';
 import { HubRepository } from '../../src/host/hub-repository.js';
 import { KanbanApp } from '../../src/host/app.js';
+import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fixture, taskWithConversation } from './helpers.js';
 import { NativeExecutionOwnership } from '../../src/host/scripted/ownership.js';
@@ -151,6 +152,24 @@ describe('deferred outcomes of an admitted deletion', () => {
     expect(f.store.requireTask(target.id).operation?.error?.code).toBe('DISCARD_REQUIRED');
     expect(f.git.removed).toEqual([]);
     expect(f.store.snapshot().tasks.some(card => card.id === target.id)).toBe(true);
+  });
+
+  it('reports an attached checkout as retained and leaves it on disk', async () => {
+    const f = await setup();
+    const target = await f.app.createTask({ projectId: f.project.id, title: 'Attached card', description: '' });
+    const root = path.join(f.root, 'external', 'attached-card');
+    await mkdir(path.join(root, 'apps', 'web'), { recursive: true });
+    // The fake Git must already register the checkout; attaching adopts it, and the
+    // local change below must never require a discard consent for a retained checkout.
+    f.git.trees.set(root, { path: root, branch: 'attached', dirty: true, commonDirectory: path.join(f.gitRoot, '.git') });
+    await f.app.command({ type: 'worktree.attach', taskId: target.id, path: root });
+    const value = await run(f, { task_id: target.id, hub_id: f.hub.id, confirmed: true });
+    expect(value.consequences.checkout).toMatchObject({ owned: false, disposition: 'retain', retainedReason: 'external', localChanges: 'not-applicable' });
+    await f.app.worktrees.settle();
+    expect(f.store.snapshot().tasks.some(card => card.id === target.id)).toBe(false);
+    expect(f.git.removed).toEqual([]);
+    expect(f.git.trees.has(root)).toBe(true);
+    expect((await f.app.snapshot()).retainedCheckouts).toEqual([expect.objectContaining({ path: root, reason: 'external' })]);
   });
 
   it('waits for a running conversation instead of stopping it', async () => {

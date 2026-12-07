@@ -1,4 +1,4 @@
-import type { BoardState, ClientApi, Command, ConversationModelOutcome, ConversationPresetOutcome, ModelSelection, DriveBrowseView, DriveDiscoveryView, HubSchedule, HubScheduleRuntime, HubSharingView, HubState, HubTask, KanbanSnapshot, KanbanState, LocalDriveRequest, LocalDriveResult, Note, SessionObservation, SharingCommand, WorkflowExportResult, WorkflowImportPlan } from '../../src/shared/types.js';
+import type { BoardState, ClientApi, Command, ConversationModelOutcome, ConversationPresetOutcome, ModelSelection, DriveBrowseView, DriveDiscoveryView, HubSchedule, HubScheduleRuntime, HubSharingView, HubState, HubTask, KanbanSnapshot, KanbanState, LocalDriveRequest, LocalDriveResult, Note, RetainedCheckout, SessionObservation, SharingCommand, WorkflowExportResult, WorkflowImportPlan } from '../../src/shared/types.js';
 import { NO_PENDING_USER_WORK } from '../../src/shared/types.js';
 import { requireProjectPath } from '../../src/shared/project.js';
 import { pendingUserWork } from '../../src/domain/pending-user-work.js';
@@ -21,7 +21,7 @@ export interface HarnessApi {
 }
 export type TestSnapshot = KanbanSnapshot & { state: KanbanState & Omit<BoardState, 'settings'> & { settings: any } };
 
-export interface HarnessOptions { scripted?: import('../../src/shared/scripted.js').ScriptedPhase; scriptedDelivery?: 'failed'; scriptedRefusal?: boolean; scriptedManyParameters?: boolean; scriptedFailure?: 'infrastructure' | 'diagnostic'; scriptedHold?: 'job' | 'pending'; stageUpdateFailure?: boolean; history?: 'short' | 'long'; relations?: boolean; recorded?: boolean; staleRoute?: boolean; attention?: boolean; presence?: boolean; hubs?: number; restricted?: boolean; restrictedNext?: boolean; runFailure?: boolean; persist?: boolean; pending?: boolean; auto?: boolean; declared?: boolean; declaredFailed?: boolean; detect?: 'git' | 'folder'; prepare?: 'plain' | 'restricted'; initialInstruction?: boolean; agentPause?: boolean; notes?: boolean; idle?: boolean; sharing?: Record<string, HubSharingView>; shareFailure?: boolean; shareRefusal?: boolean; folderRefusal?: boolean; retained?: Array<{ path: string; projectId: string; taskTitle: string; reason: 'folder' | 'unresolved' }>; relocation?: Array<'waiting' | 'failed' | null>; extraProject?: boolean; drive?: 'ready' | 'empty' | 'app-missing' | 'unsupported' | 'error'; schedules?: HubSchedule[]; scheduleRuntime?: HubScheduleRuntime; modelCatalogFailure?: boolean; mcpServers?: string[]; projectAdoption?: boolean;
+export interface HarnessOptions { scripted?: import('../../src/shared/scripted.js').ScriptedPhase; scriptedDelivery?: 'failed'; scriptedRefusal?: boolean; scriptedManyParameters?: boolean; scriptedFailure?: 'infrastructure' | 'diagnostic'; scriptedHold?: 'job' | 'pending'; stageUpdateFailure?: boolean; history?: 'short' | 'long'; relations?: boolean; recorded?: boolean; staleRoute?: boolean; attention?: boolean; presence?: boolean; hubs?: number; restricted?: boolean; restrictedNext?: boolean; runFailure?: boolean; persist?: boolean; pending?: boolean; auto?: boolean; declared?: boolean; declaredFailed?: boolean; detect?: 'git' | 'folder'; prepare?: 'plain' | 'restricted'; initialInstruction?: boolean; agentPause?: boolean; notes?: boolean; idle?: boolean; sharing?: Record<string, HubSharingView>; shareFailure?: boolean; shareRefusal?: boolean; folderRefusal?: boolean; retained?: RetainedCheckout[]; relocation?: Array<'waiting' | 'failed' | null>; extraProject?: boolean; drive?: 'ready' | 'empty' | 'app-missing' | 'unsupported' | 'error'; schedules?: HubSchedule[]; scheduleRuntime?: HubScheduleRuntime; modelCatalogFailure?: boolean; mcpServers?: string[]; projectAdoption?: boolean;
   /** Sets both fixture projects' worktree policy, so the notice and Git surfaces can be captured. */
   projectPolicy?: 'ask' | 'always' | 'never';
   /** Names the board's default model and what its conversations report back when it cannot be applied. */
@@ -37,7 +37,11 @@ export interface HarnessOptions { scripted?: import('../../src/shared/scripted.j
   /** Seeds attachments on the short task, so the Info file surface can be captured. */
   taskFiles?: boolean;
   /** Gives one task several open conversations with their own execution and attention facts. */
-  drawerTabs?: boolean; }
+  drawerTabs?: boolean;
+  /** Adds the attached-checkout card the board deletion surfaces capture. */
+  boardDeletionFixtures?: boolean;
+  /** Adds the failed worktree-removal card the appearance notice captures. */
+  appearanceFixtures?: boolean; }
 
 const now = '2026-10-21T00:00:00Z';
 
@@ -57,8 +61,10 @@ export function createHarnessApi(options: HarnessOptions = {}): HarnessApi {
     closedConversationTask,
     longTitleTask(),
     deleteTarget(),
+    ...(options.boardDeletionFixtures === true ? [attachedDeleteTarget()] : []),
     failedDelete(),
     failedDeleteReturn(),
+    ...(options.appearanceFixtures === true ? [failedSharedRemoval()] : []),
     failedCreate(),
     slowCreate(),
     ...(options.prepare === undefined ? [] : [firstExecutionTask(), blockedBindingTask()]),
@@ -623,6 +629,22 @@ function longTitleTask(): HubTask {
 function deleteTarget(): HubTask {
   return { ...task('delete-target', 'Delete target', 'propose', 42), sessionIds: ['s-delete-target-1', 's-delete-target-2'], effectiveCwd: '/worktrees/delete-target', worktree: { path: '/worktrees/delete-target', branch: 'delete-target', owned: true, status: 'ready' }, unclaimedWorktrees: [{ path: '/manual/delete-checkout', branch: 'manual', error: { code: 'DETACHED', message: 'Detached checkout.' } }] };
 }
+/** A checkout attached from elsewhere: a deletion keeps it on disk and asks for no discard. */
+function attachedDeleteTarget(): HubTask {
+  return { ...task('attached-target', 'Attached target', 'apply', 48), sessionIds: ['s-attached-target'], effectiveCwd: '/worktrees', worktree: { path: '/worktrees/team/external/a-very-long-attached-checkout-name-for-the-narrow-dialog', branch: 'external/task-48', owned: false, status: 'ready' } };
+}
+/** A worktree-only removal that failed on sharing; only that kind offers force. */
+function failedSharedRemoval(): HubTask {
+  return {
+    ...task('failed-removal', 'Failed removal', 'apply', 49), effectiveCwd: '/worktrees/failed-removal',
+    worktree: { path: '/worktrees/failed-removal', branch: 'failed-removal', owned: true, status: 'ready' },
+    operation: {
+      id: 'failed-removal-op', request: { kind: 'remove', discardChanges: false, expectedWorktreePath: '/worktrees/failed-removal' },
+      phase: 'failed', targetPath: '/worktrees/failed-removal', previousDirectories: {}, switchedSessionIds: [], archivedSessionIds: [], gitCompleted: false, createdAt: 'now',
+      error: { code: 'SHARED_WORKTREE', message: 'Another DSH conversation is using this checkout.', details: { path: '/worktrees/failed-removal', failedPhase: 'preflight', blockers: [{ kind: 'task', taskId: 'other', title: 'Other task', path: '/worktrees/failed-removal' }] } },
+    },
+  };
+}
 function failedDeleteReturn(): HubTask {
   const value = failedDelete();
   return { ...value, id: 'failed-delete-return', title: 'Failed return', position: 44, sessionIds: ['s-failed-delete-return'], operation: { ...value.operation!, id: 'failed-delete-return-op', archivedSessionIds: [], error: { code: 'SHARED_WORKTREE', message: 'Another DSH conversation is using this checkout.', details: { sessionId: 'child', path: '/worktrees/failed-delete', failedPhase: 'preflight' } } } };
@@ -652,5 +674,5 @@ function slowCreate(): HubTask {
   };
 }
 function failedDelete(): HubTask {
-  return { ...task('failed-delete', 'Failed delete', 'apply', 43), effectiveCwd: '/worktrees/failed-delete', worktree: { path: '/worktrees/failed-delete', branch: 'failed-delete', owned: true, status: 'ready' }, operation: { id: 'failed-delete-op', request: { kind: 'delete', discardChanges: false, expectedWorktreePath: '/worktrees/failed-delete' }, phase: 'failed', targetPath: '/worktrees/failed-delete', previousDirectories: {}, switchedSessionIds: [], archivedSessionIds: ['s-failed-delete'], gitCompleted: true, createdAt: 'now', error: { code: 'SHARED_WORKTREE', message: 'Another DSH conversation is using this checkout.', details: { sessionId: 'child', path: '/worktrees/failed-delete', failedPhase: 'archiving' } } } };
+  return { ...task('failed-delete', 'Failed delete', 'apply', 43), effectiveCwd: '/worktrees/failed-delete', worktree: { path: '/worktrees/failed-delete', branch: 'failed-delete', owned: true, status: 'ready' }, operation: { id: 'failed-delete-op', request: { kind: 'delete', discardChanges: false, expectedWorktreePath: '/worktrees/failed-delete' }, phase: 'failed', targetPath: '/worktrees/failed-delete', previousDirectories: {}, switchedSessionIds: [], archivedSessionIds: ['s-failed-delete'], gitCompleted: true, createdAt: 'now', error: { code: 'ARCHIVE_FAILED', message: 'The native archiving step could not finish.', details: { path: '/worktrees/failed-delete', failedPhase: 'archiving' } } } };
 }

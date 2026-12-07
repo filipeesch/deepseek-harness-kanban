@@ -26,8 +26,9 @@ export interface CheckoutRemovalInput {
 /**
  * Executes the checkout removal a preflight plan authorized. Preparation repeats
  * the refusals that the host can invalidate at any moment — another task's
- * operation and a newly shared checkout — and journals the removal phase before
- * the Git command runs, so a refusal still leaves the task untouched.
+ * operation and a newly shared checkout for worktree-only removal — and journals
+ * the removal phase before the Git command runs, so a refusal still leaves the
+ * task untouched.
  */
 export class CheckoutRemoval {
   constructor(private readonly dependencies: CheckoutRemovalDependencies) {}
@@ -42,14 +43,19 @@ export class CheckoutRemoval {
     // step that produced it, and a checkout shared after the preflight is still caught.
     await this.dependencies.journal.update(input.operationId, (_task, operation) => { operation.phase = 'removing'; });
     this.dependencies.journal.assertOpen();
-    if (input.request.force === true) {
-      const active = await this.dependencies.index.activeOperations(target, input.task.id);
-      if (active.length > 0) {
-        const other = active[0]!;
-        throw new KanbanError('OPERATION_PENDING', 'Another task is operating on this checkout. Wait for that operation to settle before forcing removal.', { taskId: other.taskId, taskTitle: other.title, path: other.path });
+    // Only worktree-only removal treats another task or a native session as a veto.
+    // Card deletion deliberately leaves their references alone, so it reaches the
+    // Git checks below without scanning for them.
+    if (input.request.kind === 'remove') {
+      if (input.request.force === true) {
+        const active = await this.dependencies.index.activeOperations(target, input.task.id);
+        if (active.length > 0) {
+          const other = active[0]!;
+          throw new KanbanError('OPERATION_PENDING', 'Another task is operating on this checkout. Wait for that operation to settle before forcing removal.', { taskId: other.taskId, taskTitle: other.title, path: other.path });
+        }
       }
+      await this.dependencies.sharing.assertExclusive(input.task.id, target, { force: input.request.force === true });
     }
-    await this.dependencies.sharing.assertExclusive(input.task.id, target, { force: input.request.force === true });
     // The checkout must still be removable before archiving can start.
     const project = requireGitProject(this.dependencies.journal.read().project);
     await this.dependencies.git.assertRemovable(project, target, input.task.sessionIds, input.repository);

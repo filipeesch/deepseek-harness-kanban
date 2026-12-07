@@ -22,12 +22,32 @@ function queuedSnapshot(): ReturnType<typeof fixture> {
   return value;
 }
 
+/** A worktree-only removal that failed the sharing check; only that kind offers force. */
 function failedSharedSnapshot(): ReturnType<typeof fixture> {
   const value = fixture();
-  value.state.tasks[0]!.operation = operation({
+  const task = value.state.tasks[0]!;
+  task.worktree = { path: '/trees/shared', branch: 'shared', owned: true, status: 'ready' };
+  task.effectiveCwd = '/trees/shared';
+  task.operation = operation({
+    request: { kind: 'remove', discardChanges: false, expectedWorktreePath: '/trees/shared' },
     phase: 'failed',
     targetPath: '/trees/shared',
     error: { code: 'SHARED_WORKTREE', message: 'Another DSH conversation is using this checkout.', details: { path: '/trees/shared', blockers: [{ kind: 'task', taskId: 't2', title: 'Beta task', path: '/trees/shared' }] } },
+  });
+  return value;
+}
+
+/** A deletion recorded before this contract, still carrying a sharing failure and its force flag. */
+function legacySharedDeletionSnapshot(): ReturnType<typeof fixture> {
+  const value = fixture();
+  const task = value.state.tasks[0]!;
+  task.worktree = { path: '/trees/shared', branch: 'shared', owned: true, status: 'ready' };
+  task.effectiveCwd = '/trees/shared';
+  task.operation = operation({
+    request: { kind: 'delete', discardChanges: false, expectedWorktreePath: '/trees/shared', force: true },
+    phase: 'failed',
+    targetPath: '/trees/shared',
+    error: { code: 'SHARED_WORKTREE', message: 'Another DSH conversation is using this checkout.' },
   });
   return value;
 }
@@ -80,13 +100,50 @@ describe('background destructive UX', () => {
     await user.click(within(dialog).getByRole('checkbox'));
     expect(confirm.disabled).toBe(false);
     await user.click(confirm);
-    await waitFor(() => expect(command).toHaveBeenLastCalledWith({ type: 'task.delete', taskId: 't1', confirmed: true, expectedWorktreePath: null, force: true }));
+    await waitFor(() => expect(command).toHaveBeenLastCalledWith({ type: 'worktree.remove', taskId: 't1', confirmed: true, expectedWorktreePath: '/trees/shared', force: true }));
+  });
+
+  it('offers no force action for a deletion recorded with a sharing failure', async () => {
+    const { user } = mount(legacySharedDeletionSnapshot());
+    await user.click(await screen.findByRole('button', { name: 'Open task Alpha task' }));
+    expect(screen.getAllByText('Task deletion needs attention').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: 'Force remove checkout…' })).toBeNull();
+    const notice = screen.getByRole('region', { name: 'Destructive operations' });
+    expect(within(notice).queryByRole('button', { name: /Force remove checkout/ })).toBeNull();
+    expect(within(notice).getByRole('button', { name: /Retry deletion/ })).toBeTruthy();
+  });
+
+  it('describes an attached checkout as kept by the deletion', async () => {
+    const value = fixture();
+    value.state.tasks[0]!.worktree = { path: '/trees/attached', branch: 'attached', owned: false, status: 'ready' };
+    value.state.tasks[0]!.effectiveCwd = '/trees/attached';
+    const { user } = mount(value);
+    await user.click(await screen.findByRole('button', { name: 'Open task Alpha task' }));
+    await user.click(screen.getByRole('button', { name: 'Delete task' }));
+    const dialog = screen.getByRole('dialog', { name: 'Delete task' });
+    expect(dialog.textContent).toContain('is attached externally and will remain on disk');
+    expect(dialog.textContent).not.toContain('separate discard confirmation');
+  });
+
+  it('does not count an attached checkout as removable in the bulk confirmation', async () => {
+    const value = fixture();
+    value.state.tasks[0]!.worktree = { path: '/trees/attached', branch: 'attached', owned: false, status: 'ready' };
+    value.state.tasks[0]!.effectiveCwd = '/trees/attached';
+    const { user } = mount(value);
+    await screen.findByRole('button', { name: 'Open task Alpha task' });
+    await user.click(screen.getByRole('button', { name: 'Select cards to delete' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select Alpha task' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select Beta task' }));
+    await user.click(screen.getByRole('button', { name: 'Delete 2' }));
+    const dialog = screen.getByRole('dialog', { name: 'Delete selected tasks' });
+    expect(within(dialog).getByText('1 worktree created by Kanban will be removed; branches are kept.')).toBeTruthy();
+    expect(within(dialog).getByText('1 attached or non-Git checkout will remain on disk.')).toBeTruthy();
   });
 
   it('shows failed destructive work in the board notice with recovery', async () => {
     const { user } = mount(failedSharedSnapshot());
     const notice = await screen.findByRole('region', { name: 'Destructive operations' });
-    expect(within(notice).getByText('Task deletion needs attention: Alpha task')).toBeTruthy();
+    expect(within(notice).getByText('Worktree removal needs attention: Alpha task')).toBeTruthy();
     expect(within(notice).getByRole('button', { name: 'Force remove checkout… — Alpha task' })).toBeTruthy();
     await user.click(within(notice).getByRole('button', { name: 'Force remove checkout… — Alpha task' }));
     expect(screen.getByRole('dialog', { name: 'Force remove shared checkout?' })).toBeTruthy();
@@ -152,7 +209,7 @@ describe('background destructive UX', () => {
     const discard = await screen.findByRole('dialog', { name: 'Discard local worktree changes?' });
     await user.click(within(discard).getByRole('checkbox'));
     await user.click(within(discard).getByRole('button', { name: 'Discard changes and continue' }));
-    await waitFor(() => expect(command).toHaveBeenLastCalledWith({ type: 'task.delete', taskId: 't1', confirmed: true, expectedWorktreePath: null, force: true, discardChanges: true }));
+    await waitFor(() => expect(command).toHaveBeenLastCalledWith({ type: 'worktree.remove', taskId: 't1', confirmed: true, expectedWorktreePath: '/trees/shared', force: true, discardChanges: true }));
   });
 
   it('explains a checkout removed externally on the other task binding', async () => {

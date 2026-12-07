@@ -44,6 +44,12 @@ describe('deletion target resolution', () => {
     expect(fake.calls()).toBe(0);
   });
 
+  it('retains an externally attached checkout without probing Git', async () => {
+    const fake = git('/repo/apps/web');
+    await expect(resolveDeletionTarget({ task: task({ worktree: { ...binding, owned: false } }), project: gitProject, git: fake.port })).resolves.toEqual({ checkout: 'retain', retainedPath: '/trees/task', retainReason: 'external' });
+    expect(fake.calls()).toBe(0);
+  });
+
   it('removes a checkout whose base project directory resolves', async () => {
     const fake = git('/repo/apps/web');
     await expect(resolveDeletionTarget({ task: task({ worktree: binding }), project: gitProject, git: fake.port })).resolves.toEqual({ directoryTarget: '/repo/apps/web', checkout: 'remove' });

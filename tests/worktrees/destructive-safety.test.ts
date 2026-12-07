@@ -55,9 +55,9 @@ describe('every removal refusal is decided before archiving can start', () => {
     await mkdir(path.dirname(replacement), { recursive: true });
     await mkdir(replacement);
     let calls = 0;
-    // The second sharing evaluation runs inside the removal preparation.
-    const sharing = { assertExclusive: async () => { calls += 1; if (calls === 2) f.store.state.tasks[0]!.worktree = { path: replacement, branch: 'other', owned: true, status: 'ready' }; } };
-    const coordinator = new WorktreeCoordinator(f.store, f.sessions, f.adapter, { sharing: sharing as never });
+    // The second removability evaluation runs inside the removal preparation.
+    const port = wrap(f.adapter, { assertRemovable: async (...args) => { calls += 1; if (calls === 2) f.store.state.tasks[0]!.worktree = { path: replacement, branch: 'other', owned: true, status: 'ready' }; await f.adapter.assertRemovable(...args); } });
+    const coordinator = new WorktreeCoordinator(f.store, f.sessions, port);
 
     await expect(coordinator.request('task', { kind: 'delete', discardChanges: true })).rejects.toMatchObject({ code: 'OPERATION_TARGET_CHANGED' });
     expect(f.sessions.archiveCalls).toEqual([]);

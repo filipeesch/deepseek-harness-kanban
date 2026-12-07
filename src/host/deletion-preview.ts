@@ -8,7 +8,7 @@
 
 import { isGitProject } from '../shared/project.js';
 import type { GitPort } from '../shared/ports.js';
-import type { HubState, Project, Task } from '../shared/types.js';
+import type { HubState, Project, RetainedCheckoutReason, Task } from '../shared/types.js';
 import { relationsOf } from '../domain/card-relation.js';
 import type { DeletionTarget } from './deletion-target.js';
 
@@ -40,6 +40,8 @@ export interface PreviewCheckout {
   branchKept: boolean;
   /** True when the project is not Git-backed, so the checkout stays on disk. */
   plainFolder: boolean;
+  /** Why a retained checkout stays on disk; absent unless the disposition is `retain`. */
+  retainedReason?: RetainedCheckoutReason;
   disposition: PreviewDisposition;
   localChanges: PreviewLocalChanges;
 }
@@ -121,6 +123,7 @@ export async function previewDeletion(input: DeletionPreviewInput): Promise<Dele
       owned: worktree.owned,
       branchKept: worktree.branch !== 'HEAD',
       plainFolder,
+      ...(target?.checkout === 'retain' && target.retainReason !== undefined ? { retainedReason: target.retainReason } : {}),
       disposition,
       localChanges,
     },
