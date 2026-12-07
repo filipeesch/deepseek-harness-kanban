@@ -23,16 +23,18 @@ Board administration rejects task-owned chat, including descendants. Task creati
 
 ## Apply an approved change
 
-1. `create_board` accepts a complete document; omission uses the default uninstructed flow.
-2. Prefer `set_stage_prompt`, `set_stage_routes`, `set_stage_script`, `set_stage_decision`, `set_layout`, `add_stage`, and `remove_stage`: each rewrites only what it names and keeps every other authored character, comments included.
-3. `update_board` renames or replaces the whole document, preserving unrelated model, keys, layout, descriptions, and comments when the replacement keeps them.
-4. Every write accepts `expect_sha256` (refuse unless the composed document matches that digest), `dry_run` (same report, nothing saved), and `detail` (`summary` by default). A dry review returns its candidate's digest, so a reviewed candidate saves unchanged.
-5. Read the report: changed stages and field names, graph warnings, each scripted stage's board-level authorization once, affected cards, instruction sizes. `detail: full` adds field values. A refusal saves nothing.
+After design approval, review the exact candidate and diff for any routing change. Present validation and impacts with the change, then obtain approval to save. Simple non-routing edits need no extra approval unless required by their contract. See [candidate review](candidate-approval.md).
+
+1. `create_board` defaults to the uninstructed flow if no document is supplied.
+2. Prefer focused stage, route, and layout setters: they preserve all other authored text.
+3. `update_board` renames or replaces the whole document. Preserve unrelated model, keys, layout, descriptions, and comments in a replacement.
+4. Workflow writes accept `expect_sha256` (refuse unless the digest matches), `dry_run` (review without saving), and `detail` (`summary` by default). A dry run returns its digest and report, not the candidate YAML or diff.
+5. Read changed stages and fields, graph warnings, board-level script authorization, affected cards, and instruction sizes. `detail: full` adds values. A refusal saves nothing.
 6. `edit_board_yaml` may scope each edit to a stage and field, disambiguating identical text across stages. A failure names the edit index, occurrence lines and stages, and the closest authored line.
-7. A stale Hub revision is not fatal for a composed write, which is reapplied when every anchor matches; a whole-document replacement is refused, naming the current revision.
+7. A composed write can reapply at a stale revision if all anchors match; a whole-document replacement is refused with the current revision.
 8. Re-read saved content and verify model, layout, and identities. `revert_board` restores a retained revision as a new one.
 
-`remove_stage` refuses while the stage holds cards, naming them; removing the initial stage requires a named replacement. An undrawn layout is saved and ignored. There is no cross-board transaction: apply prerequisites first and report per board.
+`remove_stage` refuses and names cards in the stage; removing the initial stage requires a named replacement. An undrawn layout is saved and ignored. No cross-board transaction: apply prerequisites first and report per board.
 
 Delete only a confirmed empty board, with local or team scope when bound; projects, worktrees, conversations, and workspaces stay. No task movement, deletion, or Hub administration here.
 
@@ -55,7 +57,7 @@ Choose **work start**, **destination selector**, and **default advance** separat
 - **Manual:** no entry instruction means no work starts on entry. With auto mode off and no declared route, completed turns do not move the card.
 - **Agent-selected:** when its current instruction or the user requests routing, the stage reads `list_allowed_transitions`, chooses a configured target from evidence, and calls `set_next_transition` with a reason of at most 200 characters. Only its own card moves, at its next completed-turn end, even with auto mode off. A scripted entry routes only through its captured exit. Parameters are entry data, never secrets or YAML.
 - **Task auto mode:** eligible completed turns advance by the first configured target, or workflow order when omitted, unless a route is declared. Default resolution crosses uninstructed stages without revisiting one.
-- **Decision step:** an authored `decision` block stops the card for the person's choice; no advance — automatic or declared — crosses it, and no agent tool answers it. The person confirms an option in the drawer; a cancelable five-second window precedes the host route, which carries the option and observation as the destination reason. A manual move out asks for the restricted confirmation. Removing a destination stage drops the options that named it, and refuses when the gate would be left with none.
+- **Decision step:** an authored `decision` block stops the card for the person's choice; no advance — automatic or declared — crosses it, and no agent tool answers it. The person confirms in the drawer; the cancelable five-second window precedes the route with its option and observation as the reason. A manual move out asks for the restricted confirmation. Removing a destination stage drops the options that named it, and refuses when the gate would be left with none.
 
 An uninstructed stage or auto mode off alone is not a human gate. Ask for approval instead of predeclaring a gated route; for a durable hold use `pause_task` and ask the human to resume. `[]` prevents default exit. Unanswered questions, pending approvals, and queued messages hold advance; dismissing a question is not approval. `resume_task` neither enables auto mode nor moves a card.
 
