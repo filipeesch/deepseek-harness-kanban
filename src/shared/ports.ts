@@ -35,6 +35,15 @@ export interface SessionTopologyPort {
   /** Include related directories when `within` is set; lineage is always global. */
   topology(within?: string): Promise<SessionTopology>;
 }
+/** The final plugin-owned check one archive submission accepts. */
+export interface SessionArchiveOptions {
+  /**
+   * Run after the awaited idleness read and immediately before the durable archive
+   * mutation, so a pass interrupted during that read cannot still archive.
+   */
+  readonly beforeMutation?: () => void;
+}
+
 /** One stage instruction admitted to a conversation as a plugin-sourced context message. */
 export interface StageInstructionDelivery {
   /** Stable delivery identity; a repeated identity is never delivered twice. */
@@ -93,7 +102,7 @@ export interface SessionPort extends SessionTopologyPort {
   title?(sessionId: string, title: string): Promise<void>;
   /** Deliver one stage instruction as a plugin-sourced message that starts the turn. */
   deliverStageInstruction(sessionId: string, delivery: StageInstructionDelivery): Promise<void>;
-  archive(sessionId: string): Promise<void>;
+  archive(sessionId: string, options?: SessionArchiveOptions): Promise<void>;
   /** Native execution facts: running agents, background work, pending interaction, and the last settled turn. */
   facts(sessionId: string): Promise<ConversationFacts>;
   /**

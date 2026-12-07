@@ -99,10 +99,13 @@ export async function resolveRepository(
   if (!containsPath(root, projectPath)) throw new KanbanError('PROJECT_OUTSIDE_GIT_ROOT', 'The project must be inside its configured Git root.');
   await executor.assertPolicy(project, [root, projectPath], sessionIds, false);
   const commands = createRepositoryCommands({ executor, project, sessionIds });
-  const reported = await requireDirectory((await commands.run(['-C', root, 'rev-parse', '--show-toplevel'], { signal })).trim());
+  // Both facts come from one invocation: a deletion resolves this context before
+  // any cleanup runs, so a second process spawn is pure control-plane latency.
+  const output = (await commands.run(['-C', root, 'rev-parse', '--show-toplevel', '--git-common-dir'], { signal })).trim();
+  const [reportedLine, commonOutput, ...extra] = output.split('\n').map(value => value.trim());
+  if (!reportedLine || !commonOutput || extra.length > 0) throw new KanbanError('INVALID_GIT_OUTPUT', 'Git did not return the repository root and common directory.');
+  const reported = await requireDirectory(reportedLine);
   if (reported !== root) throw new KanbanError('INVALID_GIT_ROOT', 'The configured Git root must be the repository checkout root.', { configured: root, actual: reported });
-  const commonOutput = (await commands.run(['-C', root, 'rev-parse', '--git-common-dir'], { signal })).trim();
-  if (!commonOutput) throw new KanbanError('INVALID_GIT_OUTPUT', 'Git did not return a common directory.');
   const commonDirectory = await requireDirectory(path.resolve(root, commonOutput));
   await executor.assertPolicy(project, [commonDirectory], sessionIds, false);
   return new RepositoryFacts(project, root, projectPath, commonDirectory, commands);

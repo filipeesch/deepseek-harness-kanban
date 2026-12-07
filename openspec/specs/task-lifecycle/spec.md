@@ -54,7 +54,7 @@ The plugin SHALL NOT provide task archive, task restore, or an archived-task vie
 - **THEN** no archived-task view, filter, or restore action is offered
 
 ### Requirement: Successful task deletion archives conversations and keeps its branch
-A successfully completed task deletion SHALL remove the task card, its shared notes, and its stored attachment bytes and archive every retained top-level native DSH conversation associated with the task, including a fork the task adopted, without erasing their histories. Native subagent descendants of those conversations SHALL belong to the task's conversation lineage for ownership decisions but SHALL NOT be moved or archived individually; archiving a parent conversation SHALL gate descendant execution according to native behavior.
+A successfully completed task deletion SHALL remove the task card, its shared notes, and its stored attachment bytes and archive every retained top-level native DSH conversation associated with the task, including a fork the task adopted, without erasing their histories. A connected DSH sidebar SHALL reflect the native archive state without requiring a manual reload: those conversations leave the active list and are available through the existing archive with their retained histories. Unrelated conversations SHALL keep their existing archive state. Native subagent descendants of those conversations SHALL belong to the task's conversation lineage for ownership decisions but SHALL NOT be moved or archived individually; archiving a parent conversation SHALL gate descendant execution according to native behavior.
 
 Before removing an associated worktree, the plugin SHALL return every retained task conversation to the base project path through the all-idle directory coordinator when that base project directory is resolvable. Deletion of a task without an associated worktree SHALL NOT require resolving the base project directory. When the base project directory or the Git root cannot be resolved, deletion SHALL NOT fail for that reason: it SHALL archive the task's conversations without a directory return and SHALL treat an associated checkout it cannot inspect as retained. A retained checkout SHALL keep its directory on disk, SHALL NOT be reported as removed, and SHALL be reported with its recorded path. If the directory return fails for any other reason, the plugin SHALL retain the worktree and recovery information rather than report deletion success.
 
@@ -123,6 +123,12 @@ Successful deletion SHALL remove an eligible associated worktree, including an e
 - **WHEN** a task's stored attachment object cannot be deleted
 - **THEN** the deletion reports that failure
 - **AND** the remaining deletion still completes
+
+#### Scenario: Native lists reflect a successful deletion
+- **WHEN** a task with retained top-level conversations completes deletion while its conversations and an unrelated conversation are listed in a connected DSH sidebar
+- **THEN** the task's conversations leave the active list and can be found through the existing archive without a manual reload
+- **AND** their prior history remains readable through DSH
+- **AND** the unrelated conversation remains active
 
 ### Requirement: Additional explicit consent to discard local worktree changes
 If a worktree removal or task deletion would discard modified tracked files or untracked files, the plugin SHALL require additional explicit discard confirmation beyond the ordinary removal or deletion confirmation. The presence of those changes SHALL result in a discard choice rather than an unconditional prohibition on removal. Declining the discard confirmation SHALL NOT discard the local files or remove the worktree.

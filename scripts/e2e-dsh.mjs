@@ -101,6 +101,8 @@ const scenarioTemplates = new Map([
   ['planner', ['kanban-planner.e2e.template.ts', 'kanban-planner.e2e.ts']],
   ['sharing', ['kanban-sharing.e2e.template.ts', 'kanban-sharing.e2e.ts']],
   ['team-skills', ['kanban-team-skills.e2e.template.ts', 'kanban-team-skills.e2e.ts']],
+  ['deletion-perf', ['kanban-deletion-perf.e2e.template.ts', 'kanban-deletion-perf.e2e.ts']],
+  ['archive-outcome', ['kanban-archive-outcome.e2e.template.ts', 'kanban-archive-outcome.e2e.ts']],
 ]);
 if (only !== undefined && !scenarioTemplates.has(only)) fail('unknown --only value: ' + only);
 // A group is one [template, target] pair or a list of them, so one selector can
@@ -198,7 +200,11 @@ try {
       KANBAN_QUESTION_REVISION_FIXTURE: join(root, 'tests/e2e-dsh/question-revision-pages.jsonl'),
       KANBAN_QUESTION_SCROLL_FIXTURE: join(root, 'tests/e2e-dsh/question-scroll.jsonl'),
       KANBAN_QUESTION_SCROLL_OVERRIDE: join(root, 'tests/e2e-dsh/question-scroll.replay.override.json'),
-      KANBAN_MESSAGES_OVERRIDE: join(root, 'tests/e2e-dsh/messages-stage-entry.replay.override.json') },
+      KANBAN_MESSAGES_OVERRIDE: join(root, 'tests/e2e-dsh/messages-stage-entry.replay.override.json'),
+      // The deletion measurement lane names its run and where its evidence goes.
+      ...Object.fromEntries(['KANBAN_PERF_LABEL', 'KANBAN_PERF_BUILD', 'KANBAN_PERF_REPORT_DIR', 'KANBAN_PERF_REPEATS', 'KANBAN_PERF_BATCH', 'KANBAN_PERF_INVENTORY', 'KANBAN_PERF_STALE', 'KANBAN_PERF_RETAINED',
+        ]
+        .filter(name => process.env[name] !== undefined).map(name => [name, process.env[name]])) },
   });
 } finally {
   // stage is the verified, test-owned mkdtemp result, never a computed checkout path.
