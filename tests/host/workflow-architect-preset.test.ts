@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { cp, mkdtemp, readFile, readdir, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -11,7 +12,7 @@ import { PRODUCT_TOOL_NAMES } from '../../src/host/tools/names.js';
 import { productToolDefinitions, WORKFLOW_DESIGN_TOOLS } from '../../src/host/tools.js';
 import { DESCRIPTION_CEILING } from '../../src/domain/workflow-warnings.js';
 import { AGENT_TRANSITION_REASON_LIMIT } from '../../src/domain/transition-reason.js';
-import { fixture } from './helpers.js';
+import { fixture, taskWithConversation } from './helpers.js';
 
 const root = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const skillRoot = path.join(root, 'presets/skills');
@@ -198,9 +199,9 @@ describe('shipped agent presets', () => {
     const { presets } = await composition();
     const persona = plugin(presets[0]!, 'persona')!.config!.prefix as string;
     for (const phrase of [
-      'an interview answer is not approval to write',
-      'review the exact candidate and its identifiable impacts',
-      'what you inspected, what you validated, and what you exercised',
+      'not approval to write',
+      'review the candidate',
+      'what you inspected, validated, or exercised',
       'engine-enforced rules, card configuration, and agent instructions',
       'not proof that a stage runs',
     ]) expect(persona, phrase).toContain(phrase);
@@ -208,8 +209,9 @@ describe('shipped agent presets', () => {
     const skill = await readFile(path.join(skillRoot, 'kanban-workflow-design/SKILL.md'), 'utf8');
     for (const phrase of [
       'preview_workflow_batch', 'apply_workflow_batch', '(references/batch-authoring.md)',
-      'discovery, never approval to write', 'what you inspected, validated, or exercised',
-      'A validation pass or a measurement never proves',
+      'discovery, never approval to write', 'review the exact candidate, diff, validation, and identifiable impacts against the approved routes',
+      'what you inspected, validated, or exercised',
+      'a validation pass or a measurement never proves',
     ]) expect(skill, phrase).toContain(phrase);
 
     const reference = await readFile(path.join(skillRoot, 'kanban-workflow-design/references/batch-authoring.md'), 'utf8');
@@ -217,7 +219,7 @@ describe('shipped agent presets', () => {
     for (const phrase of [
       'route-stale', 'admitted-advance', 'Engine-enforced', 'Card configuration', 'Agent instructions',
       'A preview handle is not approval', 'verified: true', 'Publishing stays a separate manual action',
-      'stale preview', 'Do not widen a preset',
+      'stale preview', 'Never widen a preset',
     ]) expect(reference, phrase).toContain(phrase);
 
     // The batch tools stay behind the architect gate; a role mask never grows to hold them.
@@ -434,71 +436,73 @@ describe('workflow architect authoring guidance', () => {
     const { persona, skill } = await guidance();
     expect(persona).toContain('decision_request');
     expect(persona).toContain('a suggestion is not agreement');
-    expect(persona).toContain('not assent to save');
-    expect(skill).toContain('Treat every alternate path, rework loop, and exit condition as a decision');
-    expect(skill).toContain('when an unresolved answer would change the goal');
+    expect(skill).toContain('not assent to save');
+    expect(persona).toContain('even when goal, ownership, and completion stay fixed');
+    expect(skill).toContain('even when the goal, stage ownership, and completion criteria stay fixed');
     expect(skill).toContain('`decision_request`');
   });
 
-  it('presents the stage-and-route plan once before saving', async () => {
+  it('presents the complete design once, before any candidate', async () => {
     const { persona, skill } = await guidance();
-    expect(persona).toContain('stage-and-route plan');
-    expect(persona).toContain('origin, destination, and trigger or condition');
-    expect(persona).toContain('Ask once whether that plan makes sense');
-    expect(skill).toContain('concrete stage-and-route plan');
-    expect(skill).toContain('trigger or condition');
+    expect(persona).toContain('Approve the design before drafting');
+    expect(persona).toContain('Ask for explicit approval');
+    expect(persona).not.toContain('every stage and every transition');
+    expect(skill).toContain('complete design in plain language');
+    expect(skill).toContain('Every transition or named exit shown carries its origin, destination, and trigger or condition');
+    expect(skill).not.toContain('every stage and every transition');
     expect(skill).toContain('clear assent in chat approves it');
     expect(skill).toContain('no per-route confirmation');
   });
 
   it('separates additions, changes, and removals from retained behavior', async () => {
     const { persona, skill, batch } = await guidance();
-    for (const text of [persona, skill]) {
-      expect(text).toContain('additions, changes, and removals');
-      expect(text).toContain('retained behavior');
-    }
-    expect(persona).toContain('changed exit or default destination');
-    expect(skill).toContain('changed exit or default destination of an existing stage');
-    expect(persona).toContain('Remove or realign any candidate behavior outside the plan');
+    expect(skill).toContain('additions, changes, and removals');
+    expect(skill).toContain('retained behavior');
+    expect(skill).toContain('changed exits and defaults');
+    expect(skill).toContain('Drop unapproved behavior');
     expect(batch).toContain('remove or renew approval');
   });
 
   it('reviews the whole diagram for a new workflow and previews only on request', async () => {
     const { persona, skill } = await guidance();
-    expect(persona).toContain('organize the whole drawing');
+    expect(persona).toContain('organizes the whole drawing');
     expect(persona).toContain('main path');
     expect(persona).toContain('diagram preview only when asked');
     expect(skill).toContain('without waiting for a layout request');
-    expect(skill).toContain('For a new workflow, organize the whole drawing');
+    expect(skill).toContain('A new workflow organizes the whole drawing');
     expect(skill).toContain('for a requested preview only');
   });
 
   it('limits an edit to new stages and preserves existing authored layout', async () => {
     const { persona, skill } = await guidance();
-    expect(persona).toContain('place only newly added stages and their connections');
+    expect(persona).toContain('places only newly added stages and their connections');
     expect(persona).toContain('preserving existing authored positions, sizes, connection layouts');
-    expect(skill).toContain('arrange only new stages and their connections');
-    expect(skill).toContain('Preserve existing authored positions, sizes, connection layouts');
+    expect(skill).toContain('arranges only new stages and connections');
+    expect(skill).toContain('preserving existing authored positions, sizes, connection layouts');
     expect(skill).toContain('instruction-only edit writes no layout');
     expect(skill).toContain('never create a temporary board');
   });
 
   it('allows a single question page or none when the design is settled', async () => {
-    const { skill } = await guidance();
-    expect(skill).toMatch(/a single page when one material question remains/);
-    expect(skill).toMatch(/none when everything is settled/);
+    const { skill, batch } = await guidance();
+    expect(skill).toMatch(/a single page when one material question remains|a single page when one remains/);
+    expect(skill).toContain('send no page when nothing remains');
+    expect(skill).not.toContain('none when everything is settled');
+    // R0's limiting rule and its later-round skip path must not survive.
+    expect(skill).not.toContain('Ask before proposing when an open answer would change the goal, stage ownership, or completion criteria');
+    expect(batch).not.toContain('would change the goal, the stage ownership, or the completion criteria');
     // The reviewed minimum alone fails these cases, so it must not stand as written.
     expect(skill).not.toContain('for 3–5 useful pages per turn, then');
   });
 
   it('requires a plan comparison and the reviewed candidate digest, separate from structural review', async () => {
     const { batch, operations } = await guidance();
-    expect(batch).toContain('Compare the candidate with the agreed plan');
+    expect(batch).toContain('Compare the candidate with the agreed design');
     expect(batch).toContain('treat a shifted default as a difference even when its YAML is unchanged');
     expect(batch).toContain('`validate_workflow` checks structure only');
     expect(batch).toContain('quote the reviewed digest');
-    expect(operations).toContain('refuse unless the composed document matches that digest');
-    expect(operations).toContain("A dry review returns its candidate's digest");
+    expect(operations).toContain('`expect_sha256` (refuse unless the digest matches)');
+    expect(operations).toContain('A dry run returns its digest and report, not the candidate YAML or diff');
   });
 
   it('requires deriving an implicit default that the report does not show', async () => {
@@ -528,6 +532,123 @@ describe('workflow architect authoring guidance', () => {
     expect(skill).toContain('boardless candidate');
     expect(operations).toContain('Both need a real board id');
     expect(operations).toContain('boardless candidate');
+  });
+
+  it('requires investigation and an opening Decision Request before a recommendation', async () => {
+    const { persona, skill, batch } = await guidance();
+    expect(persona).toContain('Never propose before aligning');
+    expect(persona).toContain('Read the exact workflow');
+    expect(persona).toContain('open a decision_request round and stop before recommending a solution');
+    expect(skill).toContain('Open each design or revision with a diagnosis and `decision_request`');
+    expect(skill).toContain('Ask a short, adaptive round on open material choices');
+    // Knowing the exact scope does not resolve an open completion or routing choice.
+    for (const text of [persona, skill]) {
+      expect(text).toContain('purpose and scope are clear and no material choice is open');
+      expect(text).toMatch(/use one page to confirm or correct your interpretation/i);
+    }
+    expect(skill).toContain('End the turn before recommending.');
+    expect(skill).toContain('A read-only inquiry needs no opening round');
+    expect(skill).toContain('After alignment, send no page when nothing remains');
+    expect(batch).toContain('After the opening round in the [design skill](../SKILL.md#discover-and-interview), ask a short, adaptive `decision_request` batch only while');
+    expect(batch).not.toContain('. Ask a short, adaptive `decision_request` batch only while');
+    expect(skill).toContain('settle every unresolved material route, rework, exit, or implicit/default change');
+    expect(skill).toContain('even when the goal, stage ownership, and completion criteria stay fixed');
+  });
+
+  it('makes example cards evidence, never standing policy', async () => {
+    const { persona, skill } = await guidance();
+    expect(persona).toMatch(/NEVER let supplied or discovered example cards bias the workflow/);
+    expect(persona).toContain('never a template');
+    expect(persona).toContain('another card in the same role');
+    expect(persona).toContain('ask through decision_request instead of encoding an assumption');
+    expect(skill).toContain('## Keep example cards out of standing policy');
+    expect(skill).toContain('Verify the general gap against the workflow contract');
+    expect(skill).toContain('substitute a different card in the same role');
+    expect(skill).toContain('ask through `decision_request`');
+  });
+
+  it('approves the complete design before any candidate YAML, preview, or dry run', async () => {
+    const { persona, skill, batch, operations } = await guidance();
+    expect(persona).toContain('Draft no workflow YAML, preview, or dry-run candidate before that approval');
+    expect(persona).toContain('ask for separate candidate approval only where the standing contract requires it');
+    expect(persona).toContain('obtaining design approval before drafting a material change');
+    expect(skill).toContain('Draft no workflow YAML, preview, or dry-run candidate before that approval');
+    expect(skill).toContain('ask for separate candidate approval only where the standing contract requires it');
+    expect(skill).toContain('for a material change, realign and get design approval before drafting it');
+    expect(batch).toContain('Compose no candidate before explicit approval of the complete design');
+    expect(batch).toContain('Obtain explicit approval of that exact candidate before applying');
+    expect(batch).toContain('For a stale preview or a changed candidate');
+    expect(batch).toContain('obtain fresh explicit candidate approval');
+    expect(batch).toContain('If the design changes materially, align and approve it before composing the replacement');
+    expect(batch).not.toContain('where candidate approval is required');
+    expect(skill).toContain('before authoring or reviewing stage text');
+    expect(skill).toContain('impacts, and publishing scope');
+    expect(operations).toContain('apply prerequisites first and report per board');
+    expect(operations).toContain('review the exact candidate and diff for any routing change');
+    expect(operations).toContain('Present validation and impacts with the change, then obtain approval to save');
+    expect(operations).toContain('Simple non-routing edits need no extra approval unless required by their contract');
+    const candidateReview = await readFile(path.join(skillRoot, 'kanban-workflow-design/references/candidate-approval.md'), 'utf8');
+    expect(candidateReview).toContain('A report is not the candidate');
+    expect(candidateReview).toContain('match its SHA-256 to the dry-run digest');
+    expect(candidateReview).toContain('`expect_sha256`');
+    expect(candidateReview).toContain('stop without saving');
+    expect(candidateReview).toContain('Do not save routing through a focused operation that can rebase');
+    expect(candidateReview).toContain('using both `expected_revision` and `expect_sha256`');
+    expect(candidateReview).toContain('A stale base invalidates impact approval even if the YAML digest is unchanged');
+    expect(persona).toContain('upgrade plugins without a request');
+  });
+
+  it('preserves the graph and aligns material routing before the final design', async () => {
+    const { persona, skill, batch } = await guidance();
+    expect(persona).toContain('keep the existing stage-and-route graph by default');
+    expect(persona).toContain('implicit/default change');
+    expect(skill).toContain('Preserve the existing stage-and-route graph by default');
+    expect(skill).toContain('implicit/default change');
+    expect(batch).toContain('Preserve the stage-and-route graph by default');
+    expect(batch).toContain('before the design is final');
+  });
+
+  it('scopes the full map to new or broad work and summarizes a narrow edit', async () => {
+    const { persona, skill } = await guidance();
+    for (const text of [persona, skill]) {
+      expect(text).toContain('full stage-and-route map');
+      expect(text).toContain('new or broad design');
+      expect(text).toContain('narrow edit');
+      expect(text).toMatch(/summariz(e|es) (what stays|retained behavior)/);
+      expect(text).toMatch(/omit(s)? (no )?unaffected routes|lists no unaffected route/);
+      // The unconditional full-map command must not survive anywhere.
+      expect(text).not.toContain('every stage and every transition');
+    }
+    expect(skill).toContain('Every transition or named exit shown carries its origin, destination, and trigger or condition');
+  });
+
+  it('aligns effective routes before approval and rechecks the candidate after it', async () => {
+    const { persona, skill, batch } = await guidance();
+    for (const text of [persona, skill]) {
+      expect(text).toContain('Before approval, compare current and proposed effective routes');
+      expect(text).toContain('order-derived defaults');
+    }
+    expect(skill).toContain('including an order-derived default');
+    expect(batch).toContain('compare current and proposed effective routes');
+    expect(batch).toContain('order-derived defaults and indirect effects');
+    expect(batch).toContain('settle any material shift before the design is final');
+    // The design checkpoint precedes approval; the candidate checkpoint follows it.
+    const comparison = skill.indexOf('Before approval, compare current and proposed effective routes');
+    const approval = skill.indexOf('Ask once for explicit approval of that design');
+    const candidate = skill.indexOf('review the exact candidate');
+    expect(comparison).toBeGreaterThan(0);
+    expect(comparison).toBeLessThan(approval);
+    expect(approval).toBeLessThan(candidate);
+  });
+
+  it('compares an edit candidate with the saved drawing at comparable card counts', async () => {
+    const { skill } = await guidance();
+    expect(skill).toContain('compare it with the saved drawing');
+    expect(skill).toContain('comparable card counts');
+    expect(skill).not.toContain("Measure an edit's unsaved candidate with `layout_metrics`; reserve");
+    expect(skill).toContain('automatic placement for displacement or clutter');
+    expect(skill).toContain('even when authored positions are unchanged');
+    expect(skill).toContain('An instruction-only edit writes no layout');
   });
 });
 
@@ -589,8 +710,8 @@ afterEach(async () => {
   for (const value of toolFixtures.splice(0).reverse()) await value.close();
 });
 
-function execution(): ToolRunContext {
-  return { signal: new AbortController().signal, agent: { id: 'ordinary-session' }, deferContext: vi.fn(), concludeTurn: vi.fn() } as unknown as ToolRunContext;
+function execution(sessionId = 'ordinary-session'): ToolRunContext {
+  return { signal: new AbortController().signal, agent: { id: sessionId }, deferContext: vi.fn(), concludeTurn: vi.fn() } as unknown as ToolRunContext;
 }
 
 async function toolFixture(): Promise<ToolFixture> {
@@ -600,10 +721,10 @@ async function toolFixture(): Promise<ToolFixture> {
   return value;
 }
 
-async function runTool(f: ToolFixture, name: string, args: Record<string, unknown>): Promise<any> {
+async function runTool(f: ToolFixture, name: string, args: Record<string, unknown>, sessionId?: string): Promise<any> {
   const definition = f.tools.find(candidate => candidate.name === name);
   if (!definition) throw new Error('Missing tool ' + name);
-  return definition.execute(args, execution());
+  return definition.execute(args, execution(sessionId));
 }
 
 async function authoredBoard(f: ToolFixture, boardId: string): Promise<string> {
@@ -747,6 +868,20 @@ describe('workflow architect authoring scenarios', () => {
     expect((await runTool(f, 'layout_metrics', { board_id: boardId, cards: 'empty' })).metrics).toEqual(correctedMetrics);
   });
 
+  it('compares an insertion candidate with the saved drawing before applying it', async () => {
+    const f = await toolFixture();
+    const boardId = await boardWith(f, SUBFLOW);
+    const saved = (await runTool(f, 'layout_metrics', { board_id: boardId, cards: 'empty' })).metrics;
+    const candidate = SUBFLOW.replace('  - id: done', '  - id: verify\n    label: Verify\n    allowed_transitions: []\n  - id: done');
+    const measured = (await runTool(f, 'layout_metrics', { board_id: boardId, yaml: candidate, cards: 'empty' })).metrics;
+    // Comparable card counts expose the automatic placement the inserted stage gains.
+    expect(measured).not.toEqual(saved);
+    expect(await authoredBoard(f, boardId)).toBe(SUBFLOW);
+    // An instruction-only edit leaves the saved drawing's metrics unchanged.
+    expect((await runTool(f, 'set_stage_prompt', { board_id: boardId, stage_id: 'intake', prompt: 'Confirm the request.' })).saved).toBe(true);
+    expect((await runTool(f, 'layout_metrics', { board_id: boardId, cards: 'empty' })).metrics).toEqual(saved);
+  });
+
   it('reports an added stage but not the implicit default that insertion shifts', async () => {
     const f = await toolFixture();
     const boardId = await boardWith(f, SUBFLOW);
@@ -754,17 +889,63 @@ describe('workflow architect authoring scenarios', () => {
     const before = parseWorkflow(await authoredBoard(f, boardId));
     // An ordinary stage with no authored list defaults to the following stage.
     expect(defaultDestination(before, 'intake')?.id).toBe('done');
+    // Design checkpoint: the agreed insertion position already implies intake -> verify,
+    // so the plan can compare effective routes before any candidate YAML is drafted.
+    const planned = {
+      ...before,
+      columns: [before.columns[0]!, { id: 'verify', name: 'Verify' }, ...before.columns.slice(1)],
+    };
+    expect(defaultDestination(planned, 'intake')?.id).toBe('verify');
 
     const preview = await runTool(f, 'add_stage', { board_id: boardId, after: 'intake', stage_yaml: 'id: verify\nlabel: Verify\nallowed_transitions: []', dry_run: true });
     expect(preview.saved).toBe(false);
     // The report names the added stage only; intake's changed effective default is silent.
     expect(preview.report.stages).toEqual([{ stage: 'verify', change: 'added' }]);
 
-    expect((await runTool(f, 'add_stage', { board_id: boardId, after: 'intake', stage_yaml: 'id: verify\nlabel: Verify\nallowed_transitions: []' })).saved).toBe(true);
-    const after = parseWorkflow(await authoredBoard(f, boardId));
+    const candidate = SUBFLOW.replace('  - id: done', '  - id: verify\n    label: Verify\n    allowed_transitions: []\n  - id: done');
+    const approvedDigest = createHash('sha256').update(candidate).digest('hex');
+    expect(preview.sha256).toBe(approvedDigest);
+    expect(await authoredBoard(f, boardId)).toBe(SUBFLOW);
+    const args = { board_id: boardId, after: 'intake', stage_yaml: 'id: verify\nlabel: Verify\nallowed_transitions: []' };
+    const refused = await runTool(f, 'add_stage', { ...args, expect_sha256: '0'.repeat(64) });
+    expect(refused).toMatchObject({ saved: false, error: { code: 'EXPECTED_SHA256_MISMATCH' } });
+    expect(await authoredBoard(f, boardId)).toBe(SUBFLOW);
+    expect((await runTool(f, 'add_stage', { ...args, expect_sha256: approvedDigest })).saved).toBe(true);
+    expect(await authoredBoard(f, boardId)).toBe(candidate);
+    const after = parseWorkflow(candidate);
     expect(defaultDestination(after, 'intake')?.id).toBe('verify');
     // Intake's authored block never changed; only its effective default did.
     expect(after.columns.find(column => column.id === 'intake')?.allowedTransitions).toBeUndefined();
     expect((await runTool(f, 'get_stage', { board_id: boardId, stage_id: 'intake' })).yaml).toBe(intakeBefore);
+  });
+
+
+  it('refuses a stale routing replacement with unchanged candidate bytes and refreshed card impacts', async () => {
+    const f = await toolFixture();
+    const baseline = SUBFLOW.replace('    label: Intake', '    label: Intake\n    allowed_transitions: [done]');
+    const boardId = await boardWith(f, baseline);
+    const task = await taskWithConversation(f.app, { boardId, projectId: f.project.id, title: 'Active task', description: '' });
+    await f.app.whenSettled();
+    const candidate = baseline.replace('allowed_transitions: [done]', 'allowed_transitions: []');
+    const before = await runTool(f, 'get_board_yaml', { board_id: boardId });
+    const args = { board_id: boardId, workflow_yaml: candidate, detail: 'full' };
+    const reviewed = await runTool(f, 'update_board', { ...args, expected_revision: before.hubRevision, dry_run: true });
+    expect(reviewed.report.affectedCards).toEqual([]);
+
+    const declaration = await runTool(f, 'set_next_transition', { column_id: 'done', reason: 'Ready to finish.' }, task.sessionIds[0]!);
+    expect(declaration.recorded).toMatchObject({ columnId: 'done' });
+    const current = await runTool(f, 'get_board_yaml', { board_id: boardId });
+    expect(current.yaml).toBe(baseline);
+    expect(current.hubRevision).toBeGreaterThan(reviewed.hubRevision);
+    const stale = await runTool(f, 'update_board', { ...args, expected_revision: reviewed.hubRevision, expect_sha256: reviewed.sha256 });
+    expect(stale).toMatchObject({ saved: false, error: { code: 'REVISION_CONFLICT' } });
+    expect(await authoredBoard(f, boardId)).toBe(baseline);
+
+    const refreshed = await runTool(f, 'update_board', { ...args, expected_revision: current.hubRevision, dry_run: true });
+    expect(refreshed.sha256).toBe(reviewed.sha256);
+    expect(refreshed.report.affectedCards).toContainEqual({ taskId: task.id, stage: 'intake', reason: 'route-removed' });
+    const saved = await runTool(f, 'update_board', { ...args, expected_revision: refreshed.hubRevision, expect_sha256: refreshed.sha256 });
+    expect(saved.saved).toBe(true);
+    expect(await authoredBoard(f, boardId)).toBe(candidate);
   });
 });

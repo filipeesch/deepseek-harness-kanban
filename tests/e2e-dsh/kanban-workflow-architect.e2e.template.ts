@@ -103,7 +103,12 @@ it('mounts the installed architect preset, scopes its persona and skill, and reu
   // Plan mode intentionally does not compete with the Architect's approval interview.
   expect(architectTools).not.toContain('exit_plan_mode');
   expect(standardTools).toContain('exit_plan_mode');
-  expect(standardTools.filter(name => name !== 'exit_plan_mode').every(name => architectTools.includes(name))).toBe(true);
+  // The architect composition keeps the ordinary tools and replaces plan mode. A host
+  // capability the preset does not declare stays out by design; it is a Standard extra,
+  // not a tool the Architect lost.
+  const hostOnlyStandardTools = new Set(['office_render', 'office_convert', 'office_recalculate']);
+  const hostOnly = standardTools.filter(name => name !== 'exit_plan_mode' && !hostOnlyStandardTools.has(name) && !architectTools.includes(name));
+  expect(hostOnly).toEqual([]);
   for (const name of ['decision_request', 'create_board', 'edit_board_yaml', 'list_hubs']) {
     const global = scaffold.ctx.tools.get(name);
     expect(global).toBeDefined();
@@ -116,6 +121,8 @@ it('mounts the installed architect preset, scopes its persona and skill, and reu
   const persona = (assembly: typeof architectPrompt) => assembly.sections.find(row => row.name === 'deployment:persona-prefix')?.text ?? '';
   expect(persona(architectPrompt)).toContain('You are Kanban Workflow Architect.');
   expect(persona(architectPrompt)).toContain('decision_request');
+  expect(persona(architectPrompt)).toContain('NEVER let supplied or discovered example cards bias');
+  expect(persona(architectPrompt)).toContain('Approve the design before drafting');
   expect(persona(standardPrompt)).not.toContain('Kanban Workflow Architect');
   expect(architectPrompt.sections.length).toBeGreaterThan(1);
 
@@ -135,6 +142,8 @@ it('mounts the installed architect preset, scopes its persona and skill, and reu
   };
   expect(loaded.name).toBe(SKILL);
   expect(loaded.content).toContain('# Kanban Workflow Design');
+  expect(loaded.content).toContain('## Keep example cards out of standing policy');
+  expect(loaded.content).toContain('A read-only inquiry needs no opening round');
   expect(loaded.resourceBase).toEqual({ kind: 'directory', path: skillDirectory });
   expect(await readFile(join(loaded.resourceBase.path, 'references/workflow-yaml.md'), 'utf8')).not.toHaveLength(0);
   const baselineCatalog = await scaffold.ctx.skills.list({ cwd: scaffold.workspaceCwd, scope: standard });
