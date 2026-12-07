@@ -13,6 +13,7 @@ import type { GitDeadline, GitExecutor, SessionPort, CommandResult, ProjectProbe
 import type { GitProject } from '../shared/types.js';
 import { KanbanError, invariant } from '../shared/errors.js';
 import { createNativeSessionFacts, inspectedOpenTurn, nativePendingKinds } from './native-facts.js';
+import { scanRelatedSessions, type TopologySession } from './session-topology.js';
 import type { ConversationBlocker, ConversationIdleReport } from '../shared/conversation-idle.js';
 import { optionalService } from './scripted/native-policy.js';
 import type { ConversationFactsReader } from './conversation-facts.js';
@@ -89,6 +90,9 @@ function commonPolicy(policies: SandboxExecutionPolicy[]): SandboxExecutionPolic
     'These conversations have incompatible sandbox roots; no existing policy safely confines a shared Git operation.');
   return selected;
 }
+
+/** The listed session metadata one ownership scan reads, as the gateway reports it. */
+type ListedSession = { sessionId: unknown; cwd?: string; parentSessionId?: unknown; origin?: 'subagent'; projections?: { values?: { workingDirectory?: unknown } } };
 
 /** The minimal public job-registry face Kanban needs; absent leaves job cancellation unavailable. */
 interface JobControlPort { kill(id: string, caller: string, reason?: string): 'requested' | 'already-finished' }
@@ -249,6 +253,49 @@ export function createNativePorts(ctx: Context, options: NativePortsOptions = {}
     events: async id => (await history.read(id)).events,
     deliver: (target, entry) => { target.agent.followup(createStageInstructionMessage(entry)); },
   });
+  /** The listed metadata and the union of listed and live identifiers one scan reads. */
+  const listedSessions = async (): Promise<{ items: Map<string, ListedSession>; ids: Set<string> }> => {
+    const listed = await ctx.sessionController.list({}, AbortSignal.timeout(READ_TIMEOUT_MS));
+    const items = new Map<string, ListedSession>(listed.items.map(item => [String(item.sessionId), item as ListedSession]));
+    const ids = new Set<string>([...listed.items.map(item => String(item.sessionId)), ...ctx.sessions.list().map(session => String(session.id))]);
+    return { items, ids };
+  };
+  /**
+   * The ownership scan one checkout sharing decision reads. Candidates are the
+   * listed projection, the listed cwd, and a native workspace that already assigns
+   * the scanned checkout; the live effective directory is a thunk read at the
+   * session's ordered decision boundary. Workspace lookups stay serial and the scan
+   * reads one path at a time, exactly as the pre-extraction loop did, so no
+   * filesystem read runs ahead of the decision that needs it.
+   */
+  const runScan = async (target: string, items: Map<string, ListedSession>, ids: Set<string>, read: (sessionId: string) => Promise<string>) => {
+    const workspaceSessions = new Set<string>();
+    const workspaces = typeof ctx.workspaceRegistry.list === 'function' ? ctx.workspaceRegistry.list() : [];
+    for (const workspace of workspaces) {
+      const path = await directoryPath(workspace.path).catch(() => undefined);
+      if (path === target) for (const sessionId of workspace.sessionIds) workspaceSessions.add(String(sessionId));
+    }
+    const sessions: TopologySession[] = [];
+    for (const key of ids) {
+      const candidates: string[] = [];
+      const item = items.get(key);
+      const projected = item?.projections?.values?.workingDirectory;
+      if (typeof projected === 'string') candidates.push(projected);
+      if (item?.cwd) candidates.push(item.cwd);
+      if (workspaceSessions.has(key)) candidates.push(target);
+      sessions.push({
+        sessionId: key,
+        candidates,
+        liveDirectory: () => {
+          const live = ctx.sessions.get(SessionId(key));
+          if (live === undefined) return undefined;
+          try { return ctx.workingDirectory.get(live); } catch { return undefined; }
+        },
+      });
+    }
+    return scanRelatedSessions(sessions, target, { resolve: directoryPath, read });
+  };
+
   const sessions: SessionPort = {
     async create(projectPath, workspaceId) {
       const cwd = await directoryPath(projectPath);
@@ -270,6 +317,7 @@ export function createNativePorts(ctx: Context, options: NativePortsOptions = {}
         absolute(projection.values.workingDirectory);
         return projection.values.workingDirectory;
       }
+      // No authoritative projection: this read replays the native history instead.
       // Header-only list cwd and migration cache hints may be stale. Read the exact native observation.
       const cwd = inspectedDirectory(await history.read(id, { signal }));
       invariant(cwd, 'SESSION_CONTEXT_UNAVAILABLE', 'This conversation has no recorded effective project directory.');
@@ -335,8 +383,12 @@ export function createNativePorts(ctx: Context, options: NativePortsOptions = {}
     async deliverStageInstruction(id, delivery) {
       await stageDelivery(id, delivery);
     },
-    async archive(id) {
+    async archive(id, options = {}) {
       invariant(await sessions.isIdle(id), 'SESSION_ACTIVE', 'Active conversations cannot be archived by task cleanup.');
+      // The plugin's operation lifetime is re-checked after the awaited idleness
+      // read and immediately before the durable write, so a pass that was cancelled
+      // or disposed during that read cannot still archive.
+      options.beforeMutation?.();
       // Native archive checks its waterfall again; no stopActivity and no log deletion.
       await ctx.workspaceRegistry.archiveSession(SessionId(id));
     },
@@ -359,50 +411,19 @@ export function createNativePorts(ctx: Context, options: NativePortsOptions = {}
     },
     async directories(within?: string) {
       const target = within ? await directoryPath(within) : undefined;
-      const listed = await ctx.sessionController.list({}, AbortSignal.timeout(READ_TIMEOUT_MS));
-      const items = new Map(listed.items.map((item) => [String(item.sessionId), item]));
-      const ids = new Set([...listed.items.map((item) => item.sessionId), ...ctx.sessions.list().map((session) => session.id)]);
-      const workspaceSessions = new Set<string>();
-      if (target) {
-        const workspaces = typeof ctx.workspaceRegistry.list === 'function' ? ctx.workspaceRegistry.list() : [];
-        for (const workspace of workspaces) {
-          const path = await directoryPath(workspace.path).catch(() => undefined);
-          if (path === target) for (const sessionId of workspace.sessionIds) workspaceSessions.add(String(sessionId));
-        }
+      const { items, ids } = await listedSessions();
+      if (target === undefined) {
+        const result: Array<{ sessionId: string; directory: string }> = [];
+        for (const id of ids) result.push({ sessionId: id, directory: await sessions.directory(id) });
+        return result;
       }
-      const related = async (value: string): Promise<boolean> => {
-        try {
-          const path = await directoryPath(value);
-          return inside(target!, path);
-        } catch { return true; }
-      };
-      const result: Array<{ sessionId: string; directory: string }> = [];
-      for (const id of ids) {
-        if (target) {
-          const candidates: string[] = [];
-          const live = ctx.sessions.get(SessionId(id));
-          if (live) { try { candidates.push(ctx.workingDirectory.get(live)); } catch { /* fall back to listed cwd */ } }
-          const item = items.get(String(id));
-          const projected = (item as { projections?: { values?: { workingDirectory?: unknown } } } | undefined)?.projections?.values?.workingDirectory;
-          if (typeof projected === 'string') candidates.push(projected);
-          if (item?.cwd) candidates.push(item.cwd);
-          if (workspaceSessions.has(String(id))) candidates.push(target);
-          let candidateRelated = false;
-          for (const candidate of candidates) if (await related(candidate)) { candidateRelated = true; break; }
-          if (!candidateRelated) continue;
-        }
-        result.push({ sessionId: id, directory: await sessions.directory(id) });
-      }
-      return result;
+      return runScan(target, items, ids, id => sessions.directory(id));
     },
     async topology(within?: string) {
       const target = within ? await directoryPath(within) : undefined;
-      const listed = await ctx.sessionController.list({}, AbortSignal.timeout(READ_TIMEOUT_MS));
-      const items = new Map(listed.items.map((item) => [String(item.sessionId), item]));
-      const ids = new Set([...listed.items.map((item) => item.sessionId), ...ctx.sessions.list().map((session) => session.id)]);
+      const { items, ids } = await listedSessions();
       const lineage: Array<{ sessionId: string; parentSessionId?: string; origin?: 'subagent' }> = [];
-      for (const id of ids) {
-        const key = String(id);
+      for (const key of ids) {
         const item = items.get(key);
         const live = ctx.sessions.get(SessionId(key));
         const parent = item?.parentSessionId !== undefined
@@ -412,35 +433,7 @@ export function createNativePorts(ctx: Context, options: NativePortsOptions = {}
         lineage.push({ sessionId: key, ...(parent ? { parentSessionId: parent } : {}), ...(origin ? { origin } : {}) });
       }
       if (target === undefined) return { related: [], lineage };
-      const workspaceSessions = new Set<string>();
-      const workspaces = typeof ctx.workspaceRegistry.list === 'function' ? ctx.workspaceRegistry.list() : [];
-      for (const workspace of workspaces) {
-        const path = await directoryPath(workspace.path).catch(() => undefined);
-        if (path === target) for (const sessionId of workspace.sessionIds) workspaceSessions.add(String(sessionId));
-      }
-      const related = async (value: string): Promise<boolean> => {
-        try {
-          const path = await directoryPath(value);
-          return inside(target, path);
-        } catch { return true; } // An unreadable peer remains fail-closed.
-      };
-      const result: Array<{ sessionId: string; directory: string }> = [];
-      for (const id of ids) {
-        const key = String(id);
-        const candidates: string[] = [];
-        const live = ctx.sessions.get(SessionId(key));
-        if (live) { try { candidates.push(ctx.workingDirectory.get(live)); } catch { /* fall back to listed cwd */ } }
-        const item = items.get(key);
-        const projected = (item as { projections?: { values?: { workingDirectory?: unknown } } } | undefined)?.projections?.values?.workingDirectory;
-        if (typeof projected === 'string') candidates.push(projected);
-        if (item?.cwd) candidates.push(item.cwd);
-        if (workspaceSessions.has(key)) candidates.push(target);
-        let candidateRelated = false;
-        for (const candidate of candidates) if (await related(candidate)) { candidateRelated = true; break; }
-        if (!candidateRelated) continue;
-        result.push({ sessionId: key, directory: await sessions.directory(key) });
-      }
-      return { related: result, lineage };
+      return { related: await runScan(target, items, ids, id => sessions.directory(id)), lineage };
     },
   };
   const executor: GitExecutor = {

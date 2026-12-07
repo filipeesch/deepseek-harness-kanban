@@ -57,7 +57,10 @@ export class TestSessions implements SessionPort {
   if(current!==target)throw new KanbanError('CONTEXT_MISMATCH','The native conversation is not in the configured task directory.');
  }
  async setDirectory(id:string,cwd:string){if(this.busy.has(id))throw new KanbanError('SESSION_BUSY','Busy test session.');this.dirs.set(id,cwd);}
- async isIdle(id:string){return !this.busy.has(id) && (this.background.get(id)?.length ?? 0) === 0;}
+ idleReads=new Map<string,number>();
+ async isIdle(id:string){this.idleReads.set(id,(this.idleReads.get(id) ?? 0)+1);return !this.busy.has(id) && (this.background.get(id)?.length ?? 0) === 0;}
+ /** How many idleness reads one conversation received; the deletion gates are counted here. */
+ idleReadCount(id:string){return this.idleReads.get(id) ?? 0;}
  async idleReport(id:string):Promise<ConversationIdleReport>{const blockers:ConversationIdleReport['blockers'][number][]=[];
   if(this.busy.has(id))blockers.push({family:'turn'});
   for(const job of this.background.get(id)??[])blockers.push({family:'job',id:job.id,label:job.label});
@@ -74,7 +77,8 @@ export class TestSessions implements SessionPort {
  async deliverStageInstruction(id:string,delivery:StageInstructionDelivery){if(this.failSend)throw new KanbanError('SEND_FAILED','Injected native admission failure.');if(this.requests.has(delivery.requestId))return;this.requests.add(delivery.requestId);this.sent.push({id,text:delivery.text,requestId:delivery.requestId,kind:'stage-instruction',summary:delivery.summary});}
  titles=new Map<string,string>();
  async title(id:string,value:string){this.titles.set(id,value);}
- async archive(id:string){this.archived.push(id);}
+ async archive(id:string,options:{beforeMutation?:()=>void}={}){if(!await this.isIdle(id))throw new KanbanError('SESSION_ACTIVE','Active conversations cannot be archived by task cleanup.');options.beforeMutation?.();this.archived.push(id);}
+
  async facts(id:string):Promise<ConversationFacts>{const kinds:PendingUserWorkKind[]=[];if(this.awaiting.has(id))kinds.push('native-question');if(this.approvals.has(id))kinds.push('approval');return {running:this.busy.has(id),background:[],pending:pendingUserWork(kinds,this.queued.has(id)?1:0),settledTurn:this.settled.get(id)??null};}
  artifacts=new Map<string,{kind:string;path:string;revision:string}>();
  async locate(id:string){return this.artifacts.get(id);}

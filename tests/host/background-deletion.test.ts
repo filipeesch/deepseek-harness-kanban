@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fixture, taskWithConversation } from './helpers.js';
 import { KanbanApp } from '../../src/host/app.js';
@@ -417,7 +418,102 @@ describe('destructive admission and repository lanes', () => {
     await f.app.worktrees.resumePending();
     await f.app.worktrees.settle();
     // `first` was created last in wall-clock time but owns the earliest journal entry.
+
     expect(f.sessions.archived).toEqual([...first.sessionIds, ...second.sessionIds]);
     expect(f.store.snapshot().tasks).toHaveLength(0);
+  });
+
+  it('reads one conversation idleness only at the two authoritative gates', async () => {
+    const f = await setup();
+    const task = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Idle read count', description: '' });
+    const sessionId = f.store.requireTask(task.id).sessionIds[0]!;
+    await f.app.command({ type: 'task.delete', taskId: task.id, confirmed: true, expectedWorktreePath: null });
+    await f.app.worktrees.settle();
+    expect(f.store.snapshot().tasks.some(value => value.id === task.id)).toBe(false);
+    expect(f.sessions.archived).toEqual([sessionId]);
+    // One read decides that the pass may start; the other is the archive refusing an
+    // active conversation. The adjacent pre-archive probe that duplicated it is gone.
+    expect(f.sessions.idleReadCount(sessionId)).toBe(2);
+  });
+
+  it('waits instead of archiving a conversation that starts work before its turn', async () => {
+    const f = await setup();
+    const task = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Busy archive', description: '' });
+    await f.app.command({ type: 'conversation.create', taskId: task.id });
+    const sessionIds = f.store.requireTask(task.id).sessionIds;
+    expect(sessionIds).toHaveLength(2);
+    const first = sessionIds[0]!;
+    const second = sessionIds[1]!;
+    const archive = f.sessions.archive.bind(f.sessions);
+    f.sessions.archive = async (id: string) => {
+      // The first archive is the moment the second conversation starts new work.
+      if (id === first) f.sessions.busy.add(second);
+      return archive(id);
+    };
+    await f.app.command({ type: 'task.delete', taskId: task.id, confirmed: true, expectedWorktreePath: null });
+    await f.app.worktrees.settle();
+    expect(f.store.requireTask(task.id).operation?.phase).toBe('waiting');
+    expect(f.sessions.archived).toEqual([first]);
+    f.sessions.busy.delete(second);
+    await f.app.command({ type: 'operation.retry', taskId: task.id });
+    await f.app.worktrees.settle();
+    expect(f.store.snapshot().tasks.some(value => value.id === task.id)).toBe(false);
+    expect(f.sessions.archived).toEqual([first, second]);
+  });
+
+  it('stops an archive that was interrupted during its awaited idleness read', async () => {
+    const f = await setup();
+    const task = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Interrupted archive', description: '' });
+    const sessionId = f.store.requireTask(task.id).sessionIds[0]!;
+    let releaseIdle!: () => void;
+    const idleHeld = new Promise<void>(resolve => { releaseIdle = resolve; });
+    let archiveReadStarted!: () => void;
+    const archiveRead = new Promise<void>(resolve => { archiveReadStarted = resolve; });
+    let idleReads = 0;
+    const isIdle = f.sessions.isIdle.bind(f.sessions);
+    f.sessions.isIdle = async (id: string) => {
+      idleReads += 1;
+      // The pass gate reads once; the archive adapter's own idleness read is the second.
+      if (idleReads === 2) { archiveReadStarted(); await idleHeld; }
+      return isIdle(id);
+    };
+    await f.app.command({ type: 'task.delete', taskId: task.id, confirmed: true, expectedWorktreePath: null });
+    await archiveRead;
+    // The pass is cancelled while its archive sits inside the awaited idleness read.
+    await f.app.command({ type: 'operation.cancel', taskId: task.id });
+    releaseIdle();
+    await f.app.worktrees.settle();
+    // No durable archive and no archived-ID checkpoint for the interrupted pass.
+    expect(f.sessions.archived).toEqual([]);
+    expect(f.store.requireTask(task.id).operation?.archivedSessionIds).toEqual([]);
+    // A retry resumes the journal and archives each conversation exactly once.
+    f.sessions.isIdle = isIdle;
+    await f.app.command({ type: 'operation.retry', taskId: task.id });
+    await f.app.worktrees.settle();
+    expect(f.sessions.archived).toEqual([sessionId]);
+    expect(f.store.snapshot().tasks.some(value => value.id === task.id)).toBe(false);
+  });
+
+  it('refuses at the fresh sharing check before removing or archiving anything', async () => {
+    const f = await setup();
+    const { task, root } = await worktreeTask(f, 'Final sharing');
+    const topology = f.sessions.topology.bind(f.sessions);
+    let scans = 0;
+    f.sessions.topology = async (within?: string) => {
+      scans += 1;
+      const result = await topology(within);
+      // The preflight scan passes; the fresh scan the removal step runs immediately
+      // before teardown sees a foreign conversation using the checkout.
+      return scans >= 2 ? { ...result, related: [...result.related, { sessionId: 'foreign', directory: root }] } : result;
+    };
+    await f.app.command({ type: 'task.delete', taskId: task.id, confirmed: true, expectedWorktreePath: root });
+    await f.app.worktrees.settle();
+    const failed = f.store.requireTask(task.id).operation!;
+    expect(failed.phase).toBe('failed');
+    expect(failed.error?.code).toBe('SHARED_WORKTREE');
+    expect(scans).toBeGreaterThanOrEqual(2);
+    expect(f.git.removed).toEqual([]);
+    expect(f.sessions.archived).toEqual([]);
+    expect(f.store.requireTask(task.id).worktree?.path).toBe(root);
   });
 });

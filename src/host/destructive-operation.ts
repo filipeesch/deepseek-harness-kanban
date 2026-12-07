@@ -102,8 +102,15 @@ export class DestructiveExecution {
     return operation;
   }
 
-  /** The authoritative preflight, the directory return, and the teardown. */
+  /**
+   * The authoritative preflight, the directory return, and the teardown.
+   * The lane settles on its own journal; nothing outside it is awaited.
+   */
   async drive(taskId: string, operationId: string, pass: OperationPass): Promise<'waiting' | 'done'> {
+    return await this.driveOnce(taskId, operationId, pass);
+  }
+
+  private async driveOnce(taskId: string, operationId: string, pass: OperationPass): Promise<'waiting' | 'done'> {
     if (!await this.idle(taskId, operationId, pass)) return 'waiting';
     await this.update(taskId, operationId, (_task, operation) => { operation.phase = 'preflight'; delete operation.error; });
     let { task, project } = this.host.read(taskId);
@@ -151,7 +158,7 @@ export class DestructiveExecution {
         draft.worktree = null; current.gitCompleted = true;
       });
     } else if (removable) {
-      const archiver = new SessionArchiver({ sessions: this.sessions, probe: pass.probe, journal });
+      const archiver = new SessionArchiver({ sessions: this.sessions, journal });
       const removal = new CheckoutRemoval({ git: this.git, sharing: this.sharing, index: this.index, journal, signal: pass.signal });
       const input = { task, request, operationId, plan, repository: repository! };
       const outcome = await new TaskTeardown().run({
@@ -176,7 +183,7 @@ export class DestructiveExecution {
     }
 
     if (!archivedInTeardown) {
-      const archiver = new SessionArchiver({ sessions: this.sessions, probe: pass.probe, journal });
+      const archiver = new SessionArchiver({ sessions: this.sessions, journal });
       if (await this.archive(taskId, archiver, task, operationId) === 'waiting') return 'waiting';
     }
 
