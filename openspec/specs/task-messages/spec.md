@@ -8,7 +8,7 @@ Let a task conversation send a user-authorized message to another task in the sa
 
 ### Requirement: Cross-card message tool
 
-The plugin SHALL expose `send_task_message` with a required message body, an optional target task identifier, an optional agent identifier, and an optional destination stage identifier. An omitted target task identifier SHALL mean the sending task. The tool SHALL be available only inside a conversation associated with a task; a call from an ordinary DSH chat, from a session that no task owns, or from a subagent descendant of a task conversation SHALL be rejected with an actionable error without delivering anything. The tool description SHALL require either the user's explicit request in the sending conversation or a stage instruction delivered to that conversation that explicitly directs the message; the plugin SHALL NOT add a scripted consent check, approval dialog, or persisted consent record. The target SHALL be a task in the sending task's Hub, which MAY be the sending task itself; a target in another Hub SHALL be rejected without delivering anything. An agent identifier SHALL name an agent of the target task's active workflow, so a reply reaches the specialist conversation of another task as well; a destination stage SHALL be accepted only when the target is the sending task, and SHALL name a stage of that workflow. An unknown agent or stage SHALL be rejected without delivering anything, and a stage named together with another task SHALL be rejected without delivering anything. A message body that is empty or whitespace-only SHALL be rejected without delivering anything. The plugin SHALL NOT impose a product message-length limit or a delivery-rate limit. A hold queue that already carries its maximum number of messages SHALL refuse the new message with an actionable error instead of evicting one already held. A destination stage SHALL be the only deferral, as defined by Deferred delivery into a target stage; a message without one SHALL be delivered even while the target awaits the user. The result SHALL report the target task, the target conversation, the delivery result, any worktree or conversation created for the delivery, and the target's stage identifier and activity at delivery.
+The plugin SHALL expose `send_task_message` with a required message body, an optional target task identifier, an optional agent identifier, and an optional destination stage identifier. An omitted target task identifier SHALL mean the sending task. The tool SHALL be available only inside a conversation associated with a task; a call from an ordinary DSH chat, from a session that no task owns, or from a subagent descendant of a task conversation SHALL be rejected with an actionable error without delivering anything. The tool description SHALL require either the user's explicit request in the sending conversation or a stage instruction delivered to that conversation that explicitly directs the message; the plugin SHALL NOT add a scripted consent check, approval dialog, or persisted consent record. The target SHALL be a task in the sending task's Hub, which MAY be the sending task itself; a target in another Hub SHALL be rejected without delivering anything. An agent identifier SHALL name an agent of the target task's active workflow, so a reply reaches the specialist conversation of another task as well; a destination stage SHALL be accepted only when the target is the sending task, and SHALL name a stage of that workflow. An unknown agent or stage SHALL be rejected without delivering anything, and a stage named together with another task SHALL be rejected without delivering anything. A message body that is empty or whitespace-only SHALL be rejected without delivering anything. An explicitly empty or whitespace-only task identifier SHALL be rejected, not treated as omission. The tool and parameter descriptions SHALL state that an agent is resolved from the target task's workflow, a destination stage is restricted to the sending task, and the message body must be nonblank. The plugin SHALL NOT impose a product message-length limit or a delivery-rate limit. A hold queue that already carries its maximum number of messages SHALL refuse the new message with an actionable error instead of evicting one already held. A destination stage SHALL be the only deferral, as defined by Deferred delivery into a target stage; a message without one SHALL be delivered even while the target awaits the user. The result SHALL report the target task, the target conversation, the delivery result, any worktree or conversation created for the delivery, and the target's stage identifier and activity at delivery.
 
 The reported activity SHALL be the per-task activity a card read reports, and it SHALL be reported as unavailable rather than omitted when the native conversation facts cannot be read. A failure to read the target's activity SHALL NOT fail the call and SHALL NOT withhold the delivery.
 
@@ -47,11 +47,22 @@ The reported activity SHALL be the per-task activity a card read reports, and it
 - **WHEN** an agent calls `send_task_message` with an agent identifier of the sending task's workflow
 - **THEN** the message is delivered to that agent's conversation
 
+#### Scenario: Address a specialist on another task
+
+- **WHEN** an agent calls `send_task_message` with another task in the same Hub and a valid agent of that task's workflow, without a destination stage
+- **THEN** the message is delivered to the named agent's conversation, not to the main conversation
+
 #### Scenario: Reject an agent or stage on another task
 
-- **WHEN** an agent calls `send_task_message` with another task and an agent identifier or a destination stage
-- **THEN** the tool rejects the request with an actionable error
-- **AND** nothing is delivered
+- **WHEN** an agent calls `send_task_message` with another task and either a destination stage or an agent identifier that task's workflow does not declare
+- **THEN** the tool rejects the request with an actionable error before preparing a conversation, holding a message, or delivering it
+- **AND** nothing is held or delivered
+
+#### Scenario: Reject a blank explicit task identifier
+
+- **WHEN** an agent calls `send_task_message` with an empty or whitespace-only task identifier
+- **THEN** the tool rejects the request rather than resolving the sending task
+- **AND** nothing is held or delivered
 
 #### Scenario: Reject the sending task
 

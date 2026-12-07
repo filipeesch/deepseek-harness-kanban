@@ -96,7 +96,7 @@ The host does not catch up: a turn that ended while the plugin was not observing
 
 ## Pausing and resuming
 
-An agent can stop the chain deliberately. `pause_task` records a pause with a reason the agent has to supply; a blank one is rejected, and an over-long one fails the call instead of being shortened. The task stops advancing while auto mode stays on, so the user's setting is not lost.
+An agent can stop the chain deliberately. `pause_task` records a pause with a reason the agent has to supply; a blank one is rejected, and an over-long one fails the call instead of being shortened. Both pause tools act on the task that owns the calling conversation when the call omits `task_id`, and a call that passes an explicitly empty or whitespace-only identifier is refused instead of being read as that omission. The task stops advancing while auto mode stays on, so the user's setting is not lost.
 
 Three actions resume the task: activating the **Auto** chip, `resume_task`, or moving the card by hand; disabling auto mode also clears it along with the setting. Sending a message does not resume it, so the workflow stays where the agent left it until someone acts. Resuming never moves the card and never sends an instruction, the next completed turn remains the only trigger, and it never enables a task whose auto mode is off. An agent pause and a failed turn are separate records, so a card can present both. Pausing never clears the recorded transition, and clearing a recording never pauses.
 

@@ -1465,9 +1465,9 @@ The plugin SHALL expose a host method that returns the exact stored bytes of a f
 
 ### Requirement: Card deletion tool
 
-The plugin SHALL expose `delete_card` as a product tool that permanently deletes one card. The tool SHALL accept an optional task identifier, a confirmation flag, and an optional Hub identifier, and SHALL NOT accept a worktree path, a discard flag, or a force flag.
+The plugin SHALL expose `delete_card` as a product tool that permanently deletes one card. The tool schema SHALL require a task identifier and a Boolean confirmation flag. The tool SHALL admit deletion only with a confirmation value of true, and that value SHALL NOT replace the explicit user request. The schema SHALL accept an optional Hub identifier and SHALL NOT accept a worktree path, a discard flag, or a force flag.
 
-The tool SHALL resolve its target from the task identifier when one is given and otherwise from the task that owns the calling conversation, and it SHALL reject a call that names neither. A blank task identifier SHALL be rejected instead of being read as an omission, because reading it as one would redirect the deletion to the caller's own card. Inside a task conversation the Hub of that conversation SHALL be the boundary: a card of another Hub SHALL be rejected, whether or not the call also names that Hub. Outside a task conversation the Hub identifier SHALL be required, so a card is never deleted by a globally resolved identifier alone. A task identifier that resolves to a task of another Hub SHALL be rejected with an actionable problem that names the scope mismatch, and SHALL NOT be reported as a missing task.
+The tool SHALL resolve its target only from an explicit nonblank task identifier, even when deleting the card that owns the calling conversation. A missing, empty, whitespace-only, or unknown identifier SHALL be rejected with an actionable problem before consequence reads or deletion admission. Inside a task conversation the Hub of that conversation SHALL be the boundary: a card of another Hub SHALL be rejected, whether or not the call also names that Hub. Outside a task conversation the Hub identifier SHALL be required, so a card is never deleted by a globally resolved identifier alone. A task identifier that resolves to a task of another Hub SHALL be rejected with an actionable problem that names the scope mismatch, and SHALL NOT be reported as a missing task.
 
 The tool SHALL report the consequences it reads immediately before admission: the conversation count including how many are closed, the number of shared notes, the number of relations that join the card to another, the checkout path and branch, whether that checkout is a Git-managed worktree created by Kanban or attached externally, whether the associated project is a plain folder so the checkout will remain on disk, whether unclaimed checkouts remain, and whether the checkout currently holds local changes that require a separate discard confirmation. A consequence the host cannot determine SHALL be reported as unavailable rather than guessed, and SHALL NOT prevent admission.
 
@@ -1484,7 +1484,7 @@ The tool SHALL NOT stop a running conversation, SHALL NOT discard local worktree
 
 #### Scenario: Delete the card that owns the calling conversation
 
-- **WHEN** the user asks an agent to delete the card its own conversation belongs to and the agent invokes `delete_card` without a task identifier
+- **WHEN** the user asks an agent to delete the card its own conversation belongs to and the agent invokes `delete_card` with that card's identifier and confirmation
 - **THEN** that card deletion is admitted
 - **AND** the tool returns normally and the card is removed once every conversation of that card is idle
 
@@ -1496,9 +1496,15 @@ The tool SHALL NOT stop a running conversation, SHALL NOT discard local worktree
 
 #### Scenario: Reject a call with no resolvable target
 
-- **WHEN** the tool runs outside a task conversation and the call names no task identifier, or names a task identifier that exists nowhere
+- **WHEN** the call names no task identifier or names an identifier that exists nowhere, in a task conversation or an ordinary chat
 - **THEN** the tool reports an actionable problem
 - **AND** no operation is recorded
+
+#### Scenario: Require explicit confirmation before admission
+
+- **WHEN** a caller names a valid task but omits confirmation or supplies a value other than true
+- **THEN** the tool rejects the deletion
+- **AND** no operation is recorded and no cleanup starts
 
 #### Scenario: Report local changes without discarding them
 
@@ -1660,3 +1666,80 @@ A reason declared through `set_next_transition`, whether for a configured target
 - **WHEN** a person answers a decision gate whose option title and observation compose a destination reason longer than 200 characters
 - **THEN** the destination receives the composed reason unchanged
 - **AND** a reason stored before this change remains valid
+
+### Requirement: Card write declarations match validated inputs
+
+The model-facing schemas of `create_card`, `edit_card`, `delete_card`, `create_note`, `update_note`, `create_relation`, `delete_relation`, `pause_task`, `resume_task`, `set_next_transition`, and `send_task_message` SHALL mark every unconditionally required argument as required. Their tool and parameter descriptions SHALL state the relevant scope, conditional requirements, omission behavior, and limits consistently with execution. A request that fails argument validation SHALL fail with an actionable error before admission or mutation; authorization, role availability, and domain safeguards SHALL remain unchanged.
+
+The `create_card` declaration SHALL describe an explicit destination board, an eligible project from that board's Hub, a nonblank title, a nonblank Markdown description, and a persisted card receipt that does not wait for first execution. The model-facing schema SHALL require `board_id`, `project_id`, `title`, and `description`. In either conversation type, a missing or invalid required value SHALL be refused without creating a card, storing attachments, or scheduling a start.
+
+#### Scenario: Create only on the named destination board
+
+- **WHEN** an agent in a task on one board creates a card with all required fields for a different eligible board
+- **THEN** exactly one card appears on the named board and none is added to the calling board
+- **AND** the receipt identifies the saved card without waiting for any applicable first execution
+
+#### Scenario: Do not create from incomplete arguments
+
+- **WHEN** a creation call lacks a required field, supplies an invalid identifier or ineligible project, or supplies a blank title or description
+- **THEN** no card, attachment, or first execution is created on either board
+
+#### Scenario: Describe conditional validation without requiring optional fields
+
+- **WHEN** the agent reads the write tool declarations
+- **THEN** the note tools describe the nonblank content rule, the fields that can satisfy an update, and the difference between omitting and clearing tags
+- **AND** the relation tools describe nonempty batches and their validated limits and scope
+- **AND** the pause and resume tools describe when task context can supply the target and the pause reason's nonblank and length constraints
+- **AND** the transition tool describes its own-task scope and the separate declaration and clear forms, including the conditional reason and scripted parameter requirements, and states that a clear carries no destination, reason, parameters, or exception flag
+- **AND** the message tool distinguishes task and agent addressing from current-task-only deferred delivery
+
+#### Scenario: Reject invalid conditional inputs without effects
+
+- **WHEN** a call attempts a note write with blank content or an update with neither content nor tags, a relation write with an empty batch, a pause with an invalid reason, or a transition with invalid destination arguments
+- **THEN** the tool refuses the invalid request and the corresponding notes, relations, pause, or recorded transition are unchanged
+
+#### Scenario: Refuse a declaration fragment that carries no destination
+
+- **WHEN** a call supplies a reason, parameters, or the exception flag — in either value — without a destination stage
+- **THEN** the transition tool rejects the request with an actionable error
+- **AND** the recorded transition is unchanged, while a clear that carries none of them still clears it
+
+### Requirement: Explicit target and patch for card editing
+
+`edit_card` SHALL declare `task_id` required and SHALL resolve only the named card in both a task conversation and an ordinary chat. Missing, empty, whitespace-only, and unknown identifiers SHALL be rejected without falling back to the calling card and without writing text or attachments. The description SHALL tell agents to resolve the target from card context or discovery, including when the requested target is the calling card.
+
+The tool SHALL require at least one of a nonblank title, a supplied Markdown description, a nonempty attachment addition list, or a nonempty removal list. An omitted title or description SHALL preserve the stored value. A supplied description SHALL replace it, and an empty string SHALL clear it. Nonempty removals SHALL require `confirmed: true`; a confirmation alone is not a change. Existing attachment behavior remains in effect.
+
+#### Scenario: Reject a missing or invalid edit target
+
+- **WHEN** an agent in a card conversation sends an edit with a missing, blank, or unknown task identifier
+- **THEN** the tool reports the target problem and neither the calling card nor another card changes
+
+#### Scenario: Edit exactly the named card on either board
+
+- **WHEN** an agent explicitly identifies the calling card or a discovered card on another board and supplies a valid change
+- **THEN** only the named card receives that change, without starting a conversation or an execution
+
+#### Scenario: Distinguish an omitted description from a clear
+
+- **WHEN** an agent updates only the title of a named card and later sends an empty description for the same card
+- **THEN** the first edit preserves the description and the second clears it without changing the title
+
+#### Scenario: Refuse an empty patch or unconfirmed removal
+
+- **WHEN** an edit identifies the card but supplies no change, or submits attachment removals without true confirmation
+- **THEN** the tool refuses the request without changing any text, attachments, or stored attachment bytes
+
+### Requirement: Blank task identifiers do not inherit mutation scope
+
+For `create_note`, `update_note`, `pause_task`, and `resume_task`, only omission of `task_id` inside a task conversation SHALL select the calling card. An explicitly empty or whitespace-only identifier SHALL be rejected with an actionable error and SHALL NOT resolve to the calling card. Ordinary chats SHALL supply a valid target identifier. Card reads and the own-task routing of `set_next_transition` are unchanged.
+
+#### Scenario: Reject a blank target instead of changing the calling card
+
+- **WHEN** a task conversation supplies an empty or whitespace-only `task_id` to a note write, pause, or resume
+- **THEN** the operation is rejected without changing the calling card or any other card
+
+#### Scenario: Preserve deliberate omission for note and pause tools
+
+- **WHEN** an agent in a task conversation omits `task_id` on a valid note write, pause, or resume
+- **THEN** the tool uses the task that owns the conversation under its existing rules

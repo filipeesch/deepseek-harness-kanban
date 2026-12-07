@@ -7,7 +7,7 @@ import { UNAVAILABLE_TASK_ACTIVITY, type TaskActivity, type TaskActivityOptions,
 import { compactCard, detailCard, detailRelations, directChildren, plainCard, type EpicRollup } from '../card-projection.js';
 import { flag, normal, text } from './support.js';
 import { assertAttachmentRemoval } from '../../domain/task-attachment.js';
-import { hubScope, requireTask, resolveBoard, taskContext, type ToolArgs } from './scope.js';
+import { hubScope, requireNamedTask, requireTask, resolveBoard, taskContext, type ToolArgs } from './scope.js';
 import { firstExecutionOutcome } from '../../domain/first-start.js';
 
 /** The largest card read a batch accepts; a larger request is truncated, not refused. */
@@ -159,10 +159,10 @@ export function cardTools(app: KanbanApp, activity: TaskActivitySource = { activ
         ...(dropped.length === 0 ? {} : { dropped }),
       };
     }, true),
-    normal('create_card', intent + 'Create in the board\'s initial column. The destination board and a nonblank Markdown description are required in every conversation. When that stage has an entry instruction, the host queues the first execution in the background and the call returns the saved card without waiting for it; read get_card to learn whether that start is pending, dispatched, failed, or not applicable. Use auto_mode to enable automatic advance after completed turns. Use list_hubs, list_boards, and list_projects to select scope.', {
+    normal('create_card', intent + 'Create in the board\'s initial column, on the destination board and with an eligible project from that board\'s Hub, both named explicitly in every conversation. The board is never inferred from the calling task or the interface selection, and the project must be registered and adopted by its scope, so a published project has to be adopted first and a project outside the board scope is refused. board_id, project_id, a nonblank title, and a nonblank Markdown description are required; a missing or invalid value is refused before any card, attachment, or execution is created. When that stage has an entry instruction, the host queues the first execution in the background and the call returns the saved card without waiting for it; read get_card to learn whether that start is pending, dispatched, failed, or not applicable. Use auto_mode to enable automatic advance after completed turns. Use list_hubs, list_boards, and list_projects to select scope.', {
       board_id: text('Board ID. Required in every conversation; never inferred from the calling task.', true),
-      project_id: text('Registered project ID from the board\'s Hub.', true),
-      title: text('Task title.', true),
+      project_id: text('Registered project ID from the board\'s Hub. Required; it must be eligible for the destination board.', true),
+      title: text('Task title. Required and nonblank.', true),
       description: text('Markdown task description. Required and nonblank.', true),
       auto_mode: flag('Enable automatic stage advance for the created task.'),
       attachments: { type: 'array' as const, items: { type: 'string' as const }, description: 'Absolute host paths to attach. Every path is resolved before the task is created, so one unreadable path creates no task.' },
@@ -182,18 +182,19 @@ export function cardTools(app: KanbanApp, activity: TaskActivitySource = { activ
       }, true);
       return { ...plainCard(current), hubId: hub.id, firstExecution };
     }),
-    normal('edit_card', intent + 'Edit title/description at any stage without messaging or starting task conversations. Adding attachments takes absolute host paths. Removing an attachment deletes its stored bytes, so it requires confirmed.', {
-      task_id: text('Task ID. Optional in a task conversation.'),
-      title: text('Replacement title.'),
-      description: text('Replacement Markdown description.'),
-      attachments: { type: 'array' as const, items: { type: 'string' as const }, description: 'Absolute host paths to add to the task.' },
-      remove_attachments: { type: 'array' as const, items: { type: 'string' as const }, description: 'Attachment IDs to remove. Each removal deletes the stored bytes.' },
-      confirmed: flag('Confirm the attachment removals; without it a removal is refused.'),
-    }, async (args, exec) => {
-      const located = requireTask(app, args as ToolArgs, exec);
+    normal('edit_card', intent + 'Change exactly one card you name explicitly: its title, its description, or its attachments, at any stage, without messaging or starting task conversations. task_id is required in every conversation, including when the target is the card of the calling conversation; resolve it from card context or discovery, and a blank or unknown identifier is refused rather than falling back to the calling card. Supply at least one change: a nonblank title, a description, attachment paths to add, or attachment IDs to remove. An omitted title or description preserves the stored value, a supplied description replaces it, and an empty description clears it; a confirmation alone is not a change. Adding attachments takes absolute host paths. Removing an attachment deletes its stored bytes, so it requires confirmed:true.', {
+      task_id: text('Task ID of the card to change. Required in every conversation, including a task conversation. Name the card you intend to change, resolving it from card context or discovery; when that is the card this conversation belongs to, pass its ID too. A blank ID is refused.', true),
+      title: text('Replacement title. Nonblank when supplied; omit to preserve the stored title.'),
+      description: text('Replacement Markdown description. Omit to preserve the stored description; an empty string clears it.'),
+      attachments: { type: 'array' as const, items: { type: 'string' as const }, description: 'Absolute host paths to add to the task. An empty list adds nothing.' },
+      remove_attachments: { type: 'array' as const, items: { type: 'string' as const }, description: 'Attachment IDs to remove. Each removal deletes the stored bytes. An empty list removes nothing.' },
+      confirmed: flag('Confirm the attachment removals; without it a removal is refused. A confirmation alone changes nothing.'),
+    }, async (args) => {
+      const located = requireNamedTask(app, args as ToolArgs);
       const paths = args.attachments ?? [];
       const removals = args.remove_attachments ?? [];
-      invariant(args.title !== undefined || args.description !== undefined || paths.length > 0 || removals.length > 0, 'INVALID_EDIT', 'Provide a title, a description, attachment paths, or attachment IDs to remove.');
+      invariant(args.title === undefined || args.title.trim().length > 0, 'INVALID_EDIT', 'A replacement title must be nonblank; omit title to preserve the stored one.');
+      invariant(args.title !== undefined || args.description !== undefined || paths.length > 0 || removals.length > 0, 'INVALID_EDIT', 'Provide a nonblank title, a description, attachment paths to add, or attachment IDs to remove.');
       // Validation belongs to the command that performs the write, not to this layer:
       // checking here and again there would let a concurrent change pass the first
       // check and then conflict inside the command, after some files were written.
