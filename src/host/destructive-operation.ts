@@ -5,6 +5,7 @@ import type { ContextOperation, GitProject, HubState, Project, RetainedCheckoutR
 import { canonicalPath, containsPath } from './git.js';
 import { CheckoutPreflight, type DestructiveRequest } from './checkout-preflight.js';
 import { CheckoutRemoval } from './checkout-removal.js';
+import { checkoutSettled } from './context-operation-admission.js';
 import type { ConversationProbe } from './conversation-probe.js';
 import type { DestructiveJournal } from './destructive-journal.js';
 import type { WorktreeBinding } from './hub-repository.js';
@@ -117,8 +118,12 @@ export class DestructiveExecution {
     const operation = this.operation(taskId, operationId);
     const request = operation.request as DestructiveRequest;
     // The confirmed target is revalidated against the current binding before any
-    // removal, so a binding changed after admission fails instead of removing it.
-    if (request.expectedWorktreePath !== undefined) {
+    // removal, so a binding changed after admission fails instead of removing it. A
+    // journal that already settled its checkout holds the expected cleared binding,
+    // and a resumed pass continues only its remaining steps: no Git is replayed, no
+    // discard is granted, and a newly bound checkout still fails this comparison.
+    const settledCheckout = checkoutSettled(operation, task);
+    if (request.expectedWorktreePath !== undefined && !settledCheckout) {
       const actual = task.worktree?.path ?? null;
       if (request.expectedWorktreePath !== actual) throw new KanbanError('WORKTREE_CHANGED', 'The worktree changed since this confirmation was displayed.', { expectedWorktreePath: request.expectedWorktreePath, actualWorktreePath: actual });
     }

@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fixture, taskWithConversation } from './helpers.js';
 import { KanbanApp } from '../../src/host/app.js';
 import { HubRepository } from '../../src/host/hub-repository.js';
 import { HubStateSchema } from '../../src/domain/hub-schema.js';
+import { KanbanError } from '../../src/shared/errors.js';
 
 let active: Array<Awaited<ReturnType<typeof fixture>>> = [];
 afterEach(async () => { for (const value of active.splice(0)) await value.close(); });
@@ -294,7 +295,15 @@ describe('destructive admission and repository lanes', () => {
     const failed = f.store.requireTask(task.id).operation!;
     expect(failed.phase).toBe('failed');
     expect(failed.error?.code).toBe('WORKTREE_CHANGED');
+    expect(failed.gitCompleted).toBe(false);
     expect(f.git.removed).toEqual([]);
+    expect(f.store.requireTask(task.id).worktree?.path).toBe(replacement);
+    // A journal that never settled its checkout keeps the strict comparison: the
+    // retry is refused again and still writes and archives nothing.
+    const archivedBefore = [...f.sessions.archived];
+    await expect(f.app.command({ type: 'operation.retry', taskId: task.id })).rejects.toMatchObject({ code: 'WORKTREE_CHANGED' });
+    expect(f.git.removed).toEqual([]);
+    expect(f.sessions.archived).toEqual(archivedBefore);
     expect(f.store.requireTask(task.id).worktree?.path).toBe(replacement);
   });
 
@@ -518,5 +527,136 @@ describe('destructive admission and repository lanes', () => {
     expect(f.sessions.archived).toEqual([...own]);
     expect(f.sessions.dirs.get('stale-peer')).toBe(gone);
     expect(f.store.requireTask('other-binding').worktree?.status).toBe('ready');
+  });
+});
+
+describe('resuming a settled destructive journal', () => {
+  /** A registered, dirty external checkout with one attached conversation. */
+  async function attachedTask(f: Awaited<ReturnType<typeof setup>>, title: string) {
+    const task = await taskWithConversation(f.app, { projectId: f.project.id, title, description: '' });
+    const sessionId = f.store.requireTask(task.id).sessionIds[0]!;
+    const root = path.join(f.root, 'external', title.replace(/\s+/g, '-'));
+    await mkdir(path.join(root, 'apps', 'web'), { recursive: true });
+    await writeFile(path.join(root, 'apps', 'web', 'app.txt'), 'keep me\n');
+    // Registered and dirty: any Git removal would need discard consent, so the retry
+    // proves it never reaches one.
+    f.git.trees.set(root, { path: root, branch: 'external', dirty: true, commonDirectory: path.join(f.gitRoot, '.git') });
+    await f.app.command({ type: 'worktree.attach', taskId: task.id, path: root });
+    // Count the directory returns a deletion may attempt from here on.
+    const setCalls: string[] = [];
+    const setDirectory = f.sessions.setDirectory.bind(f.sessions);
+    f.sessions.setDirectory = async (id: string, directory: string) => { setCalls.push(id); return setDirectory(id, directory); };
+    return { task, sessionId, root, setCalls };
+  }
+  /** Fail the first native archive attempt, then let the port recover. */
+  function transientArchiveFailure(f: Awaited<ReturnType<typeof setup>>) {
+    const archive = f.sessions.archive.bind(f.sessions);
+    let fail = true;
+    f.sessions.archive = async (id: string) => {
+      if (fail) { fail = false; throw new KanbanError('ARCHIVE_FAILED', 'Native archive failed.'); }
+      return archive(id);
+    };
+    return { restore: () => { f.sessions.archive = archive; } };
+  }
+
+  it('retries a retained external checkout after a transient archive failure', async () => {
+    const f = await setup();
+    const { task, sessionId, root, setCalls } = await attachedTask(f, 'External retry');
+    const archive = transientArchiveFailure(f);
+    await f.app.command({ type: 'task.delete', taskId: task.id, confirmed: true, expectedWorktreePath: root, discardChanges: false });
+    await f.app.worktrees.settle();
+    const failed = f.store.requireTask(task.id);
+    // The pass settled the checkout (retained externally) and cleared the binding
+    // before the archive failed; that is the checkpoint the retry resumes.
+    expect(failed.worktree).toBeNull();
+    expect(failed.operation).toMatchObject({ phase: 'failed', gitCompleted: true, retainedCheckoutPath: root, retainedCheckoutReason: 'external' });
+    expect(failed.operation?.error?.code).toBe('ARCHIVE_FAILED');
+    expect(f.git.removed).toEqual([]);
+    expect(f.sessions.archived).toEqual([]);
+    archive.restore();
+    await f.app.command({ type: 'operation.retry', taskId: task.id });
+    await f.app.worktrees.settle();
+    expect(f.store.snapshot().tasks.some(value => value.id === task.id)).toBe(false);
+    expect(f.git.removed).toEqual([]);
+    expect(f.git.trees.has(root)).toBe(true);
+    expect(await readFile(path.join(root, 'apps', 'web', 'app.txt'), 'utf8')).toBe('keep me\n');
+    expect(f.sessions.archived).toEqual([sessionId]);
+    expect(setCalls).toEqual([]);
+    expect((await f.app.snapshot()).retainedCheckouts).toEqual([expect.objectContaining({ path: root, reason: 'external' })]);
+  });
+
+  it('retries an already-removed owned checkout without a second Git removal', async () => {
+    const f = await setup();
+    const task = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Owned retry', description: '' });
+    const sessionId = f.store.requireTask(task.id).sessionIds[0]!;
+    const root = path.join(f.root, 'trees', 'owned-retry');
+    await f.app.command({ type: 'worktree.create', taskId: task.id, mode: 'new', path: root, branchName: 'task/owned-retry', sourceBranch: 'main' });
+    const archive = transientArchiveFailure(f);
+    await f.app.command({ type: 'task.delete', taskId: task.id, confirmed: true, expectedWorktreePath: root });
+    await f.app.worktrees.settle();
+    const failed = f.store.requireTask(task.id);
+    expect(failed.worktree).toBeNull();
+    expect(failed.operation).toMatchObject({ phase: 'failed', gitCompleted: true });
+    expect(failed.operation?.retainedCheckoutPath).toBeUndefined();
+    expect(failed.operation?.error?.code).toBe('ARCHIVE_FAILED');
+    expect(f.git.removed).toEqual([root]);
+    expect(f.sessions.archived).toEqual([]);
+    archive.restore();
+    await f.app.command({ type: 'operation.retry', taskId: task.id });
+    await f.app.worktrees.settle();
+    expect(f.store.snapshot().tasks.some(value => value.id === task.id)).toBe(false);
+    // The retry archived the remaining conversation and never removed Git again.
+    expect(f.git.removed).toEqual([root]);
+    expect(f.sessions.archived).toEqual([sessionId]);
+    expect(f.sessions.dirs.get(sessionId)).toBe(f.project.projectPath);
+  });
+
+  it('resumes a retained external deletion from the checkpoint a restart left behind', async () => {
+    const f = await setup();
+    const { task, sessionId, root, setCalls } = await attachedTask(f, 'External restart');
+    const gate = deferred();
+    const archive = f.sessions.archive.bind(f.sessions);
+    f.sessions.archive = async (id: string) => { await gate.promise; return archive(id); };
+    await f.app.command({ type: 'task.delete', taskId: task.id, confirmed: true, expectedWorktreePath: root });
+    await expect.poll(() => f.store.requireTask(task.id).operation?.phase, { timeout: 5000 }).toBe('archiving');
+    const closing = f.app.close();
+    gate.resolve();
+    await closing;
+    // The real command produced this checkpoint: the checkout step settled while the
+    // archive was still pending, so the restart resumes the remainder.
+    const checkpoint = f.store.requireTask(task.id);
+    expect(checkpoint.worktree).toBeNull();
+    expect(checkpoint.operation).toMatchObject({ phase: 'queued', gitCompleted: true, retainedCheckoutPath: root });
+    f.sessions.archive = archive;
+    const reopened = new KanbanApp(await HubRepository.open(f.storage), f.sessions, f.git, { probe: f.probe }, f.workspaces);
+    await reopened.initialize();
+    await reopened.worktrees.settle();
+    expect(reopened.store.snapshot().tasks.some(value => value.id === task.id)).toBe(false);
+    expect(f.git.removed).toEqual([]);
+    expect(f.git.trees.has(root)).toBe(true);
+    expect(await readFile(path.join(root, 'apps', 'web', 'app.txt'), 'utf8')).toBe('keep me\n');
+    expect(f.sessions.archived).toEqual([sessionId]);
+    expect(setCalls).toEqual([]);
+    expect((await reopened.snapshot()).retainedCheckouts).toEqual([expect.objectContaining({ path: root, reason: 'external' })]);
+    await reopened.close();
+  });
+
+  it('refuses a retry when another checkout was bound after the checkout settled', async () => {
+    const f = await setup();
+    const { task, root } = await attachedTask(f, 'External rebound');
+    const archive = transientArchiveFailure(f);
+    await f.app.command({ type: 'task.delete', taskId: task.id, confirmed: true, expectedWorktreePath: root });
+    await f.app.worktrees.settle();
+    expect(f.store.requireTask(task.id).operation?.gitCompleted).toBe(true);
+    archive.restore();
+    const replacement = path.join(f.root, 'trees', 'replacement');
+    await mkdir(path.join(replacement, 'apps', 'web'), { recursive: true });
+    await f.store.transact(draft => {
+      draft.tasks.find(value => value.id === task.id)!.worktree = { path: replacement, branch: 'task/replacement', owned: true, status: 'ready' };
+    });
+    await expect(f.app.command({ type: 'operation.retry', taskId: task.id })).rejects.toMatchObject({ code: 'WORKTREE_CHANGED' });
+    expect(f.git.removed).toEqual([]);
+    expect(f.sessions.archived).toEqual([]);
+    expect(f.store.requireTask(task.id).worktree?.path).toBe(replacement);
   });
 });
