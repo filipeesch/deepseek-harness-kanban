@@ -1,0 +1,9 @@
+# Review the exact routing candidate
+
+After explicit design approval, prefer the [structured batch](batch-authoring.md) for a supported coupled edit. Review its candidate and diff and follow its exact-apply contract.
+
+For a focused routing change, read the complete saved YAML and Hub revision with `get_board_yaml`. Compose the intended candidate from that exact baseline and the approved edits, preserving every unrelated byte. A focused dry run can cross-check the composition: match its SHA-256 to the dry-run digest. A report is not the candidate: even full detail omits YAML and diff, and effective routes can shift without a changed authored field. Compare the candidate and baseline, including effective routes and the drawing.
+
+Do not save routing through a focused operation that can rebase. Its digest covers YAML, not the Hub state used to review impacts. Use a supported batch or an explicitly authorized full replacement through `update_board`, with no unrelated edits and no lost operation-specific guards. Dry-run that replacement with the exact candidate and `expected_revision`; verify the digest and that the report's Hub revision matches the baseline. If no authorized revision-pinned operation can preserve the guards or establish the candidate and its impacts, stop without saving. Do not bypass tool restrictions.
+
+Present the routing change, validation, and identifiable impacts and obtain explicit approval of the reviewed candidate. Save the batch through its reviewed preview or repeat the reviewed replacement using both `expected_revision` and `expect_sha256`. A stale base invalidates impact approval even if the YAML digest is unchanged: re-read, review current impacts, and obtain fresh candidate approval before saving. On digest mismatch, re-review; for a material design change, realign and get design approval before drafting a replacement.

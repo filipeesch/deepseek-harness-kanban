@@ -4,7 +4,7 @@ The bundle ships four presets: the default `kanban-workflow-operator`, `kanban-w
 
 ## Bundle declaration and structure
 
-Keep the architect preset's stable role, interview, approval, language, and safety rules in `cordis.patch.yml`; put task-specific guidance in `presets/skills/kanban-workflow-design/` and load technical references only when needed. Do not turn the persona into a manual.
+Keep the architect preset's stable role, initial alignment, example neutrality, design approval, language, and safety rules in `cordis.patch.yml`; put task-specific guidance in `presets/skills/kanban-workflow-design/` and load technical references only when needed. Do not turn the persona into a manual.
 
 Review the preset and its references whenever a change affects workflow YAML, product tools or their scopes, stage execution, automatic advance, task communication, board sharing, or preset composition. Check newly enabled capabilities and removed or changed behavior against the implementation and installed DSH contracts; a source-only feature is not a deployed capability.
 
