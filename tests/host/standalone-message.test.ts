@@ -102,7 +102,7 @@ describe('standalone delivery deduplication', () => {
       pending: () => false,
       events: async () => events,
       steer: (_agent, message) => {
-        delivered.push(String(message.source?.requestId));
+        delivered.push(String((message.source as { requestId?: string }).requestId));
         events = [...events, { type: 'user/message', data: message }];
       },
     });

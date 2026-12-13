@@ -1,6 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import { KanbanError } from '../shared/errors.js';
 
+/** One board of a coordinated reviewed set, with its exact candidate and review material. */
+export interface WorkflowPreviewBoard {
+  readonly boardId: string;
+  readonly boardName: string;
+  readonly baseSha256: string;
+  readonly sha256: string;
+  readonly candidate: string;
+  readonly diff: string;
+  readonly reportText: string;
+  readonly impactText: string;
+  readonly operations: number;
+}
+
 /**
  * One reviewed candidate a conversation may apply.
  *
@@ -30,6 +43,14 @@ export interface WorkflowPreviewSnapshot {
   readonly impactText: string;
   /** How many structured operations produced the candidate. */
   readonly operations: number;
+  /**
+   * The complete coordinated set when this preview covers several boards. The
+   * top-level fields mirror the first board so a single-board caller is unchanged,
+   * and `sha256` then carries the manifest digest that binds the whole set.
+   */
+  readonly boards?: readonly WorkflowPreviewBoard[];
+  /** The single digest binding the Hub, revision, board identities, and exact candidates. */
+  readonly manifestSha256?: string;
   readonly createdAt: number;
 }
 

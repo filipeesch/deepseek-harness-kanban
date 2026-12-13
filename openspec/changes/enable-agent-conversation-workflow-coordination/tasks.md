@@ -17,7 +17,7 @@
 
 ## 4. Review and commit a coordinated batch
 
-- [ ] 4.1 Extend batch preview to compose per-board operations from one expected Hub revision and retain exact per-board review pages and a bound set digest. Verify three boards with large review parts can be reviewed without rereading live YAML, and invalid candidates, duplicate board IDs, and mixed Hubs yield no apply handle. Preserve the single-board tool contract and architect gate.
+- [x] 4.1 Extend batch preview to compose per-board operations from one expected Hub revision and retain exact per-board review pages and a bound set digest. Verify three boards with large review parts can be reviewed without rereading live YAML, and invalid candidates, duplicate board IDs, and mixed Hubs yield no apply handle. Preserve the single-board tool contract and architect gate.
 - [ ] 4.2 Implement validated receipt and whole-Hub commit using one draft and the existing guards; reconcile task state that affects eligibility as part of the write. Verify exact bytes and one visible revision behind a storage barrier; stale revision, wrong or expired preview owner, mismatched digest, late validation failure, and storage failure save nothing. Verify existing script authorization, revision attribution, and no implicit publishing. Update the batch tool and Architect reference and the owning workflow guide.
 
 ## 5. Deliver committed instruction notices passively

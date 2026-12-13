@@ -24,6 +24,7 @@ function mainAuthoredPreset(workflow: Workflow): string | undefined {
 import type { ScriptedImpactInput, ScriptedImpactPort } from './scripted-impact.js';
 import { describeStageActivity, hasInFlightWork } from '../shared/stage-activity.js';
 import { renameTaskStage } from '../domain/stage-update.js';
+import { orphanedStageReferences } from '../domain/workflow-orphans.js';
 import { reconcileLocalStageIdentities } from '../domain/stage-identity.js';
 import { boardNameKey, entryRefusal, incomingIdentities, orphanedText, replacementOutcome } from '../domain/workflow-transfer/plan.js';
 
@@ -248,6 +249,39 @@ export interface CreateBoardReviewedInput extends CreateBoardInput {
   readonly origin?: RevisionOrigin;
   readonly expectSha256?: string;
   readonly dryRun?: boolean;
+  readonly detail?: WorkflowWriteDetail;
+}
+
+/** One board entry of a coordinated reviewed set: the exact bytes and their digest. */
+export interface SaveWorkflowBatchEntry {
+  readonly boardId: string;
+  readonly sha256: string;
+  readonly candidate: string;
+}
+
+/** One reviewed board of a coordinated set, with its reviewed report. */
+export interface WorkflowBatchWriteEntry {
+  readonly boardId: string;
+  readonly name: string;
+  readonly sha256: string;
+  readonly baseSha256: string;
+  readonly report: WorkflowWriteReport | WorkflowReportSummary;
+}
+
+/** The receipt of one coordinated Hub commit: every board became visible together. */
+export interface WorkflowBatchWriteOutcome {
+  readonly hubId: string;
+  readonly committedRevision: number;
+  readonly entries: readonly WorkflowBatchWriteEntry[];
+}
+
+/** The coordinated reviewed write one batch apply performs. */
+export interface SaveWorkflowBatchInput {
+  readonly hubId: string;
+  readonly expectedRevision: number;
+  readonly entries: readonly SaveWorkflowBatchEntry[];
+  readonly actor?: RevisionActor;
+  readonly origin?: RevisionOrigin;
   readonly detail?: WorkflowWriteDetail;
 }
 
@@ -630,6 +664,59 @@ export class BoardAdministration {
           rebased = true;
         }
       }
+    });
+  }
+
+  /**
+   * Commit one reviewed coordinated set of boards as a single Hub write.
+   *
+   * Every candidate is validated against the same Hub snapshot, and the exact bytes
+   * are stored in one transaction with the existing revision guard. A stale revision,
+   * an invalid candidate, or a failed persistence saves none of them; the commit is
+   * the only point at which the new instructions become active.
+   */
+  async saveWorkflowBatchReviewed(input: SaveWorkflowBatchInput): Promise<WorkflowBatchWriteOutcome> {
+    return this.enqueue(async () => {
+      invariant(input.entries.length > 0, 'INVALID_INPUT', 'A coordinated batch requires at least one board.');
+      const ids = input.entries.map(entry => entry.boardId);
+      invariant(new Set(ids).size === ids.length, 'INVALID_INPUT', 'A board appears more than once in the coordinated batch.');
+      const hub = this.options.hubs.requireHub(input.hubId);
+      if (hub.revision !== input.expectedRevision) throw new KanbanError('REVISION_CONFLICT', 'The Hub revision changed since this coordinated batch was reviewed; nothing was saved.', { hubRevision: hub.revision, staleRevision: input.expectedRevision });
+      // Validate every member from the one snapshot before any write. The reusable
+      // review keeps script authorization, card references, and warnings identical to
+      // a single-board save, so a coordinated write is not a weaker one.
+      const reviewed: Array<{ entry: SaveWorkflowBatchEntry; baseSha256: string; name: string; previousPresetMode: 'operator' | 'host' | undefined; report: WorkflowWriteReport }> = [];
+      for (const entry of input.entries) {
+        const board = hub.boards.find(value => value.id === entry.boardId);
+        if (board === undefined) throw new KanbanError('BOARD_NOT_FOUND', 'Board does not exist in this Hub.', { boardId: entry.boardId });
+        const sha256 = this.digestOf(entry.candidate);
+        if (sha256 !== entry.sha256) throw new KanbanError('EXPECTED_SHA256_MISMATCH', 'The candidate does not match its reviewed digest; nothing was saved.', { boardId: entry.boardId, expected: entry.sha256, actual: sha256 });
+        const report = await this.review({ hub, board, boardId: entry.boardId, previousText: board.workflowYaml, nextText: entry.candidate });
+        if (!report.valid) throw new KanbanError('INVALID_WORKFLOW', 'Board "' + board.name + '" has an invalid candidate: ' + refusalMessage(report), { boardId: entry.boardId, report });
+        const workflow = this.workflowOf(entry.candidate);
+        if (workflow === null) throw new KanbanError('INVALID_WORKFLOW', 'Board "' + board.name + '" has an unreadable candidate; nothing was saved.', { boardId: entry.boardId });
+        const orphaned = orphanedStageReferences(workflow, this.cardsOf(hub, entry.boardId));
+        if (orphaned.length > 0) throw new KanbanError('WORKFLOW_ORPHAN_COLUMNS', 'Board "' + board.name + '" would orphan existing task columns: ' + orphaned.join(', ') + '.', { boardId: entry.boardId });
+        reviewed.push({ entry, baseSha256: this.digestOf(board.workflowYaml), name: board.name, previousPresetMode: board.defaultPresetMode, report });
+      }
+      const deps = this.deps();
+      await this.options.hubs.hub(input.hubId).transact(draft => {
+        for (const member of reviewed) operations.saveBoardWorkflow(draft, member.entry.boardId, member.entry.candidate, deps);
+      }, input.expectedRevision);
+      const committedRevision = input.expectedRevision + 1;
+      this.noteLocalChange(input.hubId);
+      const detail = input.detail ?? 'summary';
+      const entries: WorkflowBatchWriteEntry[] = [];
+      for (const member of reviewed) {
+        const board = this.requireBoard(input.hubId, member.entry.boardId);
+        await this.noteRevision(input.hubId, member.entry.boardId, null, member.entry.candidate, member.previousPresetMode, board.defaultPresetMode, { actor: input.actor ?? { kind: 'operator' }, origin: input.origin ?? 'editor' });
+        await this.workflowWritten(input.hubId, member.entry.boardId);
+        entries.push({
+          boardId: member.entry.boardId, name: member.name, sha256: member.entry.sha256, baseSha256: member.baseSha256,
+          report: this.shaped(member.report, this.workflowOf(member.entry.candidate), detail),
+        });
+      }
+      return { hubId: input.hubId, committedRevision, entries };
     });
   }
 

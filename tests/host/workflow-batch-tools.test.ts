@@ -710,3 +710,108 @@ describe('the triage flow end to end', () => {
     expect((await document(f, boardId)).hubRevision).toBe(revisionBefore);
   });
 });
+
+describe('coordinated batch across boards', () => {
+  async function threeBoards(f: F): Promise<{ ids: [string, string, string]; revision: number }> {
+    const first = await boardWith(f);
+    const second = await boardWith(f);
+    const third = await boardWith(f);
+    const current = await document(f, first);
+    return { ids: [first, second, third], revision: current.hubRevision };
+  }
+
+  function operationsFor(label: string) {
+    return [{ op: 'set_stage_prompt', stage_id: 'intake', prompt: 'Coordinated instruction ' + label }];
+  }
+
+  it('reviews three boards as one set and commits them together', async () => {
+    const f = await setup();
+    const { ids, revision } = await threeBoards(f);
+    const value = await run(f, 'preview_workflow_batch', {
+      hub_id: f.hub.id,
+      expected_revision: revision,
+      boards: ids.map((boardId, index) => ({ board_id: boardId, operations: operationsFor(String(index)) })),
+    });
+    expect(value.previewed).toBe(true);
+    expect(value.boardCount).toBe(3);
+    expect(value.manifestSha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(value.boards.map((board: any) => board.boardId)).toEqual(ids);
+    // The first board's exact candidate is readable, and every board stays readable from the set.
+    for (const board of value.boards) {
+      const part = await run(f, 'preview_workflow_batch', { preview_id: value.previewId, board_id: board.boardId, part: 'yaml' });
+      expect(part.yaml).toContain('Coordinated instruction');
+    }
+    // Nothing is live before the commit.
+    for (const boardId of ids) expect((await document(f, boardId)).yaml).not.toContain('Coordinated instruction');
+
+    const applied = await run(f, 'apply_workflow_batch', { preview_id: value.previewId, expect_sha256: value.manifestSha256 });
+    expect(applied.saved).toBe(true);
+    expect(applied.verified).toBe(true);
+    expect(applied.boards).toHaveLength(3);
+    expect(applied.committedRevision).toBe(revision + 1);
+    for (const boardId of ids) expect((await document(f, boardId)).yaml).toContain('Coordinated instruction');
+  });
+
+  it('issues no handle and changes nothing when one board of the set is invalid', async () => {
+    const f = await setup();
+    const { ids, revision } = await threeBoards(f);
+    const before = await Promise.all(ids.map(boardId => document(f, boardId)));
+    const value = await run(f, 'preview_workflow_batch', {
+      hub_id: f.hub.id,
+      expected_revision: revision,
+      boards: [
+        { board_id: ids[0], operations: operationsFor('a') },
+        { board_id: ids[1], operations: operationsFor('b') },
+        { board_id: ids[2], operations: [{ op: 'set_stage_prompt', stage_id: 'missing-stage', prompt: 'nope' }] },
+      ],
+    });
+    expect(value.previewed).toBe(false);
+    expect(value.previewId).toBeUndefined();
+    expect(value.error.boardId).toBe(ids[2]);
+    const after = await Promise.all(ids.map(boardId => document(f, boardId)));
+    expect(after.map(entry => entry.yaml)).toEqual(before.map(entry => entry.yaml));
+  });
+
+  it('refuses a stale set at apply and saves none of it', async () => {
+    const f = await setup();
+    const { ids, revision } = await threeBoards(f);
+    const value = await run(f, 'preview_workflow_batch', {
+      hub_id: f.hub.id,
+      expected_revision: revision,
+      boards: ids.map((boardId, index) => ({ board_id: boardId, operations: operationsFor(String(index)) })),
+    });
+    // Another write moves the Hub after the review.
+    await run(f, 'create_board', { hub_id: f.hub.id, name: 'Concurrent' });
+    const applied = await run(f, 'apply_workflow_batch', { preview_id: value.previewId, expect_sha256: value.manifestSha256 });
+    expect(applied.saved).toBe(false);
+    expect(applied.stalePreview).toBe(true);
+    for (const boardId of ids) expect((await document(f, boardId)).yaml).not.toContain('Coordinated instruction');
+  });
+
+  it('refuses a mismatched manifest digest without touching any board', async () => {
+    const f = await setup();
+    const { ids, revision } = await threeBoards(f);
+    const value = await run(f, 'preview_workflow_batch', {
+      hub_id: f.hub.id,
+      expected_revision: revision,
+      boards: ids.map((boardId, index) => ({ board_id: boardId, operations: operationsFor(String(index)) })),
+    });
+    const applied = await run(f, 'apply_workflow_batch', { preview_id: value.previewId, expect_sha256: 'f'.repeat(64) });
+    expect(applied.saved).toBe(false);
+    expect(applied.error.code).toBe('EXPECTED_SHA256_MISMATCH');
+    for (const boardId of ids) expect((await document(f, boardId)).yaml).not.toContain('Coordinated instruction');
+  });
+
+  it('rejects a duplicate board or an unknown board before composing anything', async () => {
+    const f = await setup();
+    const { ids, revision } = await threeBoards(f);
+    await expect(run(f, 'preview_workflow_batch', {
+      expected_revision: revision,
+      boards: [{ board_id: ids[0], operations: operationsFor('a') }, { board_id: ids[0], operations: operationsFor('b') }],
+    })).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    await expect(run(f, 'preview_workflow_batch', {
+      expected_revision: revision,
+      boards: [{ board_id: 'absent-board', operations: operationsFor('a') }],
+    })).rejects.toMatchObject({ code: 'BOARD_NOT_FOUND' });
+  });
+});

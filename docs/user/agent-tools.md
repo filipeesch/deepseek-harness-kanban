@@ -48,6 +48,8 @@ The summary returns board and Hub identity, the optional workflow description, t
 
 The workflow-design tools are registered globally but declared only for the `kanban-workflow-architect` preset, so other agents share the registry without seeing them.
 
+`preview_workflow_batch` and `apply_workflow_batch` also accept a coordinated set of distinct boards in one Hub: the preview composes and reviews every board from one Hub snapshot and returns a `manifestSha256` binding the revision, the board identities, and every exact candidate, and the apply commits the whole set in one Hub transaction or saves none of it. Review each board's candidate and impacts before approving the set; a single-board batch keeps working as before.
+
 Prefer the structured edits (`set_stage_prompt`, `set_stage_routes`, `set_stage_script`, `set_layout`, `add_stage`, `remove_stage`) for one stage or one layout: each rewrites only the named part and preserves every other authored character, comments included, and `set_stage_script` writes one stage's scripted configuration in parts.
 
 Use `edit_board_yaml` for spans those tools do not cover: each `old` text must occur exactly once inside the stage and field the edit names when it names one, every edit in the call is applied together, and a failure reports the failing edit index, the occurrence lines and stages, and the closest authored line. Use `update_board` with the complete YAML only when restructuring.

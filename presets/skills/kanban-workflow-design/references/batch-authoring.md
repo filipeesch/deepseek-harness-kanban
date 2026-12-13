@@ -14,6 +14,12 @@ After the opening round in the [design skill](../SKILL.md#discover-and-interview
 
 The preview persists nothing and returns the exact candidate YAML, its diff from the base, the SHA-256 of the candidate bytes, the base Hub revision, the validation report, and an impact report.
 
+## Compose one coordinated set across boards
+
+When one agreed change spans related boards in the same Hub, pass `boards` instead of `board_id` and `operations`: a bounded list of distinct boards, each with its ordered operations, plus one `expected_revision` for the Hub. The preview composes and reviews every board from that one Hub snapshot and returns a `manifestSha256` that binds the revision, the board identities, and every exact candidate; it returns `boards` with each board's name and digest, and the first board's candidate, diff, report, and impact. Read any other board through the same preview with `board_id`, `part`, `offset`, and `limit`. An invalid, duplicate, missing, or out-of-Hub member names the board and yields no handle, so no member is stored.
+
+Apply the set with `apply_workflow_batch` and `expect_sha256` set to the manifest digest. The whole set becomes visible in one Hub transaction at one revision, or none of it does: a stale revision, a mismatched digest, an invalid candidate, or a failed write saves nothing and releases no instruction update. `verified: true` means every stored digest matches its reviewed one. Single-board batches keep working exactly as before.
+
 ## Review before asking for approval
 
 Read the candidate and diff, not only the report: it names changed stages and fields, the diff shows the authored text. Compare the candidate with the agreed design: an added stage appears only by id and an implicit default is not reported; derive each stage's effective destination from candidate and baseline, including a default that follows stage order when no list is authored, and treat a shifted default as a difference even when its YAML is unchanged. `validate_workflow` checks structure only. If unreconciled, do not save; remove or renew approval and quote the reviewed digest.
