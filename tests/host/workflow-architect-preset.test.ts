@@ -9,7 +9,7 @@ import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools';
 import { defaultDestination } from '../../src/domain/transitions.js';
 import { parseWorkflow } from '../../src/domain/workflow.js';
 import { PRODUCT_TOOL_NAMES } from '../../src/host/tools/names.js';
-import { productToolDefinitions, WORKFLOW_DESIGN_TOOLS } from '../../src/host/tools.js';
+import { COORDINATION_PLAN_TOOLS, productToolDefinitions, WORKFLOW_DESIGN_TOOLS } from '../../src/host/tools.js';
 import { DESCRIPTION_CEILING } from '../../src/domain/workflow-warnings.js';
 import { AGENT_TRANSITION_REASON_LIMIT } from '../../src/domain/transition-reason.js';
 import { fixture, taskWithConversation } from './helpers.js';
@@ -267,32 +267,32 @@ describe('shipped agent presets', () => {
     expect(gate.config).toMatchObject({ denyMcp: false });
   });
 
-  it('gives the planner the plan tools as its only write capability', async () => {
+  it('gives the planner the plan tools without a general file write', async () => {
     const { presets } = await composition();
     const planner = presets[1]!;
     const entries = allowed(planner);
-    for (const name of ['write_plan', 'patch_plan']) expect(entries, name).toContain(name);
-    // The plan tools are the only write path: no general file write is mounted.
+    for (const name of ['write_plan', 'patch_plan', ...COORDINATION_PLAN_TOOLS]) expect(entries, name).toContain(name);
+    // The plan-file tools are the only workspace write path: no general file write is
+    // mounted. The coordination plan tools write Hub state instead, never a file.
     expect(plugin(planner, 'tool-fs')!.config).toMatchObject({ write: false, edit: false });
-    // Neither plan tool carries an escalation field in the composition either.
+    // No plan tool carries an escalation field in the composition either.
     const names = planner.plugins.map(entry => entry.name);
     expect(names).not.toContain('@deepseek-ai/dsh-tool-str-replace-editor');
   });
 
-  it('withholds the plan tools from every other role', async () => {
+  it('withholds every plan tool from every other role', async () => {
     const { presets } = await composition();
     for (const preset of [presets[0]!, presets[2]!, presets[3]!]) {
       const entries = preset.plugins.find(entry => entry.id === 'preset-tools');
       const list = (entries?.config?.allow ?? []) as string[];
-      expect(list, preset.definition.id).not.toContain('write_plan');
-      expect(list, preset.definition.id).not.toContain('patch_plan');
+      for (const name of ['write_plan', 'patch_plan', ...COORDINATION_PLAN_TOOLS]) expect(list, preset.definition.id + ' ' + name).not.toContain(name);
     }
   });
 
   it('lets the planner plan and write cards but never administer a board', async () => {
     const { presets } = await composition();
     const entries = allowed(presets[1]!);
-    for (const name of ['create_card', 'edit_card', 'delete_card', 'create_relation', 'send_task_message', 'read_conversation', 'set_next_transition', 'decision_request', 'create_note', 'delete_team_file']) {
+    for (const name of ['create_card', 'edit_card', 'delete_card', 'send_task_message', 'read_conversation', 'set_next_transition', 'decision_request', 'create_note', 'delete_team_file', ...COORDINATION_PLAN_TOOLS]) {
       expect(entries, name).toContain(name);
     }
     for (const name of ['create_board', 'update_board', 'edit_board_yaml', 'add_stage', 'validate_workflow', 'revert_board']) {
@@ -318,8 +318,8 @@ describe('shipped agent presets', () => {
       expect(surface(byId.get(id)!), id).toContain('delete_card');
     }
     expect(surface(byId.get('kanban-project-manager')!)).not.toContain('delete_card');
-    // The manager keeps no card write at all, not just the deletion.
-    for (const name of ['create_card', 'edit_card', 'create_relation', 'delete_relation']) {
+    // The manager keeps no card write and no plan write at all, not just the deletion.
+    for (const name of ['create_card', 'edit_card', ...COORDINATION_PLAN_TOOLS]) {
       expect(allowed(byId.get('kanban-project-manager')!), name).not.toContain(name);
     }
   });
@@ -350,7 +350,7 @@ describe('shipped agent presets', () => {
     for (const name of ['get_card', 'get_cards', 'list_cards', 'get_workflow_summary', 'create_note', 'update_note', 'send_task_message', 'read_conversation', 'list_allowed_transitions', 'set_next_transition', 'pause_task', 'resume_task', 'decision_request']) {
       expect(entries, name).toContain(name);
     }
-    for (const name of ['create_card', 'edit_card', 'delete_card', 'create_relation', 'delete_relation', 'create_team_file', 'read_team_file', 'create_board', 'update_board']) {
+    for (const name of ['create_card', 'edit_card', 'delete_card', 'create_team_file', 'read_team_file', 'create_board', 'update_board', ...COORDINATION_PLAN_TOOLS]) {
       expect(entries, name).not.toContain(name);
     }
     expect(entries.every(name => PRODUCT_TOOL_NAMES.includes(name))).toBe(true);

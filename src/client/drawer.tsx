@@ -5,7 +5,7 @@ import { requiresWorktreeDecision } from '../shared/worktree-decision.js';
 import { InfoPanel } from './forms.js';
 import { NotesPanel } from './notes/notes-panel.js';
 import { HistoryPanel } from './history/history-panel.js';
-import { RelationsPanel } from './relations/relations-panel.js';
+import { CoordinationPlanPanel, EntryGatesPanel } from './coordination/coordination-panels.js';
 import { GitPanel, PendingTransitionStatus } from './git.js';
 import { OperationStatus } from './operation-status.js';
 import { WorktreeNotice, showsWorktreeNotice } from './worktree-notice.js';
@@ -40,6 +40,8 @@ interface DrawerProps {
   onOpenInMain?: ((sessionId: string) => void) | undefined;
   /** Client navigation outcomes that change this drawer's presented view. */
   navigation?: DrawerNavigationSource | undefined;
+  /** Opens another card through the native board/drawer path, as the coordination sections navigate. */
+  onOpenTask?: (taskId: string, boardId?: string) => void;
   onClose: () => void;
   onMove: (task: Task, column: Column, beforeTaskId?: string | null) => Promise<boolean>;
   onDanger: (task: Task, type: 'task.delete' | 'worktree.remove') => void;
@@ -49,6 +51,8 @@ interface DrawerProps {
   autoModePending?: boolean;
   onForce?: (taskId: string) => void;
   viewState?: TaskPageState; sessionTitles?: SessionTitles;
+  /** The board this drawer is open on, so a plan's cross-board cards name their own board. */
+  boardName?: string;
   /** Lease scope for this drawer; omitted only by isolated render harnesses. */
   conversationLeases?: ConversationLeaseEnvironment;
   entering?: boolean; closing?: boolean;
@@ -58,7 +62,7 @@ interface DrawerProps {
 const NO_NAVIGATION: DrawerNavigationSource = { subscribe: () => () => {}, getSnapshot: () => 0 };
 
 
-export function TaskDrawer({ task, attention = EMPTY_ATTENTION, conversationAttention, state, api, run, autoRun, renderConversation, onOpenInMain, navigation, onClose, onMove, onDanger, onForce, onToggleAutoMode, autoModePending = false, viewState, sessionTitles, conversationLeases, entering = false, closing = false, onEditStage }: DrawerProps) {
+export function TaskDrawer({ task, attention = EMPTY_ATTENTION, conversationAttention, state, api, run, autoRun, renderConversation, onOpenInMain, navigation, onOpenTask, onClose, onMove, onDanger, onForce, onToggleAutoMode, autoModePending = false, viewState, sessionTitles, boardName, conversationLeases, entering = false, closing = false, onEditStage }: DrawerProps) {
   // A client navigation outcome is written to the drawer's page state outside React;
   // this subscription is what re-renders the drawer with the new view.
   const navigationSource = navigation ?? NO_NAVIGATION;
@@ -113,7 +117,9 @@ export function TaskDrawer({ task, attention = EMPTY_ATTENTION, conversationAtte
   const autoMode = autoModeView(task, state.workflow, attention.pending, script !== undefined);
   const gitBacked = project !== undefined && isGitProject(project);
   const worktreeDecisionRequired = requiresWorktreeDecision(task, project);
-  const sections: DrawerSection[] = gitBacked ? ['Conversations', 'Info', 'Git', 'Notes', 'Relations', 'History'] : ['Conversations', 'Info', 'Notes', 'Relations', 'History'];
+  const sections: DrawerSection[] = gitBacked
+    ? ['Conversations', 'Info', 'Git', 'Notes', 'Coordination plan', 'Entry gates', 'History']
+    : ['Conversations', 'Info', 'Notes', 'Coordination plan', 'Entry gates', 'History'];
   const destinations = transitionDestinations(state.workflow, task.columnId);
   // The next-stage action follows a recorded transition; without one it still
   // steps to the adjacent stage, so the manual action keeps its meaning.
@@ -147,7 +153,7 @@ export function TaskDrawer({ task, attention = EMPTY_ATTENTION, conversationAtte
     />
     {(task.operation || task.pendingTransition) && <div className="kb-status-stack">
       <OperationStatus task={task} run={run} sessionTitles={sessionTitles} {...(onForce ? { onForce } : {})} {...(state.settings?.worktreeBasePath ? { worktreeBasePath: state.settings.worktreeBasePath } : {})} />
-      {task.pendingTransition && <PendingTransitionStatus task={task} run={run} columnName={state.workflow.columns.find(column => column.id === task.pendingTransition?.columnId)?.name ?? task.pendingTransition?.columnId ?? ''} />}
+      {task.pendingTransition && <PendingTransitionStatus task={task} run={run} coordination={state.coordination} columns={state.workflow.columns} columnName={state.workflow.columns.find(column => column.id === task.pendingTransition?.columnId)?.name ?? task.pendingTransition?.columnId ?? ''} />}
     </div>}
     {stageNotice !== null && <div className="kb-status-stack"><div className="kb-error" role="alert"><strong>The recorded transition is no longer valid</strong><span>{stageNotice}</span></div></div>}
     {script?.hold && <div className="kb-status-stack"><ScriptedHoldNotice task={task} hold={script.hold} run={run} /></div>}
@@ -158,7 +164,8 @@ export function TaskDrawer({ task, attention = EMPTY_ATTENTION, conversationAtte
       {section === 'Info' && <InfoPanel task={task} state={state} run={run} viewState={preferences} />}
       {section === 'Git' && gitBacked && <GitPanel task={task} project={project} api={api} run={run} worktreeBasePath={state.settings?.worktreeBasePath} draft={worktreeDraft} />}
       {section === 'Notes' && <NotesPanel task={task} state={state} run={run} viewState={preferences} />}
-      {section === 'Relations' && <RelationsPanel taskId={task.id} taskBoardId={state.boardId ?? ''} relations={state.relations ?? []} />}
+      {section === 'Coordination plan' && <CoordinationPlanPanel task={task} state={state} viewState={preferences} {...(boardName === undefined ? {} : { currentBoardName: boardName })} {...(onOpenTask === undefined ? {} : { onOpenTask })} />}
+      {section === 'Entry gates' && <EntryGatesPanel task={task} state={state} {...(boardName === undefined ? {} : { currentBoardName: boardName })} {...(onOpenTask === undefined ? {} : { onOpenTask })} />}
       {section === 'History' && <HistoryPanel history={task.history} columns={state.workflow.columns} />}
     </section>
   </aside>;

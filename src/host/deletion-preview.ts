@@ -9,7 +9,7 @@
 import { isGitProject } from '../shared/project.js';
 import type { GitPort } from '../shared/ports.js';
 import type { HubState, Project, RetainedCheckoutReason, Task } from '../shared/types.js';
-import { relationsOf } from '../domain/card-relation.js';
+import { coordinationReferencesOfTask } from '../domain/coordination-plan.js';
 import type { DeletionTarget } from './deletion-target.js';
 
 /** One unclaimed checkout the deletion will leave on disk. */
@@ -50,7 +50,8 @@ export interface PreviewCheckout {
 export interface DeletionPreview {
   conversations: { total: number; closed: number };
   notes: number;
-  relations: number;
+  /** Plans that name this card; deleting it leaves their gates reported as invalid. */
+  coordination: { plans: number; heldRequests: number };
   /** Absent when the card has no associated worktree. */
   checkout?: PreviewCheckout;
   unclaimedCheckouts: PreviewUnclaimedCheckout[];
@@ -102,7 +103,7 @@ export async function previewDeletion(input: DeletionPreviewInput): Promise<Dele
   const base = {
     conversations: { total: task.sessionIds.length, closed: task.closedSessionIds.length },
     notes: noteCount(hub, task.id),
-    relations: relationsOf(hub, task.id).length,
+    coordination: coordinationReferencesOfTask(hub, task.id),
     unclaimedCheckouts: (task.unclaimedWorktrees ?? []).map(entry => ({ path: entry.path, branch: entry.branch })),
   };
   const worktree = task.worktree;

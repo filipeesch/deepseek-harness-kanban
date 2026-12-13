@@ -2,8 +2,7 @@ import { z } from 'zod';
 import { localStageIdentitiesSchema } from './stage-identity.js';
 import type { Board, HubSchedule, HubState, HubTask, KanbanMeta, KanbanSettings } from '../shared/types.js';
 import { DEFAULT_WORKFLOW_YAML, parseWorkflow } from './workflow.js';
-import { absolutePath, baseTask, canonicalWorkflow, createTaskInvariantChecker, hubRelation, id, modelSelection, nonempty, note, project, projectKey, revision, restoreLegacyStageDescriptions, storedProject, timestamp, workflow } from './schema-parts.js';
-import { relationIssues } from './card-relation.js';
+import { absolutePath, baseTask, canonicalWorkflow, coordinationSchema, createTaskInvariantChecker, legacyHubRelation, id, modelSelection, nonempty, note, project, projectKey, revision, restoreLegacyStageDescriptions, storedProject, timestamp, workflow } from './schema-parts.js';
 import { isTimeZone, parseCron } from './cron.js';
 import { normalizeLegacyHubRecord } from './legacy-hub-record.js';
 
@@ -39,7 +38,7 @@ export const KanbanSettingsSchema: z.ZodType<KanbanSettings> = z.strictObject({
 });
 
 /** The fields a stored Hub record and an opened Hub aggregate share. */
-const hubFields = { id, name: nonempty, revision, boards: z.array(board), tasks: z.array(task), notes: z.array(note), schedules: z.array(scheduleSchema).optional(), relations: z.array(hubRelation).optional(), createdAt: timestamp, updatedAt: timestamp };
+const hubFields = { id, name: nonempty, revision, boards: z.array(board), tasks: z.array(task), notes: z.array(note), schedules: z.array(scheduleSchema).optional(), coordination: coordinationSchema.optional(), createdAt: timestamp, updatedAt: timestamp };
 /**
  * The shape the storage domain reads and writes. It deliberately tolerates a project
  * that predates project keys: the storage facility validates every record before the
@@ -48,7 +47,7 @@ const hubFields = { id, name: nonempty, revision, boards: z.array(board), tasks:
  * scripted field names for the same reason; the converted record is persisted by the
  * next write.
  */
-const storedHub = z.strictObject({ ...hubFields, projects: z.array(storedProject) });
+const storedHub = z.strictObject({ ...hubFields, projects: z.array(storedProject), /** The retired card links, tolerated until the open-time migration copies them inertly. */ relations: z.array(legacyHubRelation).optional() });
 export const StoredHubStateSchema = z.preprocess(normalizeLegacyHubRecord, storedHub) as unknown as z.ZodType<HubState>;
 
 /** Validates one Hub aggregate after the key backfill. Cross-Hub ownership is enforced by the repository. */
@@ -103,10 +102,24 @@ export const HubStateSchema = z.strictObject({
   for (const [index, value] of state.notes.entries()) {
     if (!taskIds.has(value.taskId)) issue(['notes', index, 'taskId'], 'Note task does not exist.');
   }
-  unique((state.relations ?? []).map(value => value.id), ['relations']);
-  // A relation names two tasks of this Hub and must not close an epic cycle. The
-  // rule needs the whole graph, so it lives in this pass rather than the per-task one.
-  for (const relationIssue of relationIssues(taskIds, state.relations ?? [])) issue(['relations', ...relationIssue.path], relationIssue.message);
+  const coordination = state.coordination;
+  if (coordination !== undefined) {
+    unique(coordination.plans.map(value => value.id), ['coordination', 'plans']);
+    const boardIds = new Set(state.boards.map(value => value.id));
+    const owners = new Set<string>();
+    for (const [index, plan] of coordination.plans.entries()) {
+      if (!boardIds.has(plan.boardId)) issue(['coordination', 'plans', index, 'boardId'], 'Coordination plan board does not exist.');
+      if (owners.has(plan.ownerTaskId)) issue(['coordination', 'plans', index, 'ownerTaskId'], 'A planning card owns at most one coordination plan.');
+      owners.add(plan.ownerTaskId);
+      unique(plan.gates.map(value => value.id), ['coordination', 'plans', index, 'gates']);
+      for (const [gateIndex, gate] of plan.gates.entries()) {
+        if (!plan.members.includes(gate.taskId)) issue(['coordination', 'plans', index, 'gates', gateIndex, 'taskId'], 'A gate card must be a plan member.');
+        unique(gate.prerequisites.map(value => value.id), ['coordination', 'plans', index, 'gates', gateIndex, 'prerequisites']);
+      }
+    }
+    unique(coordination.entries.map(value => value.entryId), ['coordination', 'entries']);
+    unique(coordination.releases.map(value => value.id), ['coordination', 'releases']);
+  }
   unique((state.schedules ?? []).map(value => value.id), ['schedules']);
   for (const [index, value] of (state.schedules ?? []).entries()) {
     if (!projectIds.has(value.projectId)) issue(['schedules', index, 'projectId'], 'Schedule project does not exist.');

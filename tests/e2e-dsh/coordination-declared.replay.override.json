@@ -1,0 +1,195 @@
+[
+  {
+    "kind": "chunks",
+    "chunks": [
+      {
+        "type": "block-start",
+        "index": 0,
+        "blockType": "tool-call"
+      },
+      {
+        "type": "tool-call-delta",
+        "index": 0,
+        "id": "call-coordination-alpha",
+        "name": "set_next_transition",
+        "argumentsDelta": "{\"column_id\":\"alpha\",\"reason\":\"The filter contract is ready for implementation.\"}"
+      },
+      {
+        "type": "block-end",
+        "index": 0,
+        "block": {
+          "type": "tool-call",
+          "id": "call-coordination-alpha",
+          "name": "set_next_transition",
+          "arguments": "{\"column_id\":\"alpha\",\"reason\":\"The filter contract is ready for implementation.\"}"
+        }
+      },
+      {
+        "type": "usage",
+        "usage": {
+          "inputTokens": 64,
+          "outputTokens": 20,
+          "totalTokens": 84
+        }
+      },
+      {
+        "type": "finish",
+        "reason": {
+          "kind": "stop"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "chunks",
+    "chunks": [
+      {
+        "type": "block-start",
+        "index": 0,
+        "blockType": "text"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "Alpha transition declared."
+      },
+      {
+        "type": "block-end",
+        "index": 0,
+        "block": {
+          "type": "text",
+          "text": "Alpha transition declared."
+        }
+      },
+      {
+        "type": "usage",
+        "usage": {
+          "inputTokens": 64,
+          "outputTokens": 6,
+          "totalTokens": 70
+        }
+      },
+      {
+        "type": "finish",
+        "reason": {
+          "kind": "stop"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "chunks",
+    "chunks": [
+      {
+        "type": "block-start",
+        "index": 0,
+        "blockType": "tool-call"
+      },
+      {
+        "type": "tool-call-delta",
+        "index": 0,
+        "id": "call-coordination-beta",
+        "name": "set_next_transition",
+        "argumentsDelta": "{\"column_id\":\"beta\",\"reason\":\"The rollout approval is ready for publication.\"}"
+      },
+      {
+        "type": "block-end",
+        "index": 0,
+        "block": {
+          "type": "tool-call",
+          "id": "call-coordination-beta",
+          "name": "set_next_transition",
+          "arguments": "{\"column_id\":\"beta\",\"reason\":\"The rollout approval is ready for publication.\"}"
+        }
+      },
+      {
+        "type": "usage",
+        "usage": {
+          "inputTokens": 64,
+          "outputTokens": 20,
+          "totalTokens": 84
+        }
+      },
+      {
+        "type": "finish",
+        "reason": {
+          "kind": "stop"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "chunks",
+    "chunks": [
+      {
+        "type": "block-start",
+        "index": 0,
+        "blockType": "text"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "Beta transition declared."
+      },
+      {
+        "type": "block-end",
+        "index": 0,
+        "block": {
+          "type": "text",
+          "text": "Beta transition declared."
+        }
+      },
+      {
+        "type": "usage",
+        "usage": {
+          "inputTokens": 64,
+          "outputTokens": 6,
+          "totalTokens": 70
+        }
+      },
+      {
+        "type": "finish",
+        "reason": {
+          "kind": "stop"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "chunks",
+    "chunks": [
+      {
+        "type": "block-start",
+        "index": 0,
+        "blockType": "text"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "Beta instruction received."
+      },
+      {
+        "type": "block-end",
+        "index": 0,
+        "block": {
+          "type": "text",
+          "text": "Beta instruction received."
+        }
+      },
+      {
+        "type": "usage",
+        "usage": {
+          "inputTokens": 64,
+          "outputTokens": 6,
+          "totalTokens": 70
+        }
+      },
+      {
+        "type": "finish",
+        "reason": {
+          "kind": "stop"
+        }
+      }
+    ]
+  }
+]

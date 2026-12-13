@@ -1,4 +1,4 @@
-import type { BoardState, ClientApi, Command, ConversationModelOutcome, ConversationPresetOutcome, ModelSelection, DriveBrowseView, DriveDiscoveryView, HubSchedule, HubScheduleRuntime, HubSharingView, HubState, HubTask, KanbanSnapshot, KanbanState, LocalDriveRequest, LocalDriveResult, Note, RetainedCheckout, SessionObservation, SharingCommand, WorkflowExportResult, WorkflowImportPlan } from '../../src/shared/types.js';
+import type { Board, BoardState, ClientApi, Command, ConversationModelOutcome, ConversationPresetOutcome, ModelSelection, DriveBrowseView, DriveDiscoveryView, HubSchedule, HubScheduleRuntime, HubSharingView, HubState, HubTask, KanbanSnapshot, KanbanState, LocalDriveRequest, LocalDriveResult, Note, RetainedCheckout, SessionObservation, SharingCommand, WorkflowExportResult, WorkflowImportPlan } from '../../src/shared/types.js';
 import { NO_PENDING_USER_WORK } from '../../src/shared/types.js';
 import { requireProjectPath } from '../../src/shared/project.js';
 import { pendingUserWork } from '../../src/domain/pending-user-work.js';
@@ -10,6 +10,9 @@ import { writeBoardModelField } from '../../src/domain/board-model-field.js';
 import { writeBoardAgentPresetField } from '../../src/domain/board-agent-preset-field.js';
 import { renameTaskStage, updateStage } from '../../src/domain/stage-update.js';
 import type { TaskHistoryEntry } from '../../src/shared/task-history.js';
+import type { CoordinationEntryFact, CoordinationGate, CoordinationHold, CoordinationPlan, CoordinationPrerequisite, CoordinationRelease, CoordinationStageRef } from '../../src/shared/coordination.js';
+import type { ScriptedHold } from '../../src/shared/scripted.js';
+import type { DeferredFirstExecution } from '../../src/shared/types.js';
 
 export interface HarnessApi {
   api: ClientApi;
@@ -21,7 +24,7 @@ export interface HarnessApi {
 }
 export type TestSnapshot = KanbanSnapshot & { state: KanbanState & Omit<BoardState, 'settings'> & { settings: any } };
 
-export interface HarnessOptions { scripted?: import('../../src/shared/scripted.js').ScriptedPhase; scriptedDelivery?: 'failed'; scriptedRefusal?: boolean; scriptedManyParameters?: boolean; scriptedFailure?: 'infrastructure' | 'diagnostic'; scriptedHold?: 'job' | 'pending'; stageUpdateFailure?: boolean; history?: 'short' | 'long'; relations?: boolean; recorded?: boolean; staleRoute?: boolean; attention?: boolean; presence?: boolean; hubs?: number; restricted?: boolean; restrictedNext?: boolean; runFailure?: boolean; persist?: boolean; pending?: boolean; auto?: boolean; declared?: boolean; declaredFailed?: boolean; detect?: 'git' | 'folder'; prepare?: 'plain' | 'restricted'; initialInstruction?: boolean; agentPause?: boolean; notes?: boolean; idle?: boolean; sharing?: Record<string, HubSharingView>; shareFailure?: boolean; shareRefusal?: boolean; folderRefusal?: boolean; retained?: RetainedCheckout[]; relocation?: Array<'waiting' | 'failed' | null>; extraProject?: boolean; drive?: 'ready' | 'empty' | 'app-missing' | 'unsupported' | 'error'; schedules?: HubSchedule[]; scheduleRuntime?: HubScheduleRuntime; modelCatalogFailure?: boolean; mcpServers?: string[]; projectAdoption?: boolean;
+export interface HarnessOptions { scripted?: import('../../src/shared/scripted.js').ScriptedPhase; scriptedDelivery?: 'failed'; scriptedRefusal?: boolean; scriptedManyParameters?: boolean; scriptedFailure?: 'infrastructure' | 'diagnostic'; scriptedHold?: 'job' | 'pending'; stageUpdateFailure?: boolean; history?: 'short' | 'long'; recorded?: boolean; staleRoute?: boolean; attention?: boolean; presence?: boolean; hubs?: number; restricted?: boolean; restrictedNext?: boolean; runFailure?: boolean; persist?: boolean; pending?: boolean; auto?: boolean; declared?: boolean; declaredFailed?: boolean; detect?: 'git' | 'folder'; prepare?: 'plain' | 'restricted'; initialInstruction?: boolean; agentPause?: boolean; notes?: boolean; idle?: boolean; sharing?: Record<string, HubSharingView>; shareFailure?: boolean; shareRefusal?: boolean; folderRefusal?: boolean; retained?: RetainedCheckout[]; relocation?: Array<'waiting' | 'failed' | null>; extraProject?: boolean; drive?: 'ready' | 'empty' | 'app-missing' | 'unsupported' | 'error'; schedules?: HubSchedule[]; scheduleRuntime?: HubScheduleRuntime; modelCatalogFailure?: boolean; mcpServers?: string[]; projectAdoption?: boolean;
   /** Sets both fixture projects' worktree policy, so the notice and Git surfaces can be captured. */
   projectPolicy?: 'ask' | 'always' | 'never';
   /** Names the board's default model and what its conversations report back when it cannot be applied. */
@@ -41,7 +44,248 @@ export interface HarnessOptions { scripted?: import('../../src/shared/scripted.j
   /** Adds the attached-checkout card the board deletion surfaces capture. */
   boardDeletionFixtures?: boolean;
   /** Adds the failed worktree-removal card the appearance notice captures. */
-  appearanceFixtures?: boolean; }
+  appearanceFixtures?: boolean;
+  /** Seeds one Hub-local coordination aggregate, with its plans, holds, and planned creation. */
+  coordination?: CoordinationFixture; }
+
+/** The records one coordination fixture seeds into the Hub. */
+export interface CoordinationFixture {
+  /** Extra cards the fixture references; they join the board with the base tasks. */
+  readonly tasks?: readonly HubTask[];
+  /** Extra boards the fixture references, each with its own stage identities. */
+  readonly boards?: readonly Board[];
+  readonly plans: readonly CoordinationPlan[];
+  readonly entries?: readonly CoordinationEntryFact[];
+  readonly releases?: readonly CoordinationRelease[];
+  /** The exact retained request each named card carries. */
+  readonly holds?: Readonly<Record<string, CoordinationHold>>;
+  /** A saved result each named card could not deliver because a coordination gate retained it. */
+  readonly scriptedHolds?: Readonly<Record<string, CoordinationHold>>;
+  /** The planned first execution each named card waits on. */
+  readonly deferred?: Readonly<Record<string, DeferredFirstExecution>>;
+}
+
+/** The stable stage identities every coordination fixture gate resolves against. */
+export const COORDINATION_STAGE_IDENTITIES = { explore: 'harness-explore-identity', propose: 'harness-propose-identity', apply: 'harness-apply-identity' } as const;
+
+const COORDINATION_AT = '2026-11-20T09:00:00.000Z';
+
+function coordinationStage(columnId: 'explore' | 'propose' | 'apply'): CoordinationStageRef {
+  return { columnId, stageIdentity: COORDINATION_STAGE_IDENTITIES[columnId] };
+}
+
+function coordinationPrerequisite(id: string, taskId: string, columnId: 'explore' | 'propose' | 'apply'): CoordinationPrerequisite {
+  return { id, taskId, stage: coordinationStage(columnId) };
+}
+
+function coordinationGate(id: string, taskId: string, destination: 'propose' | 'apply', prerequisites: readonly CoordinationPrerequisite[], paragraph: string): CoordinationGate {
+  return { id, taskId, stage: coordinationStage(destination), prerequisites: [...prerequisites], unlockContext: paragraph };
+}
+
+/**
+ * The standard coordination scenario: one planning card, a held entry waiting on a
+ * missing milestone, an invalid held reference that is also an issue, a released
+ * entry whose delivery is unconfirmed, a plain future rule, a planned creation, and
+ * enough members for the overview index to scroll.
+ */
+export interface CoordinationScenarioOptions {
+  /** Adds one card whose saved scripted result a coordination gate refuses to deliver. */
+  readonly scriptedHold?: boolean;
+}
+
+export function coordinationScenario(state: 'active' | 'stopped' | 'draft', options: CoordinationScenarioOptions = {}): CoordinationFixture {
+  const planId = 'coord-plan';
+  const gates: CoordinationGate[] = [
+    coordinationGate('gate-b-apply', 'coord-b', 'apply', [coordinationPrerequisite('prereq-b-apply', 'coord-a', 'apply')], 'Check the saved-filter implementation against the final contract from card A before merging.'),
+    coordinationGate('gate-b-propose', 'coord-b', 'propose', [coordinationPrerequisite('prereq-b-propose', 'coord-a', 'propose')], 'Read the filter contract in card A before implementing the saved filters.'),
+    coordinationGate('gate-invalid', 'coord-invalid', 'apply', [coordinationPrerequisite('prereq-invalid', 'coord-gone', 'apply')], 'The legacy fallback is retired; verify no build path still resolves it.'),
+    coordinationGate('gate-unconfirmed', 'coord-unconfirmed', 'apply', [coordinationPrerequisite('prereq-unconfirmed', 'coord-a', 'apply')], 'Read the analytics contract before reconciling the totals.'),
+    coordinationGate('gate-c', 'coord-c', 'apply', [coordinationPrerequisite('prereq-c', 'coord-a', 'apply')], 'Refresh the migration notes with the contract card A settles.'),
+    coordinationGate('gate-deferred', 'coord-deferred', 'apply', [coordinationPrerequisite('prereq-deferred', 'coord-a', 'propose')], 'Backfill only the preference rows the contract covers.'),
+    ...(options.scriptedHold === true ? [coordinationGate('gate-scripted', 'coord-scripted', 'apply', [coordinationPrerequisite('prereq-scripted', 'coord-a', 'propose')], 'Deliver only the report the contract card A settles.')] : []),
+    ...Array.from({ length: 7 }, (_, index) => coordinationGate('gate-member-' + index, 'coord-member-' + index, 'apply', [coordinationPrerequisite('prereq-member-' + index, 'coord-a', 'propose')], 'Release checklist ' + index + ' waits for the contract card.')),
+  ];
+  const members = [...new Set(gates.map(gate => gate.taskId))];
+  const revision = state === 'active' ? 3 : state === 'stopped' ? 4 : 2;
+  const gatesCopy = (): CoordinationGate[] => structuredClone(gates);
+  const plan: CoordinationPlan = {
+    id: planId,
+    ownerTaskId: 'coord-owner',
+    boardId: 'board',
+    projectId: 'p',
+    state,
+    revision,
+    members,
+    gates: gatesCopy(),
+    ...(state === 'draft' ? {} : { lastActive: { revision: state === 'active' ? revision : 3, activatedAt: COORDINATION_AT, members: [...members], gates: gatesCopy() } }),
+    createdAt: COORDINATION_AT,
+    updatedAt: COORDINATION_AT,
+  };
+  // A draft never retains a request; the other states keep the two actual holds.
+  const planState: 'active' | 'stopped' = state === 'stopped' ? 'stopped' : 'active';
+  // A stopped plan still enforces the last activated revision, not its pending one.
+  const planRevision = 3;
+  const holds: Record<string, CoordinationHold> = state === 'draft' ? {} : {
+    'coord-b': { planId, gateId: 'gate-b-propose', planRevision, planState, missing: [{ prerequisiteId: 'prereq-b-propose', taskId: 'coord-a', stageIdentity: COORDINATION_STAGE_IDENTITIES.propose }], at: COORDINATION_AT },
+    'coord-invalid': { planId, gateId: 'gate-invalid', planRevision, planState, missing: [{ prerequisiteId: 'prereq-invalid', taskId: 'coord-gone', stageIdentity: COORDINATION_STAGE_IDENTITIES.apply }], at: COORDINATION_AT },
+    ...(state === 'stopped' ? { 'coord-c': { planId, gateId: 'gate-c', planRevision, planState, missing: [], at: COORDINATION_AT } } : {}),
+  };
+  const tasks: HubTask[] = [
+    task('coord-owner', 'Plan the release', 'explore', 60),
+    task('coord-a', 'Define filter contract', 'explore', 61),
+    state === 'draft'
+      ? task('coord-b', 'Implement saved filters', 'explore', 62)
+      : {
+        ...task('coord-b', 'Implement saved filters', 'explore', 62),
+        // The real retained request the board and drawer must present as a hold.
+        pendingTransition: { id: 'pending-b', fromColumnId: 'explore', columnId: 'propose', mode: 'run', status: 'waiting', origin: 'auto', text: 'Read the filter contract.', coordination: { planId, gateId: 'gate-b-propose', planRevision, planState, missing: [{ prerequisiteId: 'prereq-b-propose', taskId: 'coord-a', stageIdentity: COORDINATION_STAGE_IDENTITIES.propose }], at: COORDINATION_AT } },
+      },
+    task('coord-invalid', 'Remove the legacy filter fallback', 'propose', 63),
+    task('coord-unconfirmed', 'Verify analytics reconciliation', 'apply', 64),
+    task('coord-c', 'Refresh migration docs', 'explore', 65),
+    task('coord-deferred', 'Backfill preference metadata', 'explore', 66),
+    ...(options.scriptedHold === true ? [task('coord-scripted', 'Deliver the scripted report', 'explore', 67)] : []),
+    ...Array.from({ length: 7 }, (_, index) => task('coord-member-' + index, 'Release checklist ' + index, 'explore', 70 + index)),
+  ];
+  return {
+    tasks,
+    plans: [plan],
+    // The contract card proved an apply entry and later moved back, so that
+    // milestone stays satisfied; the analytics card entered apply and its
+    // delivery could not be confirmed.
+    entries: [
+      { entryId: 'entry-a-apply', taskId: 'coord-a', columnId: 'apply', stageIdentity: COORDINATION_STAGE_IDENTITIES.apply, enteredAt: COORDINATION_AT, at: COORDINATION_AT },
+      { entryId: 'entry-unconfirmed', taskId: 'coord-unconfirmed', columnId: 'apply', stageIdentity: COORDINATION_STAGE_IDENTITIES.apply, enteredAt: COORDINATION_AT, at: COORDINATION_AT },
+    ],
+    releases: state === 'draft' ? [] : [
+      { id: 'release-b-confirmed', planId, gateId: 'gate-b-propose', planRevision: 2, taskId: 'coord-b', columnId: 'propose', stageIdentity: COORDINATION_STAGE_IDENTITIES.propose, paragraph: 'The earlier saved-filter context that card B received.', outcome: 'confirmed', at: COORDINATION_AT, deliveredAt: COORDINATION_AT, sessionId: 's-coord-b' },
+      { id: 'release-unconfirmed', planId, gateId: 'gate-unconfirmed', planRevision: 2, taskId: 'coord-unconfirmed', columnId: 'apply', stageIdentity: COORDINATION_STAGE_IDENTITIES.apply, paragraph: 'The analytics contract card B received on entry.', outcome: 'unconfirmed', at: COORDINATION_AT },
+    ],
+    ...(state === 'draft' ? {} : { holds }),
+    ...(options.scriptedHold === true ? {
+      scriptedHolds: {
+        'coord-scripted': { planId, gateId: 'gate-scripted', planRevision, planState, missing: [{ prerequisiteId: 'prereq-scripted', taskId: 'coord-a', stageIdentity: COORDINATION_STAGE_IDENTITIES.propose }], at: COORDINATION_AT },
+      },
+    } : {}),
+    // A draft plan has not started, so no creation waits for it to release a first execution.
+    ...(state === 'draft' ? {} : {
+      deferred: {
+        'coord-deferred': { planId, mode: 'agent', columnId: 'explore', enteredAt: Date.parse(COORDINATION_AT), instruction: 'Backfill the preference metadata.', deliveryId: 'coord-deferred-delivery', status: 'held', at: COORDINATION_AT },
+      },
+    }),
+  };
+}
+
+/**
+ * A stopped plan whose pending authored revision rewrites one paragraph and removes
+ * another gate, with one release frozen by a gate the plan no longer carries.
+ */
+export function coordinationPendingScenario(): CoordinationFixture {
+  const fixture = coordinationScenario('stopped');
+  const plan = structuredClone(fixture.plans[0]!) as CoordinationPlan;
+  plan.gates = plan.gates
+    .filter(gate => gate.id !== 'gate-b-apply')
+    .map(gate => gate.id === 'gate-b-propose'
+      ? { ...gate, unlockContext: 'Read the revised filter contract in card A before implementing the saved filters.' }
+      : gate);
+  return {
+    ...fixture,
+    plans: [plan],
+    releases: [
+      ...(fixture.releases ?? []),
+      { id: 'release-removed-gate', planId: plan.id, gateId: 'gate-removed', planRevision: 1, taskId: 'coord-b', columnId: 'propose', stageIdentity: COORDINATION_STAGE_IDENTITIES.propose, paragraph: 'The retired rule froze this context before the gate was removed.', outcome: 'confirmed', at: COORDINATION_AT, deliveredAt: COORDINATION_AT },
+    ],
+  };
+}
+
+/** The Delivery board's authored text: the same stage ids as the Harness board, named differently. */
+const DELIVERY_BOARD_YAML = [
+  'name: Delivery flow',
+  'initial_column: explore',
+  'columns:',
+  '  - id: explore',
+  '    label: Intake',
+  '  - id: propose',
+  '    label: Draft',
+  '  - id: apply',
+  '    label: Ship',
+  '',
+].join(String.fromCharCode(10));
+
+/** The Delivery board's board-scoped stage identities; the ids are homonymous, the identities are not. */
+export const DELIVERY_STAGE_IDENTITIES = { explore: 'delivery-explore-identity', propose: 'delivery-propose-identity', apply: 'delivery-apply-identity' } as const;
+
+/**
+ * Two boards and two projects in one plan. The owner and the held member live on the
+ * Harness board; an unheld member, the milestone that hold waits for, and the second
+ * project live on the Delivery board. Both boards name their stages `explore`,
+ * `propose`, and `apply`, so only the board-scoped identity can tell the routes apart.
+ * A member and a milestone the Hub cannot resolve prove the non-navigable case.
+ */
+export function coordinationCrossBoardScenario(): CoordinationFixture {
+  const planId = 'cross-board-plan';
+  const planRevision = 3;
+  const deliveryBoard: Board = {
+    id: 'delivery-board',
+    name: 'Delivery board',
+    workflowYaml: DELIVERY_BOARD_YAML,
+    workflow: parseWorkflow(DELIVERY_BOARD_YAML),
+    localStageIdentities: { ...DELIVERY_STAGE_IDENTITIES },
+    createdAt: COORDINATION_AT,
+    updatedAt: COORDINATION_AT,
+  };
+  const gates: CoordinationGate[] = [
+    {
+      id: 'gate-cross-propose',
+      taskId: 'coord-b',
+      stage: coordinationStage('propose'),
+      prerequisites: [{ id: 'prereq-cross-ship', taskId: 'coord-remote-deliver', stage: { columnId: 'apply', stageIdentity: DELIVERY_STAGE_IDENTITIES.apply } }],
+      unlockContext: 'Read the delivery checklist card D ships before starting the saved-filter work.',
+    },
+    {
+      id: 'gate-cross-apply',
+      taskId: 'coord-b',
+      stage: coordinationStage('apply'),
+      prerequisites: [{ id: 'prereq-cross-gone', taskId: 'coord-gone-delivery', stage: { columnId: 'apply', stageIdentity: DELIVERY_STAGE_IDENTITIES.apply } }],
+      unlockContext: 'Check the delivery report card D ships before merging.',
+    },
+  ];
+  const gatesCopy = (): CoordinationGate[] => structuredClone(gates);
+  // `coord-foreign` belongs to no board of this Hub, so it must never be linked. The
+  // gate-less checklist members make the overview long enough to scroll.
+  const localMembers = Array.from({ length: 3 }, (_, index) => 'coord-local-member-' + index);
+  const remoteMembers = Array.from({ length: 3 }, (_, index) => 'coord-remote-member-' + index);
+  const members = ['coord-b', 'coord-remote', 'coord-foreign', ...localMembers, ...remoteMembers];
+  const plan: CoordinationPlan = {
+    id: planId,
+    ownerTaskId: 'coord-owner',
+    boardId: 'board',
+    projectId: 'p',
+    state: 'active',
+    revision: planRevision,
+    members,
+    gates: gatesCopy(),
+    lastActive: { revision: planRevision, activatedAt: COORDINATION_AT, members: [...members], gates: gatesCopy() },
+    createdAt: COORDINATION_AT,
+    updatedAt: COORDINATION_AT,
+  };
+  return {
+    boards: [deliveryBoard],
+    tasks: [
+      task('coord-owner', 'Plan the release', 'explore', 60),
+      task('coord-b', 'Implement saved filters', 'explore', 62),
+      { ...task('coord-remote', 'Verify the remote checklist', 'explore', 10), boardId: 'delivery-board', projectId: 'p2' },
+      { ...task('coord-remote-deliver', 'Ship the delivery checklist', 'propose', 11), boardId: 'delivery-board', projectId: 'p2' },
+      ...localMembers.map((id, index) => task(id, 'Release checklist ' + (index + 1), ['explore', 'propose', 'apply'][index]!, 70 + index)),
+      ...remoteMembers.map((id, index) => ({ ...task(id, 'Delivery checklist ' + (index + 1), ['explore', 'propose', 'apply'][index]!, 20 + index), boardId: 'delivery-board', projectId: 'p2' })),
+    ],
+    plans: [plan],
+    holds: {
+      'coord-b': { planId, gateId: 'gate-cross-propose', planRevision, planState: 'active', missing: [{ prerequisiteId: 'prereq-cross-ship', taskId: 'coord-remote-deliver', stageIdentity: DELIVERY_STAGE_IDENTITIES.apply }], at: COORDINATION_AT },
+    },
+    releases: [],
+  };
+}
 
 const now = '2026-10-21T00:00:00Z';
 
@@ -199,13 +443,52 @@ boards: [{ id: 'board', name: 'Harness board', workflowYaml: workflowYaml(option
     ] satisfies Note[] : [], createdAt: now, updatedAt: now,
   };
   if (options.projectPolicy !== undefined) for (const project of hub.projects) project.worktreePolicy = options.projectPolicy;
-  if (options.relations) {
-    // A card that is the epic of another and is also related to a third, so the
-    // Relations section renders both directions and the symmetric kind.
-    hub.relations = [
-      { id: 'relation-epic', type: 'epic', from: 'long-0', to: 'long-1' },
-      { id: 'relation-related', type: 'related', from: 'long-0', to: 'short' },
-    ];
+  if (options.coordination !== undefined) {
+    const fixture = options.coordination;
+    // A plan can span boards: each extra board keeps its own stage identities, so a
+    // homonymous stage id resolves to the stage the plan actually names.
+    for (const extra of fixture.boards ?? []) hub.boards.push(structuredClone(extra) as Board);
+    for (const extra of fixture.tasks ?? []) hub.tasks.push(structuredClone(extra) as HubTask);
+    // Gates resolve against stable stage identities, never against a reusable label.
+    hub.boards[0]!.localStageIdentities = { ...COORDINATION_STAGE_IDENTITIES };
+    hub.coordination = {
+      plans: structuredClone([...fixture.plans]) as CoordinationPlan[],
+      entries: structuredClone([...(fixture.entries ?? [])]) as CoordinationEntryFact[],
+      releases: structuredClone([...(fixture.releases ?? [])]) as CoordinationRelease[],
+    };
+    for (const [taskId, hold] of Object.entries(fixture.holds ?? {})) {
+      const target = hub.tasks.find(value => value.id === taskId);
+      if (target === undefined) continue;
+      const gate = hub.coordination.plans.flatMap(plan => plan.gates).find(value => value.id === hold.gateId);
+      target.pendingTransition = {
+        id: 'coordination-hold-' + taskId,
+        fromColumnId: target.columnId,
+        columnId: gate?.stage.columnId ?? target.columnId,
+        mode: 'move',
+        status: 'waiting',
+        origin: 'auto',
+        coordination: structuredClone(hold),
+      };
+    }
+    for (const [taskId, hold] of Object.entries(fixture.scriptedHolds ?? {})) {
+      const target = hub.tasks.find(value => value.id === taskId);
+      if (target === undefined) continue;
+      target.scripted = {
+        entryId: 'entry-' + taskId,
+        executionId: 'execution-' + taskId,
+        stageIdentity: COORDINATION_STAGE_IDENTITIES[target.columnId as keyof typeof COORDINATION_STAGE_IDENTITIES] ?? COORDINATION_STAGE_IDENTITIES.explore,
+        definition: { language: 'bash', code: 'echo report', directory: 'task', exits: { passed: 'apply' } },
+        phase: 'delivering',
+        startedAt: COORDINATION_AT,
+        attempt: 1,
+        restartCount: 0,
+        hold: { code: 'coordination-gate', at: COORDINATION_AT, coordination: structuredClone(hold) } satisfies ScriptedHold,
+      };
+    }
+    for (const [taskId, deferred] of Object.entries(fixture.deferred ?? {})) {
+      const target = hub.tasks.find(value => value.id === taskId);
+      if (target !== undefined) target.deferredFirstStart = structuredClone(deferred);
+    }
   }
   if (options.recorded) {
     // A branch the model routed explicitly: Explore configures two targets and the

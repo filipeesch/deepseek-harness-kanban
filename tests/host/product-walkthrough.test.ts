@@ -141,7 +141,7 @@ const IDLE_ACTIVITY = { available: true, running: false, pending: [], queuedProm
 function compactCardOf<T extends { history?: unknown; scripted?: unknown; firstStart?: unknown; description?: string; sessionIds: string[]; closedSessionIds: string[] }>(task: T, hubId: string) {
   const { history: _history, scripted: _ledger, firstStart: _firstStart, description: _description, ...rest } = task;
   const open = task.sessionIds.filter(id => !task.closedSessionIds.includes(id));
-  return { ...rest, hubId, activity: open.length === 0 ? IDLE_ACTIVITY : { ...IDLE_ACTIVITY, available: false }, relations: [] };
+  return { ...rest, hubId, activity: open.length === 0 ? IDLE_ACTIVITY : { ...IDLE_ACTIVITY, available: false }, coordination: { held: false } };
 }
 
 /** A detail card payload: the compact fields plus the description, context, and relations. */
@@ -152,7 +152,7 @@ function detailCardOf<T extends { history?: unknown; scripted?: unknown; firstSt
   // A detailed card read never fetches message bodies, so an unresolved conversation
   // reports its activity as unavailable instead of presenting an idle task.
   const activity = open.length === 0 ? IDLE_ACTIVITY : { ...IDLE_ACTIVITY, available: false };
-  return { ...rest, hubId, activity, conversations: conversationIndex(task, workflow), firstExecution, relations: [], attachments: [], project, board: { id: task.boardId, name: 'Kanban' }, hub: { id: hubId, name: hubName } };
+  return { ...rest, hubId, activity, coordination: { held: false }, conversations: conversationIndex(task, workflow), firstExecution, attachments: [], entryGates: [], project, board: { id: task.boardId, name: 'Kanban' }, hub: { id: hubId, name: hubName } };
 }
 
 async function addSharedNote(f: Awaited<ReturnType<typeof setup>>, task: { id: string; a: string; b: string }) {

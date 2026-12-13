@@ -256,21 +256,22 @@ describe('the calling scope boundary', () => {
     const root = path.join(f.root, 'trees', 'full-cleanup');
     await f.app.command({ type: 'worktree.create', taskId: target.id, mode: 'new', path: root, branchName: 'task/full-cleanup', sourceBranch: 'main' });
     await f.store.saveNote(target.id, { content: 'Goes with the card' });
-    await f.store.createRelations([{ type: 'epic', from: target.id, to: sibling.id }]);
+    await f.store.createCoordinationPlan({ ownerTaskId: sibling.id, members: [target.id] });
     f.sessions.busy.delete(target.sessionIds[0]!);
     // The fake Git only knows the branches it is told about, so the created branch is
     // registered here; the assertion then means what it says.
     f.git.branchNames.push('task/full-cleanup');
     const branchesBefore = [...f.git.branchNames];
     const value = await run(f, { task_id: target.id, hub_id: f.hub.id, confirmed: true });
-    expect(value.consequences).toMatchObject({ notes: 1, relations: 1 });
+    expect(value.consequences).toMatchObject({ notes: 1, coordination: { plans: 1, heldRequests: 0 } });
     await f.app.worktrees.settle();
     const stored = f.hubs.requireHub(f.hub.id);
     expect(stored.tasks.some(card => card.id === target.id)).toBe(false);
     expect(stored.tasks.some(card => card.id === sibling.id)).toBe(true);
     expect(stored.notes).toEqual([]);
-    // The relation lost its endpoint, so it had to go with the card.
-    expect(stored.relations).toEqual([]);
+    // The plan keeps its history; the deleted card leaves a reference reported as invalid.
+    expect(stored.coordination?.plans).toHaveLength(1);
+    expect(stored.coordination?.plans[0]?.members).toContain(target.id);
     // The conversations are archived with their histories kept, and the checkout is
     // removed while the branch list is untouched: the deletion never deletes a branch.
     expect(f.sessions.archived).toEqual([target.sessionIds[0]]);

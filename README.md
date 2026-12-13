@@ -81,7 +81,7 @@ Then use the already-running DSH GUI: **Plugins → Add plugin**, add the absolu
 1. The installation starts with **My Hub** and a **Kanban** board. Create another Hub or board with **+** beside the tabs, or through **Configuration**. A new Hub starts without boards and presents **Create your first board**.
 2. Register a project in **Configuration → Projects**: choose its absolute path, confirm the detected Git root and default branch, keep or change the project key, and choose its **Worktree** policy. Optionally set a global **Worktree base path** in **Configuration → General**.
 3. Select **New task** at the top of the initial column, supply a title, a Markdown description, and a project, and optionally enable **Auto mode** or **Start execution now**.
-4. Open the card: the drawer carries **Conversations**, **Info**, **Git**, **Notes**, and **History**, with the card's relations before History. A Git-backed task without a worktree resolves the worktree notice before its first conversation.
+4. Open the card: the drawer carries **Conversations**, **Info**, **Git**, **Notes**, **Coordination plan**, **Entry gates**, and **History**. A Git-backed task without a worktree resolves the worktree notice before its first conversation.
 5. Search titles and descriptions, filter by project, and let the board move cards instead of jumping them.
 
 [Getting started](docs/user/getting-started.md) covers the first run in full.
@@ -94,7 +94,8 @@ Then use the already-running DSH GUI: **Plugins → Add plugin**, add the absolu
 | Workflow YAML, workflow and stage descriptions, the stage editor, and the workflow diagram | [Workflows](docs/user/workflows.md) |
 | Decision gates that stop a task for an authored choice | [Workflows](docs/user/workflows.md#decision-gates) |
 | Moving cards, stage instructions, declared transitions, and auto mode | [Execution](docs/user/execution.md) |
-| The task drawer, native conversations, notes, history, relations, and question rounds | [Conversations](docs/user/conversations.md) |
+| The task drawer, native conversations, notes, history, the coordination sections, and question rounds | [Conversations](docs/user/conversations.md) |
+| Reviewed stage-entry gates that coordinate cards and carry context into an entry | [Coordination plans](docs/user/coordination.md) |
 | Task files and files attached to a question answer | [Task files](docs/user/task-files.md) |
 | Publishing a Hub through Git, Google Drive, or a local folder, team files, and Hub skills | [Team sharing](docs/user/team-sharing.md) |
 | Worktrees, the workspace model, and task deletion | [Git and worktrees](docs/user/git-worktrees.md) |

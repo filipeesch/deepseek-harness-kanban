@@ -2,10 +2,9 @@ import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
 import type { HubState, HubTask } from '../../shared/types.js';
 import type { KanbanApp } from '../app.js';
 import { invariant } from '../../shared/errors.js';
-import { relationsOf } from '../../domain/card-relation.js';
 import { conversationIndex } from '../../domain/conversation-role.js';
 import { UNAVAILABLE_TASK_ACTIVITY, type TaskActivity, type TaskActivityOptions, type TaskActivitySource } from '../../domain/task-activity.js';
-import { compactCard, detailCard, detailRelations, directChildren, plainCard, type EpicRollup } from '../card-projection.js';
+import { compactCard, detailCard, plainCard } from '../card-projection.js';
 import { flag, normal, text } from './support.js';
 import { assertAttachmentRemoval } from '../../domain/task-attachment.js';
 import { hubScope, requireNamedTask, requireTask, resolveBoard, taskContext, type ToolArgs } from './scope.js';
@@ -55,10 +54,10 @@ async function activityByTask(source: TaskActivitySource, tasks: readonly HubTas
   return new Map(entries);
 }
 
-export function cardTools(app: KanbanApp, activity: TaskActivitySource = { activity: (task, options) => app.taskActivity(task, options) }): ToolDefinition[] {
+export function cardTools(app: KanbanApp, activity: TaskActivitySource = { activity: (task, options) => app.taskActivity(task, options) }, isProjectPlanner?: (session: unknown) => boolean): ToolDefinition[] {
   const intent = 'Use ONLY when the user explicitly requests this board change. Never use board cards as unsolicited internal progress tracking. This is not a TODO tool. ';
   return [
-    normal('list_cards', 'Find tasks by board or by every board of a Hub, and filter by title/description, project, or workflow stage. Returns the compact card: identity, stage, worktree, activity, and relation references, without the description. Read the body with get_card.', {
+    normal('list_cards', 'Find tasks by board or by every board of a Hub, and filter by title/description, project, or workflow stage. Returns the compact card: identity, stage, worktree, activity, and its coordination hold when one applies, without the description. Read the body with get_card.', {
       board_id: text('Board ID. Optional in a task conversation.'),
       hub_id: text('Hub ID. Lists the tasks of every board of that Hub.'),
       query: text('Case-insensitive title or description query.'),
@@ -82,11 +81,10 @@ export function cardTools(app: KanbanApp, activity: TaskActivitySource = { activ
       return tasks.map(task => compactCard({
         task,
         hubId: scope.hubId,
-        relations: relationsOf(scope.hub, task.id),
         activity: activities.get(task.id) ?? UNAVAILABLE_TASK_ACTIVITY,
       }));
     }, true),
-    normal('get_card', 'Read one task in full: its description, project, board and Hub, its relations with the other card, its activity, and the direct children of an epic. The description and the epic roll-up are only available through this read. The payload lists the card\'s conversations by session ID with the agent, the open or closed state, and which one currently runs the stage; the session ID and closed-session fields remain. This read never fetches message bodies. Use read_conversation, under its own authorization, to read one conversation\'s latest visible messages without waking it.', {
+    normal('get_card', 'Read one task in full: its description, project, board and Hub, its activity, its Coordination Plan membership and entry gates, and its retained first execution while one is held. The payload lists the card\'s conversations by session ID with the agent, the open or closed state, and whether it currently runs the stage; the tool description identifies that index and points to read_conversation, under its own authorization, without fetching message bodies; a card read never fetches message bodies. The description is only available through this read.', {
       task_id: text('Task ID. Optional in a task conversation.'),
     }, async (args, exec) => {
       // A status read is also the supported recovery edge for an accepted first start
@@ -94,37 +92,17 @@ export function cardTools(app: KanbanApp, activity: TaskActivitySource = { activ
       await app.recoverFirstStart(requireTask(app, args as ToolArgs, exec).task.id);
       const located = requireTask(app, args as ToolArgs, exec);
       const { task, hub, hubId } = located;
-      const relations = relationsOf(hub, task.id);
-      const children = directChildren(hub, task.id);
-      // The card's own activity is a durable read; each child is read from the facts the
-      // host already resolved, so a large roll-up never waits on that many native reads.
       // A card whose first start is still running reports activity from facts the host
       // already resolved: its own durable read must not wait on that startup I/O.
-      // A detailed card read never fetches message bodies: it reports only the facts the
-      // host already resolved, and says the activity is unavailable when they are cold.
-      const [ownActivity, childActivities] = await Promise.all([
-        readActivity(activity, task, { wait: false }),
-        activityByTask(activity, children.tasks, { wait: false }),
-      ]);
-      const epicRollup: EpicRollup | undefined = children.total === 0 ? undefined : {
-        children: children.tasks.map(child => ({
-          id: child.id,
-          title: child.title,
-          columnId: child.columnId,
-          activity: childActivities.get(child.id) ?? UNAVAILABLE_TASK_ACTIVITY,
-        })),
-        total: children.total,
-        truncated: children.truncated,
-      };
+      const ownActivity = await readActivity(activity, task, { wait: false });
       return detailCard({
         task,
+        hub,
         hubId,
         hubName: hub.name,
         project: located.project,
         board: located.board,
-        relations,
         activity: ownActivity,
-        relationDetails: detailRelations(hub, relations, task.id),
         firstExecution: firstExecutionOutcome(task),
         conversations: conversationIndex(task, located.board.workflow),
         // Each attachment reports the path an agent reads with its own file tools,
@@ -135,7 +113,6 @@ export function cardTools(app: KanbanApp, activity: TaskActivitySource = { activ
           bytes: entry.attachment.bytes,
           path: entry.path,
         })),
-        ...(epicRollup === undefined ? {} : { epicRollup }),
       });
     }, true),
     normal('get_cards', 'Read several cards in one call with the compact payload. Missing identifiers are reported separately, and a request above the batch limit is truncated explicitly with the identifiers it dropped.', {
@@ -155,7 +132,6 @@ export function cardTools(app: KanbanApp, activity: TaskActivitySource = { activ
         cards: cards.map(entry => compactCard({
           task: entry.task,
           hubId: entry.hubId,
-          relations: relationsOf(entry.hub, entry.task.id),
           activity: activities.get(entry.task.id) ?? UNAVAILABLE_TASK_ACTIVITY,
         })),
         missing,
@@ -163,19 +139,27 @@ export function cardTools(app: KanbanApp, activity: TaskActivitySource = { activ
         ...(dropped.length === 0 ? {} : { dropped }),
       };
     }, true),
-    normal('create_card', intent + 'Create in the board\'s initial column, on the destination board and with an eligible project from that board\'s Hub, both named explicitly in every conversation. The board is never inferred from the calling task or the interface selection, and the project must be registered and adopted by its scope, so a published project has to be adopted first and a project outside the board scope is refused. board_id, project_id, a nonblank title, and a nonblank Markdown description are required; a missing or invalid value is refused before any card, attachment, or execution is created. When that stage has an entry instruction, the host queues the first execution in the background and the call returns the saved card without waiting for it; read get_card to learn whether that start is pending, dispatched, failed, or not applicable. Use auto_mode to enable automatic advance after completed turns. Use list_hubs, list_boards, and list_projects to select scope.', {
+    normal('create_card', intent + 'Create in the board\'s initial column, on the destination board and with an eligible project from that board\'s Hub, both named explicitly in every conversation. The board is never inferred from the calling task or the interface selection, and the project must be registered and adopted by its scope, so a published project has to be adopted first and a project outside the board scope is refused. board_id, project_id, a nonblank title, and a nonblank Markdown description are required; a missing or invalid value is refused before any card, attachment, or execution is created. When that stage has an entry instruction, the host queues the first execution in the background and the call returns the saved card without waiting for it; read get_card to learn whether that start is pending, dispatched, failed, or not applicable. Pass coordination_plan_id to create the card into an editable Coordination Plan for planned first execution: the card and its membership persist together, and the first execution stays held until the reviewed plan releases it. Use auto_mode to enable automatic advance after completed turns. Use list_hubs, list_boards, and list_projects to select scope.', {
       board_id: text('Board ID. Required in every conversation; never inferred from the calling task.', true),
       project_id: text('Registered project ID from the board\'s Hub. Required; it must be eligible for the destination board.', true),
       title: text('Task title. Required and nonblank.', true),
       description: text('Markdown task description. Required and nonblank.', true),
       auto_mode: flag('Enable automatic stage advance for the created task.'),
       attachments: { type: 'array' as const, items: { type: 'string' as const }, description: 'Absolute host paths to attach. Every path is resolved before the task is created, so one unreadable path creates no task.' },
+      coordination_plan_id: text('Planner-only intent: an editable Coordination Plan of this Hub; the plan may name cards on other boards and projects. The card and its membership persist together, and the first execution stays held until the reviewed plan releases it. The plan write itself belongs to the planner surface, so this argument only names an existing plan.'),
     }, async (args, exec) => {
       const boardId = args.board_id;
       invariant(typeof boardId === 'string' && boardId.trim().length > 0, 'INVALID_INPUT', 'Pass an explicit nonblank board_id; discover one with list_hubs and list_boards. It is never inferred from the calling task or the interface selection.');
       const description = args.description;
       invariant(typeof description === 'string' && description.trim().length > 0, 'INVALID_INPUT', 'Pass a nonblank Markdown description for the new task.');
       const { board, hub } = resolveBoard(app, { ...args, board_id: boardId } as ToolArgs, exec);
+      // Planned creation is the project planner's intent, and the calling preset is
+      // the only authority; an unreadable preset refuses it instead of widening.
+      if (args.coordination_plan_id !== undefined) {
+        const session = (exec as unknown as { agent?: { session?: unknown } }).agent?.session;
+        invariant(typeof args.coordination_plan_id === 'string' && args.coordination_plan_id.trim().length > 0, 'INVALID_INPUT', 'Pass a nonblank coordination_plan_id or omit it for an ordinary creation.');
+        invariant(session !== undefined && isProjectPlanner?.(session) === true, 'INVALID_INPUT', 'Planned creation belongs to the project planner preset. Create the card without a plan, or ask the planner to author it.');
+      }
       const { task: current, firstExecution } = await app.createTaskAndStart({
         boardId: board.id,
         projectId: args.project_id,
@@ -183,6 +167,7 @@ export function cardTools(app: KanbanApp, activity: TaskActivitySource = { activ
         description,
         ...(args.auto_mode === true ? { autoMode: true } : {}),
         ...(args.attachments === undefined || args.attachments.length === 0 ? {} : { attachments: args.attachments }),
+        ...(args.coordination_plan_id === undefined ? {} : { coordinationPlanId: args.coordination_plan_id }),
       }, true);
       return { ...plainCard(current), hubId: hub.id, firstExecution };
     }),

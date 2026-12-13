@@ -27,6 +27,9 @@ export const cardStyles = String.raw`
 .dsh-kanban .kb-card-status-line svg{flex:0 0 auto;margin-top:1px}
 .dsh-kanban .kb-card-status-line.is-danger{color:color-mix(in srgb,var(--color-destructive,#c53030) 65%,var(--dsw-alias-label-primary,CanvasText))}
 .dsh-kanban .kb-card-status-line.is-pending{color:color-mix(in srgb,var(--dsw-alias-state-business-primary,CanvasText) 70%,var(--dsw-alias-label-primary,CanvasText))}
+/* A coordination hold is neutral: gray says "waiting on the plan", while red stays
+   reserved for genuine error signals and the activity marks stay independent. */
+.dsh-kanban .kb-card-status-line.is-hold{color:var(--dsw-alias-label-secondary,currentColor)}
 .dsh-kanban .kb-card[data-working=true]::after{content:'';position:absolute;top:0;bottom:0;right:0;width:3px;border-radius:0 8px 8px 0;background:var(--kb-state-running);pointer-events:none;animation:kb-working-bar 1.4s ease-in-out infinite}
 .dsh-kanban .kb-auto-chip{display:inline-flex;align-items:center;gap:3px;flex:0 0 auto;height:26px;padding:0 9px 0 7px;border:1px solid var(--kb-line);border-radius:999px;background:var(--kb-soft);color:inherit;font:inherit;font-size:9.5px;font-weight:650;letter-spacing:.06em;text-transform:uppercase;opacity:.72;cursor:pointer;position:relative;z-index:3}
 .dsh-kanban .kb-auto-chip svg{flex:0 0 auto}

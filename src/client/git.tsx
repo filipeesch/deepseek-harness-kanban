@@ -1,5 +1,7 @@
 import React, { useId, useState } from 'react';
-import type { ClientApi, CreateWorktree, Project, Task } from '../shared/types.js';
+import type { ClientApi, Column, CreateWorktree, Project, Task } from '../shared/types.js';
+import type { CoordinationBoardView } from '../shared/coordination.js';
+import { coordinationHoldLabel } from './coordination/coordination-view.js';
 import { asProblem, ErrorNotice, ProblemNotice, useAction, type RunCommand } from './ui.js';
 import { checkoutStateValue } from './operation-description.js';
 import { taskTitleSlug } from '../shared/worktree-name.js';
@@ -25,9 +27,18 @@ export function WorktreeFields({ value, onChange, branches, disabled = false, ca
   </fieldset>;
 }
 
-export function PendingTransitionStatus({ task, run, columnName }: { task: Task; run: RunCommand; columnName: string }) {
+export function PendingTransitionStatus({ task, run, columnName, coordination, columns }: { task: Task; run: RunCommand; columnName: string; coordination?: CoordinationBoardView; columns?: readonly Pick<Column, 'id' | 'name'>[] }) {
   const action = useAction(run); const transition = task.pendingTransition;
   if (!transition) return null;
+  if (transition.coordination !== undefined) {
+    // The request is retained before entry: nothing was advanced, dispatched, or moved.
+    const hold = coordinationHoldLabel({ task, coordination, ...(columns === undefined ? {} : { columns }) });
+    return <div className="kb-operation" aria-live="polite">
+      <p role="status">{'Held for ' + columnName + ' by the coordination plan.'}</p>
+      <p className="kb-hint">{hold ?? 'The destination has not been entered; the request remains retained until the plan releases it.'}</p>
+      <ErrorNotice problem={transition.error ?? null} /><ErrorNotice problem={action.error} />
+    </div>;
+  }
   // A host advance is automatic or declared; only a legacy confirmed record is the
   // user's own approval, and each is named for what it is.
   const kind = transition.origin === 'auto' ? 'auto' : transition.origin === 'agent' ? 'agent' : 'confirmed';

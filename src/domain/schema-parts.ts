@@ -8,10 +8,13 @@ import { STAGE_MIN_SIZE, STAGE_SIZE_LIMIT } from './stage-size.js';
 import { PROJECT_KEY_PATTERN } from './project-key.js';
 import { transitionRule as normalizeTransitionRule } from './transition-rule.js';
 import { isAbsolutePath, isDomainId } from './validation.js';
-import { AUTO_MODE_PAUSE_REASONS, HUB_RELATION_TYPES, TASK_ATTACHMENT_ORIGINS, WORKTREE_POLICIES } from '../shared/types.js';
+import { AUTO_MODE_PAUSE_REASONS, TASK_ATTACHMENT_ORIGINS, WORKTREE_POLICIES } from '../shared/types.js';
+import { COORDINATION_PLAN_STATES, COORDINATION_RELEASE_OUTCOMES } from '../shared/coordination.js';
+import type { CoordinationState } from '../shared/coordination.js';
 import { ANCHOR_POINTS_PER_SIDE, CONNECTION_OFFSET_LIMIT } from './connection-anchor.js';
 import { taskHistorySchema } from './task-history/entry.js';
 import { mcpAllowlistEntry as parseMcpAllowlistEntry } from './mcp-allowlist.js';
+import { coordinationHold } from './coordination-hold.js';
 
 /**
  * Shared persisted-schema fragments. The legacy board aggregate and the Hub
@@ -58,10 +61,32 @@ export const operation = z.strictObject({
   }).optional(),
   gitCompleted: z.boolean(), error: problem.optional(), createdAt: timestamp,
 });
+
+/** One stage as a plan captures it: the authored identifier and its stable board identity. */
+export const coordinationStageRef = z.strictObject({ columnId: id, stageIdentity: id });
+/** One card-and-stage milestone a gate requires. */
+export const coordinationPrerequisite = z.strictObject({ id, taskId: id, stage: coordinationStageRef });
+/** One gate: the guarded card, its destination stage, its milestones, and its paragraph. */
+export const coordinationGate = z.strictObject({ id, taskId: id, stage: coordinationStageRef, prerequisites: z.array(coordinationPrerequisite), unlockContext: nonempty });
+/** The immutable rules of one activated revision. */
+export const coordinationPlanSnapshot = z.strictObject({ revision, activatedAt: timestamp, members: z.array(id), gates: z.array(coordinationGate) });
+/** One authored Coordination Plan. */
+export const coordinationPlan = z.strictObject({ id, ownerTaskId: id, boardId: id, projectId: id, state: z.enum(COORDINATION_PLAN_STATES), revision, members: z.array(id), gates: z.array(coordinationGate), lastActive: coordinationPlanSnapshot.optional(), createdAt: timestamp, updatedAt: timestamp });
+/** One proven stage entry. */
+export const coordinationEntry = z.strictObject({ entryId: id, taskId: id, columnId: id, stageIdentity: id, enteredAt: timestamp, at: timestamp });
+/** One committed release and its separately readable delivery outcome. */
+export const coordinationRelease = z.strictObject({ id, planId: id, gateId: id, planRevision: revision, taskId: id, columnId: id, stageIdentity: id, entryId: id.optional(), requestId: nonempty.optional(), paragraph: nonempty, outcome: z.enum(COORDINATION_RELEASE_OUTCOMES), at: timestamp, deliveredAt: timestamp.optional(), sessionId: id.optional() });
+/** One retired link kept inertly; its type is free text because older releases wrote it. */
+export const legacyCoordinationLink = z.strictObject({ id, type: nonempty, from: id, to: id });
+/** The Hub-local coordination aggregate; absent on a Hub stored before the capability existed. */
+export const coordinationSchema: z.ZodType<CoordinationState> = z.strictObject({ plans: z.array(coordinationPlan), entries: z.array(coordinationEntry), releases: z.array(coordinationRelease), legacyLinks: z.array(legacyCoordinationLink).optional() });
+/** The hold an authorized request carries while its gate is unsatisfied. */
+export { coordinationHold } from './coordination-hold.js';
+
 export const pendingTransition = z.strictObject({
   id, fromColumnId: id, columnId: id, mode: z.enum(['move', 'run']), sessionId: id.optional(), text: z.string().optional(), beforeTaskId: id.nullable().optional(),
   worktreeRequest: createWorktree.optional(), transitionOverride: z.boolean().optional(), exceptionUnfinalized: id.optional(), decision: z.strictObject({ optionId: id, note: z.string().min(1).max(DECISION_LIMITS.noteLength).optional(), destinationIdentity: id }).optional(), status: z.enum(['waiting', 'sending', 'failed']), error: problem.optional(),
-  origin: z.enum(['auto', 'agent']).optional(), reason: nonempty.optional(), parameters: parameterValuesSchema.optional(),
+  origin: z.enum(['auto', 'agent']).optional(), reason: nonempty.optional(), parameters: parameterValuesSchema.optional(), coordination: coordinationHold.optional(), sourceEntryId: id.optional(), destinationStageIdentity: id.optional(),
 }).superRefine((value, context) => {
   // An agent-declared advance exists to carry its reason to the destination stage
   // and to the manual retry; a record without one would promise a justification it
@@ -148,8 +173,8 @@ export const workflow = z.strictObject({
 export const note = z.strictObject({
   id, taskId: id, content: nonempty, createdAt: timestamp, updatedAt: timestamp, tags: z.array(nonempty).optional(),
 });
-/** One recorded relation between two tasks; the Hub aggregate owns its cross-record rules. */
-export const hubRelation = z.strictObject({ id, type: z.enum(HUB_RELATION_TYPES), from: id, to: id });
+/** The retired card link as it is still stored: only the inert migration reads this shape. */
+export const legacyHubRelation = z.strictObject({ id, type: z.enum(['epic', 'related']), from: id, to: id });
 const relocationLocationShape = { projectPath: absolutePath, gitRootPath: absolutePath.optional(), defaultBranch: nonempty.optional() };
 const relocationFrom = z.strictObject(relocationLocationShape).superRefine((value, context) => {
   if (value.defaultBranch !== undefined && value.gitRootPath === undefined) context.addIssue({ code: 'custom', path: ['defaultBranch'], message: 'A default branch requires a Git root.' });
@@ -235,6 +260,7 @@ export const baseTask = z.strictObject({
   instructionPending: z.strictObject({ columnId: id, enteredAt: z.number().finite(), hold: z.strictObject({ code: z.literal('agent-preset-unavailable'), agent: id, preset: nonempty.optional() }).optional() }).optional(),
   instructionUpdate: z.strictObject({ entryId: id, columnId: id, boardId: id, version: revision, instruction: z.string().nullable() }).optional(),
   firstStart: z.strictObject({ columnId: id, enteredAt: z.number().finite(), instruction: nonempty, deliveryId: id, status: z.enum(['pending', 'dispatched', 'failed']), sessionId: id.optional(), error: problem.optional(), at: timestamp }).optional(),
+  deferredFirstStart: z.strictObject({ planId: id, mode: z.enum(['agent', 'scripted']).optional(), columnId: id, enteredAt: z.number().finite(), instruction: nonempty.optional(), deliveryId: id, status: z.enum(['held', 'released', 'started', 'failed']), sessionId: id.optional(), error: problem.optional(), at: timestamp }).optional(),
   autoMode: autoMode.optional(),
   recordedTransition: z.strictObject({ fromColumnId: id, columnId: id, at: timestamp, reason: nonempty.optional(), parameters: parameterValuesSchema.optional(), exception: z.strictObject({ id, sessionId: id, turn: z.number().int().nonnegative(), entryId: id }).optional() }).optional(), history: taskHistorySchema.optional(), createdAt: timestamp, updatedAt: timestamp,
 });

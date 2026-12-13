@@ -1,0 +1,132 @@
+<Screen id="coordination-overview-draft" title="Plan overview · Draft" layout="coordination-plan" background="color.canvas">
+  <Stack gap="spacing.xs">
+    <Stack direction="row" align="center" justify="between" wrap gap="spacing.sm">
+      <Text id="overview-title" fontSize="font.size.lg" variant="heading" fontWeight="font.weight.semibold">Plan overview</Text>
+      <Button id="overview-return" variant="link" styleClass="cp-link cp-milestone-link" onPress={navigate("coordination-overview")}>Back to active preview</Button>
+    </Stack>
+    <Stack direction="row" align="center" justify="between" wrap gap="spacing.sm">
+      <Text id="overview-revision" fontSize="font.size.md" fontWeight="font.weight.semibold">Revision 3</Text>
+      <Stack background="color.dependency-surface" padding="spacing.xs" styleClass="cp-hold cp-state">
+        <Text id="overview-state" color="color.dependency-text" fontSize="font.size.xs" fontWeight="font.weight.semibold">Draft</Text>
+      </Stack>
+    </Stack>
+    <Text id="overview-summary" color="color.muted" fontSize="font.size.sm">36 cards · 0 entries held · No active revision</Text>
+    <Text id="overview-next" color="color.muted" fontSize="font.size.sm">Review the rules here. Start this exact revision through the planner tools.</Text>
+  </Stack>
+  <Divider />
+  <Tabs id="overview-tabs" label="Filter plan cards" value="all">
+    <Tab id="overview-all-tab" value="all" label="All cards · 36" styleClass="cp-close">
+      <Stack gap="spacing.sm" padding="spacing.sm">
+        <Stack gap="spacing.xs">
+          <Text id="overview-all-title" fontSize="font.size.md" variant="heading" fontWeight="font.weight.semibold">Plan members</Text>
+          <Text color="color.muted" fontSize="font.size.xs">One row per card. Future rules never count as a hold.</Text>
+          <Stack id="all-b-row" direction={{ narrow: "column", desktop: "row" }} align={{ narrow: "start", desktop: "center" }} justify="between" gap="spacing.xs" styleClass="cp-index-row cp-index-action">
+            <Button id="all-b" variant="link" styleClass="cp-link cp-milestone-link cp-index-title" onPress={navigate("coordination-plan-draft")}>B · Implement saved filters</Button>
+            <Stack gap="spacing.xs" styleClass="cp-index-reason"><Text color="color.muted" fontSize="font.size.xs">Backlog · 2 draft rules</Text></Stack>
+          </Stack>
+          <Stack id="all-d-row" direction={{ narrow: "column", desktop: "row" }} align={{ narrow: "start", desktop: "center" }} justify="between" gap="spacing.xs" styleClass="cp-index-row cp-index-action">
+            <Button id="all-d" variant="link" styleClass="cp-link cp-milestone-link cp-index-title" onPress={open("draft-d")}>D · Refresh migration docs</Button>
+            <Stack gap="spacing.xs" styleClass="cp-index-reason"><Text color="color.muted" fontSize="font.size.xs">Propose · 1 draft rule</Text></Stack>
+          </Stack>
+          <Stack id="all-e-row" direction={{ narrow: "column", desktop: "row" }} align={{ narrow: "start", desktop: "center" }} justify="between" gap="spacing.xs" styleClass="cp-index-row cp-index-action">
+            <Button id="all-e" variant="link" styleClass="cp-link cp-milestone-link cp-index-title" onPress={open("draft-e")}>E · Enable pilot search</Button>
+            <Stack gap="spacing.xs" styleClass="cp-index-reason"><Text color="color.muted" fontSize="font.size.xs">Backlog · 1 draft rule</Text></Stack>
+          </Stack>
+          <Stack id="all-f-row" direction={{ narrow: "column", desktop: "row" }} align={{ narrow: "start", desktop: "center" }} justify="between" gap="spacing.xs" styleClass="cp-index-row cp-index-action">
+            <Button id="all-f" variant="link" styleClass="cp-link cp-milestone-link cp-index-title" onPress={open("draft-f")}>F · Backfill preference metadata</Button>
+            <Stack gap="spacing.xs" styleClass="cp-index-reason"><Text color="color.muted" fontSize="font.size.xs">Apply · 1 draft rule</Text></Stack>
+          </Stack>
+          <Stack id="all-g-row" direction={{ narrow: "column", desktop: "row" }} align={{ narrow: "start", desktop: "center" }} justify="between" gap="spacing.xs" styleClass="cp-index-row cp-index-action">
+            <Button id="all-g" variant="link" styleClass="cp-link cp-milestone-link cp-index-title" onPress={open("draft-g")}>G · Remove the legacy filter fallback</Button>
+            <Stack gap="spacing.xs" styleClass="cp-index-reason"><Text color="color.muted" fontSize="font.size.xs">Propose · 1 draft rule</Text></Stack>
+          </Stack>
+          <Stack id="all-h-row" direction={{ narrow: "column", desktop: "row" }} align={{ narrow: "start", desktop: "center" }} justify="between" gap="spacing.xs" styleClass="cp-index-row cp-index-action">
+            <Button id="all-h" variant="link" styleClass="cp-link cp-milestone-link cp-index-title" onPress={open("draft-h")}>H · Protect shared filter URLs</Button>
+            <Stack gap="spacing.xs" styleClass="cp-index-reason"><Text color="color.muted" fontSize="font.size.xs">Archive · 1 draft rule</Text></Stack>
+          </Stack>
+          <Stack id="all-i-row" direction={{ narrow: "column", desktop: "row" }} align={{ narrow: "start", desktop: "center" }} justify="between" gap="spacing.xs" styleClass="cp-index-row cp-index-action">
+            <Button id="all-i" variant="link" styleClass="cp-link cp-milestone-link cp-index-title" onPress={open("draft-i")}>I · Run the release rehearsal</Button>
+            <Stack gap="spacing.xs" styleClass="cp-index-reason"><Text color="color.muted" fontSize="font.size.xs">Apply · 1 draft rule</Text></Stack>
+          </Stack>
+          <Stack id="all-j-row" direction={{ narrow: "column", desktop: "row" }} align={{ narrow: "start", desktop: "center" }} justify="between" gap="spacing.xs" styleClass="cp-index-row cp-index-action">
+            <Button id="all-j" variant="link" styleClass="cp-link cp-milestone-link cp-index-title" onPress={open("draft-j")}>J · Verify analytics reconciliation</Button>
+            <Stack gap="spacing.xs" styleClass="cp-index-reason"><Text color="color.muted" fontSize="font.size.xs">Explore · 1 draft rule</Text></Stack>
+          </Stack>
+          <List id="other-members" items={fixture("coordination-members-draft")} gap="spacing.xs">
+            <ItemTemplate>
+              <ListItem bare styleClass="cp-index-row" padding="spacing.sm">
+                <Stack direction={{ narrow: "column", desktop: "row" }} align={{ narrow: "start", desktop: "center" }} justify="between" gap="spacing.xs" styleClass="cp-row">
+                  <Text fontSize="font.size.sm" fontWeight="font.weight.semibold">{item("title")}</Text>
+                  <Text fontSize="font.size.xs" color="color.muted">{item("summary")}</Text>
+                </Stack>
+              </ListItem>
+            </ItemTemplate>
+          </List>
+        </Stack>
+      </Stack>
+    </Tab>
+  </Tabs>
+  <Modal id="draft-d" title="D · Refresh migration docs" size="sm">
+    <Stack gap="spacing.sm" align="start">
+      <Text fontSize="font.size.md" fontWeight="font.weight.semibold">Propose → Apply · Draft rule</Text>
+      <Text fontSize="font.size.sm" color="color.muted">Required entries: K · Code Review</Text>
+      <Text fontSize="font.size.xs" fontWeight="font.weight.semibold">Proposed context · Revision 3</Text>
+      <Text fontSize="font.size.sm">Use the reviewed migration path when updating the migration documentation.</Text>
+      <Button id="close-draft-d" variant="link" styleClass="cp-link cp-milestone-link" onPress={close("draft-d")}>Back to draft overview</Button>
+    </Stack>
+  </Modal>
+  <Modal id="draft-e" title="E · Enable pilot search" size="sm">
+    <Stack gap="spacing.sm" align="start">
+      <Text fontSize="font.size.md" fontWeight="font.weight.semibold">Backlog → Explore · Draft rule</Text>
+      <Text fontSize="font.size.sm" color="color.muted">Required entries: L · Propose</Text>
+      <Text fontSize="font.size.xs" fontWeight="font.weight.semibold">Proposed context · Revision 3</Text>
+      <Text fontSize="font.size.sm">Read the pilot scope and test accounts before starting Explore.</Text>
+      <Button id="close-draft-e" variant="link" styleClass="cp-link cp-milestone-link" onPress={close("draft-e")}>Back to draft overview</Button>
+    </Stack>
+  </Modal>
+  <Modal id="draft-f" title="F · Backfill preference metadata" size="sm">
+    <Stack gap="spacing.sm" align="start">
+      <Text fontSize="font.size.md" fontWeight="font.weight.semibold">Apply → Code Review · Draft rule</Text>
+      <Text fontSize="font.size.sm" color="color.muted">Required entries: S · Archive</Text>
+      <Text fontSize="font.size.xs" fontWeight="font.weight.semibold">Proposed context · Revision 3</Text>
+      <Text fontSize="font.size.sm">Confirm that existing preference rows remain readable before opening review.</Text>
+      <Button id="close-draft-f" variant="link" styleClass="cp-link cp-milestone-link" onPress={close("draft-f")}>Back to draft overview</Button>
+    </Stack>
+  </Modal>
+  <Modal id="draft-g" title="G · Remove the legacy filter fallback" size="sm">
+    <Stack gap="spacing.sm" align="start">
+      <Text fontSize="font.size.md" fontWeight="font.weight.semibold">Propose → Apply · Draft rule</Text>
+      <Text fontSize="font.size.sm" color="color.muted">Required entries: N · Done; O · Code Review</Text>
+      <Text fontSize="font.size.xs" fontWeight="font.weight.semibold">Proposed context · Revision 3</Text>
+      <Text fontSize="font.size.sm">Keep the fallback until both required entries are recorded.</Text>
+      <Button id="close-draft-g" variant="link" styleClass="cp-link cp-milestone-link" onPress={close("draft-g")}>Back to draft overview</Button>
+    </Stack>
+  </Modal>
+  <Modal id="draft-h" title="H · Protect shared filter URLs" size="sm">
+    <Stack gap="spacing.sm" align="start">
+      <Text fontSize="font.size.md" fontWeight="font.weight.semibold">Archive → Merge · Draft rule</Text>
+      <Text fontSize="font.size.sm" color="color.muted">Required entries: P · Done</Text>
+      <Text fontSize="font.size.xs" fontWeight="font.weight.semibold">Proposed context · Revision 3</Text>
+      <Text fontSize="font.size.sm">Verify the shared URL format against the accepted contract.</Text>
+      <Button id="close-draft-h" variant="link" styleClass="cp-link cp-milestone-link" onPress={close("draft-h")}>Back to draft overview</Button>
+    </Stack>
+  </Modal>
+  <Modal id="draft-i" title="I · Run the release rehearsal" size="sm">
+    <Stack gap="spacing.sm" align="start">
+      <Text fontSize="font.size.md" fontWeight="font.weight.semibold">Apply → Code Review · Draft rule</Text>
+      <Text fontSize="font.size.sm" color="color.muted">Required entries: Q · Propose</Text>
+      <Text fontSize="font.size.xs" fontWeight="font.weight.semibold">Proposed context · Revision 3</Text>
+      <Text fontSize="font.size.sm">Use the final rehearsal script and record its outcome.</Text>
+      <Button id="close-draft-i" variant="link" styleClass="cp-link cp-milestone-link" onPress={close("draft-i")}>Back to draft overview</Button>
+    </Stack>
+  </Modal>
+  <Modal id="draft-j" title="J · Verify analytics reconciliation" size="sm">
+    <Stack gap="spacing.sm" align="start">
+      <Text fontSize="font.size.md" fontWeight="font.weight.semibold">Explore → Propose · Draft rule</Text>
+      <Text fontSize="font.size.sm" color="color.muted">Required entries: R · Code Review</Text>
+      <Text fontSize="font.size.xs" fontWeight="font.weight.semibold">Proposed context · Revision 3</Text>
+      <Text fontSize="font.size.sm">Review the reconciliation checklist before proposing changes.</Text>
+      <Button id="close-draft-j" variant="link" styleClass="cp-link cp-milestone-link" onPress={close("draft-j")}>Back to draft overview</Button>
+    </Stack>
+  </Modal>
+</Screen>

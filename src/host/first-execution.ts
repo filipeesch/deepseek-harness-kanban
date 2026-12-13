@@ -31,6 +31,8 @@ export interface FirstExecutionRequest {
   expectedEnteredAt: number;
   /** When set, the current workflow instruction must still equal this reviewed value. */
   expectedInstruction?: string;
+  /** The planned creation's exact delivery identity, when its plan is releasing it. */
+  deferredDeliveryId?: string;
 }
 
 export interface FirstExecutionPreparation {
@@ -58,6 +60,12 @@ function validateEntry(located: LocatedTask, request: FirstExecutionRequest): vo
   }
   invariant(!task.operation, 'CONTEXT_OPERATION_PENDING', 'Resolve the task context operation before starting the first execution.');
   invariant(!task.pendingTransition, 'TASK_BUSY', 'Resolve the confirmed transition first.');
+  // A planned creation owns this entry until the reviewed plan releases it, and only
+  // the release names the delivery identity the creation recorded.
+  if (task.deferredFirstStart?.status === 'held') {
+    invariant(request.deferredDeliveryId !== undefined && task.deferredFirstStart.deliveryId === request.deferredDeliveryId,
+      'COORDINATION_HELD', 'A Coordination Plan retains this first execution. Start the reviewed plan before preparing it.');
+  }
   invariant(!located.project.operation, 'PROJECT_RELOCATING', 'Resolve the project relocation before starting the first execution.');
 }
 

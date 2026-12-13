@@ -137,7 +137,8 @@ export class ScriptedSurface {
           current = this.ports.locate(task.id);
           if (current?.task.stageEntry?.id !== handoff.entryId) return;
           await this.ports.transact(task.id, value => {
-            if (value?.stageEntry?.id === handoff.entryId && value.scriptedHandoff?.id === handoff.id) value.scriptedHandoff.sessionId = sessionId;
+            if (value?.stageEntry?.id !== handoff.entryId || value.scriptedHandoff?.id !== handoff.id) return;
+            value.scriptedHandoff.sessionId = sessionId;
           });
           await this.ports.admit({ taskId: task.id, columnId: current.task.columnId, instruction: handoff.instruction!, sessionId, requestId: handoff.id, entryId: handoff.entryId });
           await this.accept(task.id, handoff.entryId, handoff.id);

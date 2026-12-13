@@ -239,3 +239,23 @@ describe('decision routing', () => {
     expect(f.sessions.sent).toEqual([]);
   });
 });
+
+describe('decision routing with a coordination gate', () => {
+  it('holds the person\'s choice before placement until the milestone lands', async () => {
+    const { f, taskId, entryId } = await gated();
+    const planner = await f.app.createTask({ projectId: f.project.id, title: 'Planner', description: '' });
+    const source = await f.app.createTask({ projectId: f.project.id, title: 'Source', description: '' });
+    const plan = await f.store.createCoordinationPlan({ ownerTaskId: planner.id, gates: [{ taskId, columnId: 'review', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Read the shipped source before reviewing.' }] });
+    await f.store.startCoordinationPlan(plan.id, plan.revision);
+    await choose(f, taskId, entryId, 'fix', 'review');
+    await expect.poll(() => f.store.requireTask(taskId).pendingTransition?.coordination?.gateId).toBe(plan.gates[0]!.id);
+    expect(f.store.requireTask(taskId).columnId).toBe('gate');
+    expect(f.sessions.sent).toEqual([]);
+    await f.app.command({ type: 'task.move', taskId: source.id, columnId: 'done' });
+    await expect.poll(() => f.store.requireTask(taskId).columnId).toBe('review');
+    const sent = f.sessions.sent.filter(message => message.kind === 'stage-instruction');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.text).toContain('Review carefully.');
+    expect(sent[0]!.text).toContain('Read the shipped source before reviewing.');
+  });
+});

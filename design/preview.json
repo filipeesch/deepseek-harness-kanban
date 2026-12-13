@@ -1,5 +1,23 @@
 {
   "screens": {
+    "coordination-overview": { "summary": "Plan owner view at operational scale. Review 8 actual holds across 36 fictitious cards; use Issues for exceptions or All cards for membership. Select B to open its individual Entry gates, not a plan editor." },
+    "coordination-overview-stopped": { "summary": "Plan owner view while stopped. Rows distinguish milestones reached and waiting for Start, remaining missing milestones, and invalid rules. Revision 4 has not started." },
+    "coordination-overview-draft": { "summary": "Plan owner view of inert revision 3. No held entries. The All cards list shows membership and rule counts; select B to inspect its draft rules." },
+    "coordination-workflow": { "summary": "Start here. Card B is still in Backlog because A has not entered Propose. Open B’s Entry gates to see both rules; use Next preview scene to follow the same card. The scene control never acts on live data." },
+    "coordination-workflow-working": { "summary": "A entered Propose. B is working in Explore without any dependency marker, even though its Merge rule is still in the plan." },
+    "coordination-workflow-later": { "summary": "Later, B requests Archive → Merge and finishes its turn. The harness keeps the request on hold, without moving or running another turn in Archive. A has not entered Done. C is a plan member still working normally." },
+    "coordination-workflow-stopped": { "summary": "A entered Done while the plan was stopped. B’s separate approval was resolved; B still remains in Archive, waiting for Start, not for a milestone. C keeps working." },
+    "coordination-workflow-entered": { "summary": "The harness starts the reviewed revision 4 and admits the saved transition. B is already in Merge. Admission does not confirm delivery of the context." },
+    "coordination-workflow-released": { "summary": "The same B is working in Merge after delivery. A prior failure remains visible independently of coordination; the approval was resolved separately." },
+    "coordination-plan-draft": { "summary": "Review the two entry rules in inert revision 3. Start is performed by planner tools, never in this panel." },
+    "coordination-plan": { "summary": "The Explore rule is holding B now. The Merge rule is still future. Each has its own milestone and complete paragraph. Open a card link to see an illustrative detail without losing the current scene." },
+    "coordination-plan-working": { "summary": "Explore was released and its context was delivered with the Explore stage instruction. Merge is a future rule, not a hold." },
+    "coordination-plan-later": { "summary": "Merge is holding the saved Archive transition while Explore remains a completed entry. The Propose milestone is historical; a later move does not erase it." },
+    "coordination-plan-stopped": { "summary": "A entered Done. The hold remains until Start. A text-only patch created revision 4; the Merge paragraph is proposed, not delivered. The historical Explore paragraph remains from revision 3." },
+    "coordination-plan-entered": { "summary": "The reviewed revision 4 is active. The Merge transition was released, but context delivery is not yet confirmed." },
+    "coordination-plan-released": { "summary": "Merge delivery is confirmed. Compare the two distinct delivered paragraphs and the revision that supplied each one." },
+    "coordination-plan-issue": { "summary": "The Done stage required by B’s Merge rule no longer exists. The rule is invalid, not merely missing a milestone. A is still navigable." },
+    "coordination-plan-recorded": { "summary": "Alternate workflow: Merge has no agent instruction. The harness records the paragraph without creating an agent turn." },
     "drawer": {
       "summary": "Interaction sample using a fictitious task. Select Main, then change Stage to Code Review: Main and its draft stay visible. The tab kit uses text symbols for status here; use the visual reference for styling."
     },
@@ -17,6 +35,17 @@
     "revision-submit": { "summary": "Illustrated final submission surface. The original Additional Notes and its attachment are still here; Submit does not send anything from the preview." }
   },
   "situations": [
+    { "id": "coordination-all-cards", "label": "Plan overview · All 36 cards", "parent": "coordination-overview", "target": { "screen": "coordination-overview", "state": "all-cards" } },
+    { "id": "coordination-issues-overview", "label": "Plan overview · Issues", "parent": "coordination-overview", "target": { "screen": "coordination-overview", "state": "issues" } },
+    { "id": "coordination-draft-overview", "label": "Plan overview · Draft revision", "parent": "coordination-overview", "target": { "screen": "coordination-overview-draft" } },
+    { "id": "coordination-stopped-overview", "label": "Plan overview · Stopped revision", "parent": "coordination-overview", "target": { "screen": "coordination-overview-stopped" } },
+    { "id": "coordination-working", "label": "02 · B is working in Explore", "parent": "coordination-workflow", "target": { "screen": "coordination-workflow-working" } },
+    { "id": "coordination-later", "label": "03 · B is held in Archive", "parent": "coordination-workflow", "target": { "screen": "coordination-workflow-later" } },
+    { "id": "coordination-stopped", "label": "04 · Milestone reached, waiting for Start", "parent": "coordination-workflow", "target": { "screen": "coordination-workflow-stopped" } },
+    { "id": "coordination-entered", "label": "05 · Entered Merge, delivery pending", "parent": "coordination-workflow", "target": { "screen": "coordination-workflow-entered" } },
+    { "id": "coordination-delivered", "label": "06 · Merge context delivered", "parent": "coordination-workflow", "target": { "screen": "coordination-workflow-released" } },
+    { "id": "coordination-unavailable", "label": "Alternate · Required stage removed", "parent": "coordination-plan-later", "target": { "screen": "coordination-plan-issue" } },
+    { "id": "coordination-recorded", "label": "Alternate · No agent at destination", "parent": "coordination-plan-released", "target": { "screen": "coordination-plan-recorded" } },
     { "id": "main-stays-selected", "label": "Main stays selected after stage change", "parent": "drawer", "target": { "screen": "drawer", "state": "main-selected" } },
     { "id": "running-tab-selected", "label": "Running conversation selected explicitly", "parent": "drawer", "target": { "screen": "drawer", "state": "review-selected" } },
     { "id": "revising", "label": "Waiting on question 1", "parent": "question-revision", "target": { "screen": "revision-waiting" } },

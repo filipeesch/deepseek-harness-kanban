@@ -3,15 +3,15 @@ import { sessionObservationLabel } from '../domain/session-observation.js';
 import type { AutoModeStatus } from './auto-mode.js';
 import { cardOperationStatus } from './operation-description.js';
 
-export interface CardStatusEntry { key: string; tone: 'danger' | 'pending'; label: string; alert?: boolean }
+export interface CardStatusEntry { key: string; tone: 'danger' | 'pending' | 'hold'; label: string; alert?: boolean }
 
 /**
  * The card's status lines, in a stable order: operation, transition,
- * stage-instruction failure, unobservable Session, then auto mode. The
- * diagnostic pause is a separate line so a turn that failed while the task was
- * paused is never hidden by the pause the agent requested.
+ * coordination hold, decision, stage-instruction failure, unobservable Session,
+ * then auto mode. The diagnostic pause is a separate line so a turn that failed
+ * while the task was paused is never hidden by the pause the agent requested.
  */
-export function cardStatusEntries(task: Task, runFailure?: string, autoStatus?: AutoModeStatus, pauseStatuses: readonly AutoModeStatus[] = [], sessionObservation?: SessionObservation, decision?: string, agentFallback?: { agent: string; model: AgentModelFallback }): CardStatusEntry[] {
+export function cardStatusEntries(task: Task, runFailure?: string, autoStatus?: AutoModeStatus, pauseStatuses: readonly AutoModeStatus[] = [], sessionObservation?: SessionObservation, decision?: string, agentFallback?: { agent: string; model: AgentModelFallback }, coordinationHold?: string): CardStatusEntry[] {
   const entries: CardStatusEntry[] = [];
   if (task.operation) {
     const status = cardOperationStatus(task.operation);
@@ -25,6 +25,9 @@ export function cardStatusEntries(task: Task, runFailure?: string, autoStatus?: 
     const noun = pending.origin === 'agent' ? 'Agent-declared transition' : 'Confirmed action';
     entries.push({ key: 'transition', tone: failed ? 'danger' : 'pending', label: failed ? noun + ' failed' : noun + ': ' + pending.status });
   }
+  // A retained entry request is a neutral wait, never an error or approval signal:
+  // it names the destination and the written reason in the source stage.
+  if (coordinationHold !== undefined) entries.push({ key: 'coordination-hold', tone: 'hold', label: coordinationHold });
   if (decision !== undefined) entries.push({ key: 'decision', tone: 'pending', label: decision });
   if (runFailure !== undefined) entries.push({ key: 'instruction', tone: 'danger', label: runFailure, alert: true });
   // A stage held for an agent preset the host does not offer is a pending fact about

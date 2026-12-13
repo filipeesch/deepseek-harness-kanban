@@ -1,0 +1,17 @@
+<Layout>
+  <Box id="cp-panel" styleClass="drawer-shell cp-scroll" width={{ narrow: "size.narrow", desktop: "size.desktop" }} background="color.surface">
+    <Stack gap="spacing.xs" padding="spacing.toolbar">
+      <Text variant="heading" fontSize="font.size.lg" fontWeight="font.weight.semibold">B · Implement saved filters</Text>
+      <Text fontSize="font.size.xs" color="color.muted">Search &amp; Discovery · Task drawer</Text>
+    </Stack>
+    <Divider />
+    <Tabs id="cp-sections" label="Task drawer sections" value="gates" styleClass="cp-tabs">
+      <Tab id="cp-conversations-tab" label="Conversations" value="conversations" styleClass="cp-close">
+        <Stack padding="spacing.md"><Text>Task conversation is not part of this preview.</Text></Stack>
+      </Tab>
+      <Tab id="cp-plan-tab" label="Entry gates" value="gates" styleClass="cp-close">
+        <Stack padding="spacing.md" gap="spacing.md" styleClass="cp-row"><ContentSlot /></Stack>
+      </Tab>
+    </Tabs>
+  </Box>
+</Layout>

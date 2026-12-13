@@ -1,0 +1,37 @@
+<Screen id="coordination-workflow-entered" title="Workflow · 05 · Entered Merge, delivery pending" background="color.canvas">
+  <Stack id="cp-workflow" gap="spacing.md" padding="spacing.md" styleClass="cp-workflow">
+    <Stack direction="row" wrap justify="between" align="center" gap="spacing.sm">
+      <Stack gap="spacing.xs"><Text variant="heading" fontSize="font.size.lg" fontWeight="font.weight.semibold">Saved filters rollout</Text><Text fontSize="font.size.xs" color="color.muted">Search &amp; Discovery · Workflow excerpt</Text></Stack>
+      <Button id="open-b-gates" variant="secondary" styleClass="cp-link" onPress={navigate("coordination-plan-entered")}>View card B’s gates</Button>
+    </Stack>
+    <Grid id="cp-stage-grid" columns={{ narrow: 1, desktop: 3 }} gap="spacing.md">
+    <Stack id="archive" styleClass="cp-stage" padding="spacing.toolbar" gap="spacing.sm">
+      <Stack direction="row" justify="between" align="center" gap="spacing.sm"><Text variant="heading" fontSize="font.size.sm" fontWeight="font.weight.semibold">Archive</Text><Text color="color.muted" fontSize="font.size.xs">0</Text></Stack>
+      <Divider />
+      <Text fontSize="font.size.xs" color="color.muted">No tasks</Text>
+    </Stack>
+    <Stack id="merge" styleClass="cp-stage" padding="spacing.toolbar" gap="spacing.sm">
+      <Stack direction="row" justify="between" align="center" gap="spacing.sm"><Text variant="heading" fontSize="font.size.sm" fontWeight="font.weight.semibold">Merge</Text><Text color="color.muted" fontSize="font.size.xs">2</Text></Stack>
+      <Divider />
+      <Card id="task-b" variant="outlined" borderColor="color.border" padding="spacing.toolbar" background="color.surface" styleClass="cp-task">
+  <Stack gap="spacing.sm"><Text fontSize="font.size.sm" fontWeight="font.weight.semibold">B · Implement saved filters</Text><Text fontSize="font.size.xs" color="color.muted">Search &amp; Discovery</Text><Text id="workflow-error" color="color.issue-text" fontSize="font.size.xs">Previous stage run failed</Text></Stack>
+</Card>
+      <Card id="task-c" variant="outlined" borderColor="color.border" padding="spacing.toolbar" background="color.surface" styleClass="cp-task">
+  <Stack gap="spacing.sm"><Text fontSize="font.size.sm" fontWeight="font.weight.semibold">C · Document rollout</Text><Text fontSize="font.size.xs" color="color.muted">Search &amp; Discovery</Text><Text id="c-running" color="color.noticeLink" fontSize="font.size.xs">Agent running</Text></Stack>
+</Card>
+    </Stack>
+    <Stack id="done" styleClass="cp-stage" padding="spacing.toolbar" gap="spacing.sm">
+      <Stack direction="row" justify="between" align="center" gap="spacing.sm"><Text variant="heading" fontSize="font.size.sm" fontWeight="font.weight.semibold">Done</Text><Text color="color.muted" fontSize="font.size.xs">1</Text></Stack>
+      <Divider />
+      <Card id="task-a" variant="outlined" borderColor="color.border" padding="spacing.toolbar" background="color.surface" styleClass="cp-task">
+  <Stack gap="spacing.sm"><Text fontSize="font.size.sm" fontWeight="font.weight.semibold">A · Define filter contract</Text><Text fontSize="font.size.xs" color="color.muted">Search &amp; Discovery</Text></Stack>
+</Card>
+    </Stack>
+    </Grid>
+    <Divider />
+    <Stack id="preview-controls" direction="row" wrap justify="between" align="center" gap="spacing.sm">
+      <Stack gap="spacing.xs"><Text fontSize="font.size.xs" fontWeight="font.weight.semibold" color="color.muted">Scenario preview · No live actions</Text><Text id="scenario-title" fontSize="font.size.md" fontWeight="font.weight.semibold">05 · Entered Merge, delivery pending</Text></Stack>
+      <Button id="next-scene" variant="link" styleClass="cp-link" onPress={navigate("coordination-workflow-released")}>Next preview scene →</Button>
+    </Stack>
+  </Stack>
+</Screen>

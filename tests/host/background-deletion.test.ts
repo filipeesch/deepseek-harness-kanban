@@ -184,29 +184,21 @@ describe('background destructive commands', () => {
     expect(current.effectiveCwd).toBe(f.project.projectPath);
   });
 
-  it('removes every incident relation of the deleted card and keeps the unrelated ones', async () => {
-    const f = await setup();
-    const epic = await f.app.createTask({ projectId: f.project.id, title: 'Relation epic', description: '' });
-    const child = await f.app.createTask({ projectId: f.project.id, title: 'Relation child', description: '' });
-    const left = await f.app.createTask({ projectId: f.project.id, title: 'Relation left', description: '' });
-    const right = await f.app.createTask({ projectId: f.project.id, title: 'Relation right', description: '' });
-    await f.store.createRelations([
-      // Two relations the deleted card takes part in: a directed one it owns and a
-      // symmetric one where it is only one endpoint. Both must go with the card.
-      { type: 'epic', from: epic.id, to: child.id },
-      { type: 'related', from: epic.id, to: right.id },
-      // One relation between two cards that remain, which must survive untouched.
-      { type: 'related', from: left.id, to: right.id },
-    ]);
-    await f.app.command({ type: 'task.delete', taskId: epic.id, confirmed: true, expectedWorktreePath: null });
-    await f.app.worktrees.settle();
-    const stored = f.hubs.requireHub(f.hub.id);
-    expect(stored.tasks.some(value => value.id === epic.id)).toBe(false);
-    // Both relations that named the deleted card had to go with it; the pair between
-    // cards that remain survives untouched.
-    expect(stored.relations).toHaveLength(1);
-    expect(stored.relations?.[0]).toMatchObject({ type: 'related', from: left.id, to: right.id });
-    expect(HubStateSchema.safeParse(stored).success).toBe(true);
+  it('keeps a coordination reference to a deleted card reported as invalid', async () => {
+    const f = await fixture();
+    active.push(f);
+    const planner = await f.app.createTask({ projectId: f.project.id, title: 'Plan owner', description: '' });
+    const prerequisite = await f.app.createTask({ projectId: f.project.id, title: 'Prerequisite', description: '' });
+    const member = await f.app.createTask({ projectId: f.project.id, title: 'Member', description: '' });
+    const plan = await f.store.createCoordinationPlan({ ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'backlog', prerequisites: [{ taskId: prerequisite.id, columnId: 'backlog' }], unlockContext: 'Read the prerequisite.' }] });
+    await f.app.command({ type: 'task.delete', taskId: prerequisite.id, confirmed: true, expectedWorktreePath: null });
+    await expect.poll(() => f.store.snapshot().tasks.some(value => value.id === prerequisite.id)).toBe(false);
+    const stored = f.store.snapshot();
+    // The gate is preserved and names the missing card: it is reported, never waived.
+    const gate = stored.coordination?.plans.find(value => value.id === plan.id)?.gates[0];
+    expect(gate?.prerequisites[0]?.taskId).toBe(prerequisite.id);
+    const problem = (await import('../../src/domain/coordination-plan.js')).validateCoordinationPlan(stored, stored.coordination!.plans[0]!);
+    expect(problem.ok).toBe(false);
   });
   it('persists queued operations and worktree errors across a reload', async () => {
     const f = await setup();

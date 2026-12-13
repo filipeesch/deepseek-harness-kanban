@@ -2,7 +2,7 @@
 
 The drawer's **Conversations** section hosts DSH's public native conversation window for the active task conversation: Session title and ancestry, View tabs and their More menu, header actions, header utilities, and the right-bar corner, followed by the transcript, composer, and statistics footer.
 
-This document covers the drawer conversation area, the right Sidebar panel, notes, history, relations, and question rounds.
+This document covers the drawer conversation area, the right Sidebar panel, notes, history, the coordination sections, and question rounds.
 
 ## Creating and switching conversations
 
@@ -56,9 +56,9 @@ The Notes section filters by one tag at a time and remembers the choice per task
 
 **History** presents the task's recorded flow as one table with **When**, **Event**, **Detail**, and **In stage** columns: creation and initial stage, every stage entry, every next-stage destination an agent recorded, every auto mode change with the reason that paused it, and every worktree creation, attachment, removal, or failure. Rows are newest first and the list is not capped. The In stage column carries how long the task stayed in each stage, refreshing while the section is open. Nothing before the feature was recorded or inferred, and the record stays out of agent tool payloads.
 
-## Relations
+## Coordination sections
 
-The drawer presents the card's relations in a read-only section placed before History, naming the other card's stage and, when it lives elsewhere, its board. Creating or removing a relation remains a tool action, so there is no route from a row to the other card. [Agent tools](agent-tools.md) describes the relation contract.
+Two read-only sections sit before History. A planning card carries **Coordination plan**, its plan's state, revisions, and compact **Held**, **Issues**, and **All cards** views. A member card carries **Entry gates**, its gates by destination, milestones, full paragraph, and release history. [Coordination plans](coordination.md) owns what those views state and how a gate holds and releases an entry.
 
 ## Question rounds
 

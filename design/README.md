@@ -1,5 +1,32 @@
 # DSH Kanban — UX references
 
+## Coordination plan — v3
+
+The existing workflow defines where a card can go. The plan gates when the harness may admit the requested entry for a specific card and destination stage. The planner authors rules and manages revisions through tools; this design adds no editor, new workflow, or manual bypass.
+
+### Plan owner: triage first
+
+Open the planning card’s **Coordination plan** section. The [active overview](screens/coordination-overview.dsx) has 36 fictitious members and defaults to **Held**. A compact row gives the task, origin → destination, and the reason it is held. Do not expand each card’s rules or show its paragraph in this list. **Issues** surfaces exceptions, including invalid references and unconfirmed delivery; it is not a synonym for **Held**, and the two can overlap. **All cards** includes members without holds. In this example, a future rule never counts as a hold.
+
+The [stopped view](screens/coordination-overview-stopped.dsx) names the revision pending Start and the last active revision. It distinguishes entries whose milestones are met from those with missing or invalid milestones. [Draft review](screens/coordination-overview-draft.dsx) shows the inert revision without claiming it is holding any entries. Start, Stop and edits remain tool actions.
+
+### Individual card: inspect its entry gates
+
+Select B from the overview or open the card’s **Entry gates** section. The [individual drawer](screens/coordination-plan-later.dsx) shows only B’s gates, current stage, source links, full paragraphs and delivery history. Return to the same plan filter, scroll position and selected row focus in the product. The preview links and example dialogs demonstrate the relationship, not new product chrome or a modal pattern.
+
+1. [Backlog → Explore, held](screens/coordination-workflow.dsx): B stays in Backlog until A enters Propose. [B’s Explore gate](screens/coordination-plan.dsx) shows the hold and the distinct, future Merge rule.
+2. [Explore, working](screens/coordination-workflow-working.dsx): B enters Explore and its paragraph is sent with the stage instruction. B has no hold marker even though [the future Merge rule](screens/coordination-plan-working.dsx) still exists.
+3. [Archive → Merge, held](screens/coordination-workflow-later.dsx): B requests Merge and finishes its turn. The harness keeps the exact request without moving B, selecting another route, or requiring another Archive turn. Error and approval stay independently visible. C is a plan member working normally, not another held card.
+4. [Archive, plan stopped](screens/coordination-workflow-stopped.dsx): A enters Done, but B still waits for Start and C keeps working. [Revision 4](screens/coordination-plan-stopped.dsx) changes only the pending Merge paragraph; revision 3 remains the last active revision and the historical Explore delivery does not change.
+5. [Merge, entry released](screens/coordination-workflow-entered.dsx): Start applies the reviewed revision 4 and rechecks the saved request. B entered Merge; [delivery is still pending](screens/coordination-plan-entered.dsx). The board no longer shows a dependency hold.
+6. [Merge, context delivered](screens/coordination-workflow-released.dsx): [B’s gates](screens/coordination-plan-released.dsx) show the two distinct paragraphs and the revision used for each. The prior failure on B remains visible independently of coordination; the example resolves the approval separately before release.
+
+[Unavailable milestone](screens/coordination-plan-issue.dsx) is not the same as a milestone that has not happened. A skipped stage never counts; a recorded entry survives moves away from that stage. [No agent at destination](screens/coordination-plan-recorded.dsx) records the paragraph without creating a turn.
+
+**Visual acceptance:** mark only the card with a held request. Use neutral gray and text for the hold; reserve red for genuine error signals. Keep the card in its actual stage and show both reason and destination without relying on hover or color. Preserve native header, resizing, scroll container, and task navigation. The overview keeps text compact and wraps long names without horizontal scrolling. The individual drawer shows complete paragraphs without opening a conversation. Live updates do not steal focus.
+
+The [triage journey](journeys/coordination-overview-triage.dsx), [two-hold journey](journeys/coordination-plan-review.dsx), and [revision and delivery journey](journeys/coordination-plan-states.dsx) exercise linked snapshots, not the harness. **Next preview scene** changes only fictitious data. Verify actual admissions, exactly one context delivery, keyboard and scroll restoration, and live status updates separately with isolated fixtures.
+
 ## Question revision — v1
 
 Start with [Original question](screens/question-revision.dsx). **Request revision** is a secondary action alongside the question, not an **Other** option or a way to **Submit**. The [reason step](screens/revision-request.dsx) shows **More context**, **Different options**, and **Something else**. It reuses that page’s **Notes for this answer**, with an explicit notice that the reason and notes go to chat. Confirming sends one ordinary user message to the originating conversation; it never includes selected choices, free text, Other text, other pages’ notes, or attachments. Cancel returns to the same page and state, without sending anything.

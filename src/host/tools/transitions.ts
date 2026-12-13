@@ -5,6 +5,7 @@ import { recordedTransition, staleTransitionMessage } from '../../domain/transit
 import { AGENT_TRANSITION_REASON_LIMIT, normalizeTransitionReason } from '../../domain/transition-reason.js';
 import { routingOwner as routingOwnerOf, routingPolicy } from '../../domain/stage-kind.js';
 import { stageReference } from '../../domain/stage-orientation.js';
+import { currentStageIdentity, effectiveCoordinationRules, governingCoordinationGate } from '../../domain/coordination-plan.js';
 import type { Column } from '../../shared/types.js';
 import { invariant } from '../../shared/errors.js';
 import { flag, normal, text } from './support.js';
@@ -30,6 +31,65 @@ function described(column: Column) {
   return { kind, ...(responsibility === undefined ? {} : { responsibility }) };
 }
 
+/**
+ * The coordination hold one retained request carries, with its missing milestones
+ * resolved to the card titles and stage names the person reads. It is a real held
+ * request, never a future rule, and it is told apart from a missing workflow route.
+ */
+function coordinationHoldView(located: LocatedTask) {
+  const hold = located.task.pendingTransition?.coordination;
+  if (hold === undefined) return undefined;
+  const plan = (located.hub.coordination?.plans ?? []).find(value => value.id === hold.planId);
+  const gate = plan === undefined ? undefined : effectiveCoordinationRules(plan)?.gates.find(value => value.id === hold.gateId);
+  const destination = gate === undefined
+    ? undefined
+    : located.board.workflow.columns.find(column => currentStageIdentity(located.board, column.id) === gate.stage.stageIdentity);
+  return {
+    gateId: hold.gateId,
+    planId: hold.planId,
+    planRevision: hold.planRevision,
+    planState: hold.planState,
+    ...(destination === undefined ? {} : { destinationStageId: destination.id, destinationStageName: destination.name }),
+    missing: hold.missing.map(entry => {
+      const task = located.hub.tasks.find(value => value.id === entry.taskId);
+      const column = located.board.workflow.columns.find(value => currentStageIdentity(located.board, value.id) === entry.stageIdentity);
+      return {
+        taskId: entry.taskId,
+        ...(task === undefined ? {} : { taskTitle: task.title }),
+        stageIdentity: entry.stageIdentity,
+        ...(column === undefined ? {} : { stageId: column.id, stageName: column.name }),
+      };
+    }),
+  };
+}
+
+/**
+ * The gate a declared destination targets: held by a real retained request, or a
+ * future rule that would hold the entry when it is attempted. The declaration
+ * itself never moves the card or delivers the paragraph.
+ */
+function coordinationGateView(located: LocatedTask, destinationId?: string) {
+  if (destinationId === undefined) return undefined;
+  const governing = governingCoordinationGate(located.hub, located.board, located.task.id, destinationId);
+  if (governing === undefined) return undefined;
+  const destination = located.board.workflow.columns.find(column => column.id === destinationId);
+  return {
+    status: located.task.pendingTransition?.coordination?.gateId === governing.gate.id ? 'held' as const : 'future' as const,
+    gateId: governing.gate.id,
+    planId: governing.plan.id,
+    planRevision: governing.revision,
+    planState: governing.plan.state,
+    destinationStageId: destinationId,
+    ...(destination === undefined ? {} : { destinationStageName: destination.name }),
+  };
+}
+
+/** Add the gate receipt to a routing view without changing the routing itself. */
+function withCoordinationGate<T extends object>(view: T, located: LocatedTask, destinationId?: string): T | (T & { coordinationGate: NonNullable<ReturnType<typeof coordinationGateView>> }) {
+  const coordinationGate = coordinationGateView(located, destinationId);
+  return coordinationGate === undefined ? view : { ...view, coordinationGate };
+}
+
 /** One task's routing view: its stage, its configured targets, and its declaration. */
 function transitionView(located: LocatedTask, destinationId?: string, port?: TaskRoutingPort) {
   const { task, board, hubId } = located;
@@ -44,8 +104,10 @@ function transitionView(located: LocatedTask, destinationId?: string, port?: Tas
   // authored destinations for targets it may declare.
   const routingOwner = routingOwnerOf(source);
   const declarable = source?.allowedTransitions !== undefined;
+  const coordination = coordinationHoldView(located);
   return {
     routingOwner,
+    ...(coordination === undefined ? {} : { coordination }),
     ...(source === undefined ? {} : { routePolicy: routingPolicy(source) }),
     declarable,
     ...(decision === undefined ? {} : { decision: { question: decision.question, answeredBy: 'person', options: decision.options.map(option => ({ id: option.id, title: option.title, to: option.to })) } }),
@@ -118,13 +180,14 @@ export function transitionTools(port: TaskRoutingPort): ToolDefinition[] {
         if (args.exception === true && args.column_id !== undefined && !transitionTargets(located.board.workflow, located.task.columnId).some(target => target.column.id === args.column_id)) {
           invariant(args.column_id !== located.task.columnId && located.board.workflow.columns.some(column => column.id === args.column_id), 'INVALID_TARGET', 'An exceptional destination must be another existing stage in this task’s board.');
           invariant(port.recordExceptionalTransition && exec.agent?.id, 'EXCEPTION_TURN_UNAVAILABLE', 'The originating open turn cannot be verified on this host. Use a configured transition or ask the workflow architect to update the workflow.');
-          return transitionView(await port.recordExceptionalTransition(located.task.id, { columnId: args.column_id, ...(args.reason === undefined ? {} : { reason: args.reason }), ...(args.parameters === undefined ? {} : { parameters: args.parameters as Record<string, string> }) }, exec.agent.id), undefined, port);
+          return withCoordinationGate(transitionView(await port.recordExceptionalTransition(located.task.id, { columnId: args.column_id, ...(args.reason === undefined ? {} : { reason: args.reason }), ...(args.parameters === undefined ? {} : { parameters: args.parameters as Record<string, string> }) }, exec.agent.id), undefined, port), located, args.column_id);
         }
-        return transitionView(await port.recordTransition(located.task.id, {
+        const recorded = await port.recordTransition(located.task.id, {
           ...(args.column_id === undefined ? {} : { columnId: args.column_id }),
           ...(args.reason === undefined ? {} : { reason: args.reason }),
           ...(args.parameters === undefined ? {} : { parameters: args.parameters as Record<string, string> }),
-        }), undefined, port);
+        });
+        return withCoordinationGate(transitionView(recorded, undefined, port), recorded, args.column_id);
       }),
   ];
 }

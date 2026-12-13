@@ -1,0 +1,142 @@
+[
+  {
+    "id": "member-a",
+    "title": "A · Define filter contract",
+    "summary": "Done · No entry rules"
+  },
+  {
+    "id": "member-c",
+    "title": "C · Document rollout",
+    "summary": "Merge · Working · No entry rules"
+  },
+  {
+    "id": "member-k",
+    "title": "K · Prepare support notes",
+    "summary": "Archive · No entry rules"
+  },
+  {
+    "id": "member-l",
+    "title": "L · Publish fixture data",
+    "summary": "Archive · No entry rules"
+  },
+  {
+    "id": "member-m",
+    "title": "M · Audit account ownership",
+    "summary": "Archive · Context delivery unconfirmed"
+  },
+  {
+    "id": "member-n",
+    "title": "N · Review saved-filter telemetry",
+    "summary": "Propose · No entry rules"
+  },
+  {
+    "id": "member-o",
+    "title": "O · Add CSV export coverage",
+    "summary": "Explore · No entry rules"
+  },
+  {
+    "id": "member-p",
+    "title": "P · Validate workspace permissions",
+    "summary": "Apply · Future rule · Not held"
+  },
+  {
+    "id": "member-q",
+    "title": "Q · Document search shortcuts",
+    "summary": "Apply · No entry rules"
+  },
+  {
+    "id": "member-r",
+    "title": "R · Review dashboard accessibility",
+    "summary": "Archive · No entry rules"
+  },
+  {
+    "id": "member-s",
+    "title": "S · Make release notes searchable",
+    "summary": "Code Review · Future rule · Not held"
+  },
+  {
+    "id": "member-t",
+    "title": "T · Check time-zone handling",
+    "summary": "Propose · No entry rules"
+  },
+  {
+    "id": "member-u",
+    "title": "U · Check API compatibility",
+    "summary": "Explore · No entry rules"
+  },
+  {
+    "id": "member-v",
+    "title": "V · Clean up sample workspaces",
+    "summary": "Apply · Future rule · Not held"
+  },
+  {
+    "id": "member-w",
+    "title": "W · Review app icon contrast",
+    "summary": "Code Review · No entry rules"
+  },
+  {
+    "id": "member-x",
+    "title": "X · Prepare rollback checklist",
+    "summary": "Archive · No entry rules"
+  },
+  {
+    "id": "member-y",
+    "title": "Y · Verify mobile settings",
+    "summary": "Done · Future rule · Not held"
+  },
+  {
+    "id": "member-z",
+    "title": "Z · Update team onboarding",
+    "summary": "Propose · No entry rules"
+  },
+  {
+    "id": "member-aa",
+    "title": "AA · Record internationalization gaps",
+    "summary": "Explore · No entry rules"
+  },
+  {
+    "id": "member-ab",
+    "title": "AB · Add read-only preview tests",
+    "summary": "Apply · Future rule · Not held"
+  },
+  {
+    "id": "member-ac",
+    "title": "AC · Confirm data retention copy",
+    "summary": "Code Review · No entry rules"
+  },
+  {
+    "id": "member-ad",
+    "title": "AD · Update API examples",
+    "summary": "Archive · No entry rules"
+  },
+  {
+    "id": "member-ae",
+    "title": "AE · Run query latency comparison",
+    "summary": "Done · Future rule · Not held"
+  },
+  {
+    "id": "member-af",
+    "title": "AF · Review fixture dependencies",
+    "summary": "Propose · No entry rules"
+  },
+  {
+    "id": "member-ag",
+    "title": "AG · Validate project-level routing",
+    "summary": "Explore · No entry rules"
+  },
+  {
+    "id": "member-ah",
+    "title": "AH · Improve empty-state keyboard flow",
+    "summary": "Apply · Future rule · Not held"
+  },
+  {
+    "id": "member-ai",
+    "title": "AI · Run first-run smoke tests",
+    "summary": "Code Review · No entry rules"
+  },
+  {
+    "id": "member-aj",
+    "title": "AJ · Update integration checklist",
+    "summary": "Archive · No entry rules"
+  }
+]

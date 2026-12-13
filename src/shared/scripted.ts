@@ -43,12 +43,14 @@ export interface ScriptedHoldBackground {
   label: string;
 }
 /** The stable reasons a saved result may be refused delivery. Never presentation text. */
-export const SCRIPTED_HOLD_CODES = ['task-operation', 'project-operation', 'pending-transition', 'worktree-not-ready', 'project-directory-missing', 'execution-directory-changed', 'auto-mode-hold', 'context-reserved', 'conversation-active', 'background-work', 'pending-user-work', 'conversation-unreadable', 'stale-authority'] as const;
+export const SCRIPTED_HOLD_CODES = ['task-operation', 'project-operation', 'pending-transition', 'worktree-not-ready', 'project-directory-missing', 'execution-directory-changed', 'auto-mode-hold', 'context-reserved', 'conversation-active', 'background-work', 'pending-user-work', 'conversation-unreadable', 'stale-authority', 'coordination-gate'] as const;
 export type ScriptedHoldCode = (typeof SCRIPTED_HOLD_CODES)[number];
 /** Durable explanation of one refused delivery: why, when, and the bounded facts behind it. */
 export interface ScriptedHold {
   code: ScriptedHoldCode;
   at: string;
+  /** Present for the coordination-gate reason: the plan, gate, revision, and missing milestones. */
+  coordination?: import('./coordination.js').CoordinationHold;
   /** Bounded background activity; absent unless the reason is background work. */
   background?: ScriptedHoldBackground[];
   /** Pending user-work kinds; absent unless the reason is pending user work. */

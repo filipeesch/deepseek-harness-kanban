@@ -95,7 +95,7 @@ next time the agent starts.
 The manager preset SHALL expose no file tool, no shell tool, no web tool, and no delegation tool. Its
 composable tools SHALL be the product tools its role allows, the structured-question tool, and the
 tools its own skill loading needs. It SHALL NOT write a card: the manager SHALL have no tool that
-creates, edits, or relates a card, and a planning change of scope or requirements SHALL therefore be
+creates or edits a card, or creates, patches, starts, or stops a Coordination Plan, and a planning change of scope or requirements SHALL therefore be
 requested from the planner rather than applied by the manager. The manager MAY write a shared task
 note, send a message to another task, declare its own task's next transition, and pause or resume its
 own task's automatic advance. The manager SHALL NOT be composed with the tools of any MCP server, so
@@ -109,7 +109,7 @@ every server stays out of its reach unless a future change composes one delibera
 
 #### Scenario: Card writes are unavailable
 
-- **WHEN** the manager attempts to change a card's title, description, or relations
+- **WHEN** the manager attempts to change a card's title, description or author or activate a Coordination Plan
 - **THEN** no tool for that change exists in its declared tool set
 
 #### Scenario: Notes, messages, routing, and the pause control remain
@@ -123,7 +123,7 @@ Each project-role preset SHALL declare, in its own composition, the allowlist of
 its role receives. Every product tool outside that allowlist SHALL be absent from that agent's
 declared tool set, in the terms stated by Product tools are declared per role in `product-tools`.
 The planner's allowlist SHALL cover board, card, and project reading, card creation, editing, and
-deletion, relations, shared notes, task messages, transitions, pause and resume, team files
+deletion, Coordination Plan tools, shared notes, task messages, transitions, pause and resume, team files
 including deletion, the plan file tools, and the structured-question tool. The manager's allowlist
 SHALL cover board, card, and project reading, shared notes, task messages, transitions, pause and
 resume, and the structured-question tool. Neither role's allowlist SHALL cover board administration

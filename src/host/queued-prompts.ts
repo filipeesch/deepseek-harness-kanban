@@ -1,4 +1,5 @@
 import { KanbanError } from '../shared/errors.js';
+import { STAGE_INSTRUCTION_SOURCE_KIND } from './stage-message.js';
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -9,6 +10,12 @@ export function promptIdentity(item: unknown): string | undefined {
   if (!record(item) || !record(item.source)) return undefined;
   const value = item.source.rpcId;
   return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+/** Whether one queued item is this exact plugin stage instruction, keyed by its source envelope. */
+export function stageInstructionQueued(item: unknown, requestId: string): boolean {
+  if (!record(item) || !record(item.source)) return false;
+  return item.source.kind === STAGE_INSTRUCTION_SOURCE_KIND && item.source.requestId === requestId;
 }
 
 /**

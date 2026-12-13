@@ -2,6 +2,6 @@
   "kitVersion": "1.0.0",
   "entry": "drawer",
   "breakpoints": { "narrow": 390, "desktop": 1280 },
-  "stylesheets": ["styles/drawer.css", "styles/question-revision.css"],
+  "stylesheets": ["styles/drawer.css", "styles/question-revision.css", "styles/coordination-plan.css"],
   "themes": { "dark": "themes/dark.json" }
 }

@@ -1,0 +1,60 @@
+<Screen id="coordination-workflow" title="Workflow · First hold" background="color.canvas">
+  <Stack id="cp-workflow" gap="spacing.md" padding="spacing.md" styleClass="cp-workflow">
+    <Stack direction="row" wrap={true} justify="between" align="center" gap="spacing.sm">
+      <Stack gap="spacing.xs">
+        <Text fontSize="font.size.lg" fontWeight="font.weight.semibold" variant="heading">Saved filters rollout</Text>
+        <Text fontSize="font.size.xs" color="color.muted">Search &amp; Discovery · Workflow excerpt</Text>
+      </Stack>
+      <Button id="open-b-gates" variant="secondary" styleClass="cp-link" onPress={navigate("coordination-plan")}>View card B’s gates</Button>
+    </Stack>
+    <Grid id="cp-stage-grid" columns={ { narrow: 1, desktop: 3 } } gap="spacing.md">
+      <Stack id="backlog" styleClass="cp-stage" padding="spacing.toolbar" gap="spacing.sm">
+        <Stack direction="row" wrap={true} justify="between" align="center" gap="spacing.sm">
+          <Text fontSize="font.size.sm" fontWeight="font.weight.semibold" variant="heading">Backlog</Text>
+          <Text fontSize="font.size.xs" color="color.muted">1</Text>
+        </Stack>
+        <Divider />
+        <Card id="task-b" variant="outlined" borderColor="color.border" background="color.surface" padding="spacing.toolbar" styleClass="cp-task">
+          <Stack gap="spacing.sm">
+            <Text fontSize="font.size.sm" id="task-b-name" fontWeight="font.weight.semibold">B · Implement saved filters</Text>
+            <Text fontSize="font.size.xs" color="color.muted">Search &amp; Discovery</Text>
+            <Stack gap="spacing.xs" padding="spacing.sm" background="color.dependency-surface" styleClass="cp-hold">
+              <Text fontSize="font.size.xs" id="workflow-hold" color="color.dependency-text" fontWeight="font.weight.semibold">Waiting for A to enter Propose</Text>
+              <Text fontSize="font.size.xs" id="workflow-destination" color="color.dependency-text">Next: Explore</Text>
+            </Stack>
+          </Stack>
+        </Card>
+      </Stack>
+      <Stack id="explore" styleClass="cp-stage" padding="spacing.toolbar" gap="spacing.sm">
+        <Stack direction="row" wrap={true} justify="between" align="center" gap="spacing.sm">
+          <Text fontSize="font.size.sm" fontWeight="font.weight.semibold" variant="heading">Explore</Text>
+          <Text fontSize="font.size.xs" color="color.muted">1</Text>
+        </Stack>
+        <Divider />
+        <Card id="task-a" variant="outlined" borderColor="color.border" background="color.surface" padding="spacing.toolbar" styleClass="cp-task">
+          <Stack gap="spacing.sm">
+            <Text fontSize="font.size.sm" id="task-a-name" fontWeight="font.weight.semibold">A · Define filter contract</Text>
+            <Text fontSize="font.size.xs" color="color.muted">Search &amp; Discovery</Text>
+            <Text fontSize="font.size.xs" id="a-running" color="color.noticeLink">Agent running</Text>
+          </Stack>
+        </Card>
+      </Stack>
+      <Stack id="propose" styleClass="cp-stage" padding="spacing.toolbar" gap="spacing.sm">
+        <Stack direction="row" wrap={true} justify="between" align="center" gap="spacing.sm">
+          <Text fontSize="font.size.sm" fontWeight="font.weight.semibold" variant="heading">Propose</Text>
+          <Text fontSize="font.size.xs" color="color.muted">0</Text>
+        </Stack>
+        <Divider />
+        <Text fontSize="font.size.xs" color="color.muted">No tasks</Text>
+      </Stack>
+    </Grid>
+    <Divider />
+    <Stack direction="row" wrap={true} justify="between" align="center" gap="spacing.sm" id="preview-controls">
+      <Stack gap="spacing.xs">
+        <Text fontSize="font.size.xs" color="color.muted" fontWeight="font.weight.semibold">Scenario preview · No live actions</Text>
+        <Text fontSize="font.size.md" id="scenario-title" fontWeight="font.weight.semibold">01 · Waiting to enter Explore</Text>
+      </Stack>
+      <Button id="next-scene" variant="link" styleClass="cp-link" onPress={navigate("coordination-workflow-working")}>Next preview scene →</Button>
+    </Stack>
+  </Stack>
+</Screen>

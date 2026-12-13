@@ -10,9 +10,9 @@ import { PROJECT_KEY_PATTERN } from '../project-key.js';
  * A document carries what a board owns that is meaningful outside the
  * installation: its name, its authored workflow, its recorded default-preset
  * choice, its project scope, and its local stage identities. Tasks, notes,
- * conversations, worktrees, project registrations, schedules, relations, and Hub
- * settings are absent, so an import never arrives pointing at something the
- * destination installation does not hold.
+ * conversations, worktrees, project registrations, schedules, Coordination Plans
+ * (including their inert legacy links), and Hub settings are absent, so an import
+ * never arrives pointing at something the destination installation does not hold.
  */
 
 /** The marker that proves a payload is this format rather than arbitrary JSON. */

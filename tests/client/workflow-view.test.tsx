@@ -45,6 +45,7 @@ function cardPort(overrides: Partial<WorkflowCardPort> = {}): WorkflowCardPort {
     selectionMode: false,
     selectedIds: new Set<string>(),
     advancePending: new Set<string>(),
+    coordinationHolds: {},
     onToggleAutoMode: vi.fn(),
     onToggleSelect: vi.fn(),
     onAdvance: vi.fn(),

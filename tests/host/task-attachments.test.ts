@@ -110,22 +110,18 @@ describe('answer files through the host', () => {
     await expect(f.app.addTaskAttachments(f.hub.id, task.id, [source])).rejects.toMatchObject({ code: 'TASK_BUSY' });
   });
 
-  it('keeps the Hub valid when the deleted task had a relation', async () => {
-    const f = await setup();
-    const source = await sourceFile('related.txt', 'related');
-    const first = await f.app.createTask({ projectId: f.project.id, title: 'Epic', description: '', attachments: [source] });
-    const second = await f.app.createTask({ projectId: f.project.id, title: 'Child', description: '' });
-    await f.hubs.hub(f.hub.id).createRelations([{ type: 'epic', from: first.id, to: second.id }]);
-    expect(f.store.snapshot().relations).toHaveLength(1);
-    await f.app.command({ type: 'worktree.dismiss', taskId: first.id });
-    await f.app.command({ type: 'task.delete', taskId: first.id, confirmed: true, expectedWorktreePath: null });
-    await f.app.worktrees.settle();
-    // The relation named the deleted task, so a deletion that left it behind would
-    // make the next Hub read reject the whole board.
-    expect(f.store.snapshot().relations?.some(relation => relation.from === first.id || relation.to === first.id) ?? false).toBe(false);
-    await expect(f.app.snapshot()).resolves.toBeTruthy();
+  it('keeps the Hub valid when the deleted task was a plan member', async () => {
+    const f = await fixture();
+    active.push(f);
+    const first = await f.app.createTask({ projectId: f.project.id, title: 'First', description: '' });
+    const second = await f.app.createTask({ projectId: f.project.id, title: 'Second', description: '' });
+    await f.store.createCoordinationPlan({ ownerTaskId: first.id, members: [second.id] });
+    expect(f.store.snapshot().coordination?.plans[0]?.members).toContain(second.id);
+    await f.app.command({ type: 'task.delete', taskId: second.id, confirmed: true, expectedWorktreePath: null });
+    await expect.poll(() => f.store.snapshot().tasks.some(value => value.id === second.id)).toBe(false);
+    // A missing member is a reported issue, never invalid stored state.
+    expect(f.hubs.requireHub(f.hubs.defaultHubId()).tasks.some(value => value.id === second.id)).toBe(false);
   });
-
   it('keeps the record when the byte deletion fails, so the removal can be retried', async () => {
     const f = await setup();
     const source = await sourceFile('sticky.txt', 'sticky');

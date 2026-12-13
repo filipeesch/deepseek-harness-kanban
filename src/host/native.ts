@@ -18,7 +18,7 @@ import type { ConversationBlocker, ConversationIdleReport } from '../shared/conv
 import { optionalService } from './scripted/native-policy.js';
 import type { ConversationFactsReader } from './conversation-facts.js';
 import { createSessionHistory, type SessionHistory, type SessionHistoryReader } from './session-history.js';
-import { createQueuedPromptReader, PluginPromptLedger, promptIdentity } from './queued-prompts.js';
+import { createQueuedPromptReader, PluginPromptLedger, promptIdentity, stageInstructionQueued } from './queued-prompts.js';
 import { createStageDelivery } from './stage-delivery.js';
 import { createStageInstructionMessage, STAGE_INSTRUCTION_SOURCE_KIND } from './stage-message.js';
 import { executeCommand } from './host-command.js';
@@ -434,7 +434,9 @@ export function createNativePorts(ctx: Context, options: NativePortsOptions = {}
     promptQueued(id, requestId) {
       const agent = ctx.agents.get(SessionId(id));
       if (agent === undefined) return undefined;
-      return [...agent.inbox.nextTurn, ...agent.inbox.nextStep].some(message => promptIdentity(message) === requestId);
+      return [...agent.inbox.nextTurn, ...agent.inbox.nextStep].some(message => {
+        return promptIdentity(message) === requestId || stageInstructionQueued(message, requestId);
+      });
     },
     async locate(id) {
       // Metadata only: the artifact path and its revision, never the log body.

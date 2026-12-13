@@ -34,7 +34,7 @@ Without the start option, saving creates no conversation and starts no agent. [E
 
 ## The task drawer
 
-Opening a card shows its drawer. A Git-backed project presents **Conversations**, **Info**, **Git**, **Notes**, and **History**, with the card's relations in a read-only section before History; a folder project omits **Git**. Closing or reopening a tab or the drawer preserves its association and history.
+Opening a card shows its drawer. A Git-backed project presents **Conversations**, **Info**, **Git**, **Notes**, **Coordination plan**, **Entry gates**, and **History**; a folder project omits **Git**. The two coordination sections are read-only and appear for cards a plan names. Closing or reopening a tab or the drawer preserves its association and history.
 
 A task starts with no conversation. The Conversations section presents the host's agent-preset cards, and **+** opens the same choice for the first or another conversation. For a Git-backed task without a worktree, the first conversation waits until the worktree notice is resolved: create or attach a worktree and wait until it is ready, or choose to continue in the base project. See [Conversations](conversations.md).
 

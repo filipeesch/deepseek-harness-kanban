@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { Column, Task } from '../shared/types.js';
 import type { ScriptedControl, ScriptedTarget } from '../shared/scripted.js';
 import { SCRIPTED_HOLD_CODES, SCRIPTED_PHASES } from '../shared/scripted.js';
+import { coordinationHold } from './coordination-hold.js';
 import { PENDING_USER_WORK_KINDS } from './pending-user-work.js';
 import { PARAMETER_LIMITS, PARAMETER_NAME, scriptedDefinitionSchema } from './scripted-definition.js';
 import { parameterValuesProblem } from './scripted-parameters.js';
@@ -24,7 +25,7 @@ export const scriptedCaptureSchema = z.strictObject({
 });
 /** Bounded hold facts: at most three background items with bounded labels and unique pending kinds. */
 export const scriptedHoldSchema = z.strictObject({
-  code: z.enum(SCRIPTED_HOLD_CODES), at: timestamp,
+  code: z.enum(SCRIPTED_HOLD_CODES), at: timestamp, coordination: coordinationHold.optional(),
   background: z.array(z.strictObject({ kind: z.enum(['job', 'schedule']), id: z.string().min(1).max(128).optional(), label: z.string().min(1).max(200) })).max(3).optional(),
   pending: z.array(z.enum(PENDING_USER_WORK_KINDS)).max(PENDING_USER_WORK_KINDS.length).optional(),
 });

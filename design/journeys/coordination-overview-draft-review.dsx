@@ -1,0 +1,14 @@
+<Journey id="coordination-overview-draft-review" start="coordination-overview-draft" breakpoint="desktop" theme="base">
+  <ExpectVisible target="overview-state" visible={true} />
+  <ExpectVisible target="overview-summary" visible={true} />
+  <Tap target="all-d" />
+  <ExpectVisible target="draft-d" visible={true} />
+  <Tap target="close-draft-d" />
+  <Tap target="all-b" />
+  <ExpectScreen screen="coordination-plan-draft" />
+  <ExpectVisible target="explore-context" visible={true} />
+  <ExpectVisible target="merge-context" visible={true} />
+  <Tap target="cp-close" />
+  <ExpectScreen screen="coordination-overview-draft" />
+  <ExpectVisible target="overview-all-title" visible={true} />
+</Journey>

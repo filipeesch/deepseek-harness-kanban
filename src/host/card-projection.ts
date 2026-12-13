@@ -1,7 +1,8 @@
-import type { Board, FirstExecutionOutcome, HubRelation, HubState, HubTask, Project } from '../shared/types.js';
+import type { Board, FirstExecutionOutcome, HubState, HubTask, Project } from '../shared/types.js';
 import type { TaskActivity } from '../domain/task-activity.js';
+import type { CoordinationHold } from '../shared/coordination.js';
+import { coordinationGatesOfTask } from '../domain/coordination-plan.js';
 import type { ConversationIndexEntry } from '../domain/conversation-role.js';
-import { EPIC_ROLLUP_LIMIT, epicChildren, otherEndpoint, relationReference, type RelationReference } from '../domain/card-relation.js';
 
 /**
  * The one place a card payload is shaped. Two shapes exist so a listing stays
@@ -18,17 +19,37 @@ export function plainCard(task: HubTask): Omit<HubTask, 'history' | 'scripted' |
   return rest;
 }
 
+/**
+ * What a card read says about coordination: only an actual retained request or a
+ * retained first execution is a hold, never a future rule.
+ */
+export interface CardCoordination {
+  held: boolean;
+  hold?: CoordinationHold;
+  /** The plan that retains this card's first execution, while it waits. */
+  deferredFirstExecution?: { planId: string; status: 'held' | 'started' | 'failed' };
+}
+
+export function cardCoordination(task: HubTask): CardCoordination {
+  const hold = task.pendingTransition?.coordination;
+  const deferred = task.deferredFirstStart;
+  return {
+    held: hold !== undefined,
+    ...(hold === undefined ? {} : { hold }),
+    ...(deferred === undefined || deferred.status !== 'held' ? {} : { deferredFirstExecution: { planId: deferred.planId, status: deferred.status } }),
+  };
+}
+
 export interface CompactCardInput {
   task: HubTask;
   hubId: string;
-  relations: readonly HubRelation[];
   activity: TaskActivity;
 }
 
 /**
- * The listing payload: no description and no attachments, with relation
- * references and activity. A listing stays cheap; a caller that needs the files
- * reads one card in detail.
+ * The listing payload: no description and no attachments, with its coordination
+ * hold and activity. A listing stays cheap; a caller that needs the files reads
+ * one card in detail.
  */
 export function compactCard(input: CompactCardInput): Record<string, unknown> {
   const { description: _description, attachments: _attachments, ...fields } = plainCard(input.task);
@@ -36,43 +57,20 @@ export function compactCard(input: CompactCardInput): Record<string, unknown> {
     ...fields,
     hubId: input.hubId,
     activity: input.activity,
-    relations: input.relations.map(relation => relationReference(relation, input.task.id)),
+    coordination: cardCoordination(input.task),
   };
-}
-
-/** One relation as a detail read reports it: the reference plus the other card. */
-export interface DetailRelation extends RelationReference {
-  otherTitle?: string;
-  otherColumnId?: string;
-}
-
-/** One direct child of an epic in the roll-up. */
-export interface EpicRollupChild {
-  id: string;
-  title: string;
-  columnId: string;
-  activity: TaskActivity;
-}
-
-/** The bounded roll-up of a card's direct children. */
-export interface EpicRollup {
-  children: EpicRollupChild[];
-  total: number;
-  truncated: boolean;
 }
 
 export interface DetailCardInput {
   task: HubTask;
+  hub: HubState;
   hubId: string;
   hubName: string;
   project: Project;
   board: Board;
-  relations: readonly HubRelation[];
   activity: TaskActivity;
-  relationDetails: readonly DetailRelation[];
   /** The creation-triggered start outcome; absent means none applies. */
   firstExecution?: FirstExecutionOutcome;
-  epicRollup?: EpicRollup;
   /** One entry per attachment, each naming the path an agent can read. */
   attachmentDetails?: readonly DetailAttachment[];
   /**
@@ -90,7 +88,7 @@ export interface DetailAttachment {
   path: string;
 }
 
-/** The detail payload: the compact card plus its context, description, and relations. */
+/** The detail payload: the compact card plus its context, description, and entry gates. */
 export function detailCard(input: DetailCardInput): Record<string, unknown> {
   return {
     ...compactCard(input),
@@ -98,30 +96,9 @@ export function detailCard(input: DetailCardInput): Record<string, unknown> {
     project: input.project,
     board: { id: input.board.id, name: input.board.name },
     hub: { id: input.hubId, name: input.hubName },
-    relations: input.relationDetails,
     firstExecution: input.firstExecution ?? { status: 'not-applicable' },
     attachments: input.attachmentDetails ?? [],
+    entryGates: coordinationGatesOfTask(input.hub, input.board, input.task.id),
     conversations: input.conversations ?? [],
-    ...(input.epicRollup === undefined ? {} : { epicRollup: input.epicRollup }),
   };
-}
-
-/** The relations of one card with the other endpoint's title and stage, when it exists. */
-export function detailRelations(hub: HubState, relations: readonly HubRelation[], taskId: string): DetailRelation[] {
-  return relations.map(relation => {
-    const reference = relationReference(relation, taskId);
-    const other = hub.tasks.find(task => task.id === reference.otherTaskId);
-    return other === undefined
-      ? reference
-      : { ...reference, otherTitle: other.title, otherColumnId: other.columnId };
-  });
-}
-
-/** The direct children of one epic, bounded, with the total and the truncation signal. */
-export function directChildren(hub: HubState, taskId: string, limit = EPIC_ROLLUP_LIMIT): { tasks: HubTask[]; total: number; truncated: boolean } {
-  const children = epicChildren(hub, taskId);
-  const tasks = children
-    .map(relation => hub.tasks.find(task => task.id === otherEndpoint(relation, taskId)))
-    .filter((task): task is HubTask => task !== undefined);
-  return { tasks: tasks.slice(0, limit), total: tasks.length, truncated: tasks.length > limit };
 }
