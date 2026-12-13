@@ -299,10 +299,30 @@ export function createNativePorts(ctx: Context, options: NativePortsOptions = {}
   const sessions: SessionPort = {
     async create(projectPath, workspaceId, admit) {
       const cwd = await directoryPath(projectPath);
-      await admit?.();
       // Omitting sessionId is essential: explicit IDs can reuse blank conversations.
-      const created = await ctx.sessionController.create(workspaceId ? { workspaceId: workspaceId as never } : { cwd });
-      return created.sessionId;
+      if (admit === undefined || workspaceId === undefined) {
+        await admit?.();
+        const created = await ctx.sessionController.create(workspaceId ? { workspaceId: workspaceId as never } : { cwd });
+        return created.sessionId;
+      }
+      // The combined host create call attaches membership after an awaited allocation.
+      // Split those public operations for guarded callers, using the workspace cwd
+      // but never returning the provisional session until it has joined that workspace.
+      const workspace = ctx.workspaceRegistry.get(workspaceId as never);
+      invariant(workspace, 'WORKSPACE_UNAVAILABLE', 'The target workspace is no longer registered.');
+      await admit();
+      const created = await ctx.sessionController.create({ cwd: workspace.path });
+      try {
+        await admit();
+        invariant(ctx.workspaceRegistry.get(workspaceId as never) === workspace,
+          'WORKSPACE_UNAVAILABLE', 'The target workspace changed during conversation creation.');
+        await workspace.attachSession(created.sessionId);
+        return created.sessionId;
+      } catch (error) {
+        try { await sessions.archive(created.sessionId); }
+        catch (cleanupError) { ctx.logger.warn('Could not archive an incomplete task conversation: %s', cleanupError); }
+        throw error;
+      }
     },
     async directory(id) {
       const live = ctx.sessions.get(SessionId(id));

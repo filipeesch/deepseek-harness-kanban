@@ -89,6 +89,7 @@ function fixture() {
   const archiveSession = vi.fn<Context['workspaceRegistry']['archiveSession']>().mockResolvedValue(undefined);
   type TestWorkspaceRecord = {
     id: string; path: string; title: string; sessionIds: string[]; hidden: boolean;
+    attachSession: (id: string) => Promise<void>;
     setTitle: (title: string) => Promise<void>;
     setHidden: (hidden: boolean) => Promise<void>;
   };
@@ -97,6 +98,7 @@ function fixture() {
   const makeWorkspace = (path: string, title: string, hidden = false): TestWorkspaceRecord => {
     const value: TestWorkspaceRecord = {
       id: 'workspace-' + (++workspaceCount), path, title, sessionIds: [], hidden,
+      attachSession: vi.fn(async id => { value.sessionIds.push(id); }),
       setTitle: async next => { value.title = next; },
       setHidden: async next => { value.hidden = next; },
     };
@@ -156,6 +158,30 @@ describe('native conversations', () => {
     expect(f.prompt).not.toHaveBeenCalled();
     await expect(f.sessions.create(join(root, 'missing'))).rejects.toThrow();
   });
+  it.each([true, false])('checks access between allocation and native workspace attachment (authorized: %s)', async retained => {
+    const f = fixture();
+    const workspace = f.makeWorkspace(root, 'Project');
+    f.workspaceByPath.set(root, workspace);
+    let permitted = true;
+    f.create.mockImplementationOnce(async () => {
+      permitted = retained;
+      return { sessionId: SessionId('a') };
+    });
+    const create = f.sessions.create(root, workspace.id, async () => {
+      if (!permitted) throw new Error('Permission revoked');
+    });
+    if (retained) {
+      await expect(create).resolves.toBe('a');
+      expect(workspace.attachSession).toHaveBeenCalledExactlyOnceWith('a');
+      expect(f.archiveSession).not.toHaveBeenCalled();
+    } else {
+      await expect(create).rejects.toThrow('Permission revoked');
+      expect(workspace.attachSession).not.toHaveBeenCalled();
+      expect(f.archiveSession).toHaveBeenCalledWith('a');
+    }
+    expect(f.create).toHaveBeenCalledExactlyOnceWith({ cwd: root });
+  });
+
   it('reports ownership from the exact directory when the cached list hint says outside', async () => {
     const f = fixture();
     const cold = SessionId('cold');

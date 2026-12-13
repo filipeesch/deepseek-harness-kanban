@@ -1916,16 +1916,22 @@ export class KanbanApp {
   await options.admit?.();
   const id=await this.sessions.create(projectDirectory,workspaceId,options.admit);
   try{
+   await options.admit?.();
    if(before.effectiveCwd!==projectDirectory)await this.sessions.setDirectory(id,before.effectiveCwd);
    const agent=options.agent;
    // The conversation's name is its tab title, set before it can be read: the agent's
    // for a specialist, the authored main agent's for the main conversation.
    const title=agent===undefined?authoredMainAgent(located.board.workflow)?.name:agent.name;
-   if(title!==undefined&&this.sessions.title!==undefined){try{await this.sessions.title(id,title);}catch(error){this.options.report?.(error);}}
+   if(title!==undefined&&this.sessions.title!==undefined){
+    await options.admit?.();
+    try{await this.sessions.title(id,title);}catch(error){this.options.report?.(error);}
+   }
    // The preset recomposes the Agent, so it is selected before the model, which is a
    // per-session selection applied afterwards.
+   await options.admit?.();
    const preset=agent===undefined?await this.applyBoardDefaultPreset(located.board,id):await this.applyAgentPreset(agent,id);
-   const model=agent===undefined?await this.applyBoardDefaultModel(located.board,id):await this.applyAgentModel(located.board,agent,id);
+   await options.admit?.();
+   const model=agent===undefined?await this.applyBoardDefaultModel(located.board,id):await this.applyAgentModel(located.board,agent,id,options.admit);
    // The commit arbitrates ensure-first reuse: another path may have opened the main
    // conversation while this native session was being created. Only the persisted
    // winner is messaged; a speculative loser is archived, never persisted.
@@ -1974,7 +1980,7 @@ export class KanbanApp {
   * route, then the deployment default. The fallback is recorded on the task so the card
   * and the stage instruction can report it.
   */
- private async applyAgentModel(board:Board,agent:WorkflowAgent,sessionId:string):Promise<ConversationModelOutcome|undefined>{
+ private async applyAgentModel(board:Board,agent:WorkflowAgent,sessionId:string,admit?:()=>Promise<void>):Promise<ConversationModelOutcome|undefined>{
   const models=this.options.models;
   if(models===undefined)return undefined;
   const mainModel=effectiveBoardModel(board.workflow);
@@ -1984,6 +1990,7 @@ export class KanbanApp {
    const primary=await models.apply(sessionId,requested);
    if(primary.applied)return {requested,applied:true};
    if(agent.model!==undefined&&mainModel!==undefined){
+    await admit?.();
     const fallback=await models.apply(sessionId,mainModel);
     if(fallback.applied)return {requested,applied:false,reason:primary.reason,inUse:mainModel};
    }
@@ -2037,7 +2044,9 @@ export class KanbanApp {
     const availability=await this.options.presets?.checkAvailability?.(agent.preset);
     if(availability?.applied!==true)throw new KanbanError('AGENT_PRESET_UNAVAILABLE','Verify that the specialist preset is available on this host before sending.',{agent:agent.id,preset:agent.preset,reason:availability?.reason??'unsupported'});
    }
-   const createdForMessage=options.forMessage===true?await this.prepareMessageWorktree(located,options.admit):undefined;
+   // The standalone path prepares a cold target like a main message. Card senders
+   // retain the earlier specialist behavior: Ask permits base, Always creates a checkout.
+   const createdForMessage=options.forMessage===true&&options.admit!==undefined?await this.prepareMessageWorktree(located,options.admit):undefined;
    const created=await this.createConversationNow(taskId,{allowUndecided:true,agent,...(options.admit===undefined?{}:{admit:options.admit}),...(columnId===undefined?{}:{columnId}),...(options.outsideLane===true?{outsideLane:true}:{})});
    const createdWorktree=createdForMessage??created.createdWorktree;
    return {sessionId:created.sessionId,createdConversation:true,...(createdWorktree===undefined?{}:{createdWorktree})};

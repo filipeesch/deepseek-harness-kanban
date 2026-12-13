@@ -140,6 +140,29 @@ describe('message conversation preparation', () => {
     expect(f.store.requireProject(project.id).workspaceId).toBeUndefined();
   });
 
+  it('stops specialist setup when authorization is revoked during session allocation', async () => {
+    const f = await setup();
+    const projectPath = path.join(f.root, 'folder');
+    await mkdir(projectPath, { recursive: true });
+    const project = await f.store.saveProject({ name: 'Folder', projectPath });
+    await f.store.saveBoardWorkflow(f.board.id, f.board.workflowYaml + '\nagents:\n  - id: reviewer\n    name: Reviewer\n');
+    const task = await f.app.createTask({ projectId: project.id, title: TITLE, description: '' });
+    const create = f.sessions.create.bind(f.sessions);
+    let hasAccess = true;
+    f.sessions.create = async (...args) => {
+      const id = await create(...args);
+      hasAccess = false;
+      return id;
+    };
+    const title = vi.spyOn(f.sessions, 'title');
+    await expect(f.app.prepareAgentMessageConversation(task.id, 'reviewer', async () => {
+      if (!hasAccess) throw new KanbanError('CONVERSATION_ACCESS_DENIED', 'Permission revoked during allocation.');
+    })).rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+    expect(title).not.toHaveBeenCalled();
+    expect(f.store.requireTask(task.id).sessionIds).toEqual([]);
+    expect(f.sessions.archived).toEqual(['session-1']);
+  });
+
   it('does not bind a specialist removed while its native session is being created', async () => {
     const f = await setup();
     const boardId = f.board.id;
@@ -166,7 +189,7 @@ describe('message conversation preparation', () => {
     const f = await setup();
     const base = f.store.requireBoard(f.board.id).workflowYaml;
     await f.store.saveBoardWorkflow(f.board.id, base + '\nagents:\n  - id: reviewer\n    name: Reviewer\n');
-    // Ask with no prior base choice uses the same default worktree as main messages.
+    // On Ask, cold standalone sends use the default checkout; card specialist sends retain the base path.
     const task = await f.app.createTask({ projectId: f.project.id, title: TITLE, description: '' });
     if (origin === 'same-card') await f.store.addSession(task.id, 'sender');
     if (origin === 'peer') {
@@ -193,9 +216,10 @@ describe('message conversation preparation', () => {
     const specialist = current.sessionIds.find(id => current.sessionRoles?.[id]?.agent === 'reviewer');
     expect(specialist).toBeDefined();
     expect(result).toMatchObject({ delivered: true, createdConversation: true, target: { sessionId: specialist } });
-    if (origin === 'same-card') {
+    if (origin !== 'standalone') {
       expect(result.createdWorktree).toBeUndefined();
       expect(f.git.created).toBe(0);
+      expect(f.sessions.dirs.get(specialist!)).toBe(f.projectPath);
     } else {
       expect(result.createdWorktree).toEqual({ path: current.worktree!.path, branch: current.worktree!.branch });
       expect(f.git.created).toBe(1);
