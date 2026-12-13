@@ -12,7 +12,7 @@
 
 ## 3. Deliver ordinary messages from verified standalone chats
 
-- [x] 3.1 Extend the existing scoped task-message service and immutable sender record. Test one delivery across repeated calls, including a target that needs preparation; assert the addressed specialist or main session is correct. Test explicit addressing, no destination stage for standalone sends, and refusal before preparation or messaging on an unauthorized target. Re-run same-task, same-Hub peer, destination-stage handoff, and descendant-refusal cases.
+- [x] 3.1 Extend the existing scoped task-message service and immutable sender record. Test one delivery across repeated calls, including a target that needs preparation; assert the addressed specialist or main session is correct. Test explicit addressing, no destination stage for standalone sends, refusal before preparation when initially unauthorized, and no delivery when access is revoked before native message admission. Re-run same-task, same-Hub peer, destination-stage handoff, and descendant-refusal cases.
 - [x] 3.2 Render and read the actual standalone sender through the existing context row and transcript projection. Verify old records continue to render, current card senders keep existing identities, and standalone senders have no fictional card or reply address. Update the tool descriptions, the Architect guidance, and the owning conversation and task-messaging guides; verify ordinary messages retain native wake-on-message behavior.
 
 ## 4. Review and commit a coordinated batch
@@ -32,5 +32,7 @@
 - [x] 6.2 Run the affected browser, host, preset, and release gates including `pnpm run check`, the changed native-context browser checks, and OpenSpec change validation. Report strict-mode warnings separately from structural validation errors. Keep acceptance evidence and UI captures in ignored `.verification/` or Git history, never in the tracked tree. Apply the repository's version rule for the changed installed artifact.
 
 ## Workflow follow-up
+
+- Owner-approved deferral: revalidate authorization inside the native DSH workspace registration queue when the host exposes a supported hook. This release retains the pre-registration and pre-delivery checks; an already-submitted registration may complete after access is revoked. Do not treat the deferred queue-time check as passed.
 
 - Obtain independent Code Review before archive and merge; preserve the normal release gates and do not imply a separate UX design was approved.
