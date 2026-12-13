@@ -685,7 +685,7 @@ export class BoardAdministration {
       // Validate every member from the one snapshot before any write. The reusable
       // review keeps script authorization, card references, and warnings identical to
       // a single-board save, so a coordinated write is not a weaker one.
-      const reviewed: Array<{ entry: SaveWorkflowBatchEntry; baseSha256: string; name: string; previousPresetMode: 'operator' | 'host' | undefined; report: WorkflowWriteReport }> = [];
+      const reviewed: Array<{ entry: SaveWorkflowBatchEntry; baseSha256: string; previous: string; name: string; previousPresetMode: 'operator' | 'host' | undefined; report: WorkflowWriteReport }> = [];
       for (const entry of input.entries) {
         const board = hub.boards.find(value => value.id === entry.boardId);
         if (board === undefined) throw new KanbanError('BOARD_NOT_FOUND', 'Board does not exist in this Hub.', { boardId: entry.boardId });
@@ -697,7 +697,7 @@ export class BoardAdministration {
         if (workflow === null) throw new KanbanError('INVALID_WORKFLOW', 'Board "' + board.name + '" has an unreadable candidate; nothing was saved.', { boardId: entry.boardId });
         const orphaned = orphanedStageReferences(workflow, this.cardsOf(hub, entry.boardId));
         if (orphaned.length > 0) throw new KanbanError('WORKFLOW_ORPHAN_COLUMNS', 'Board "' + board.name + '" would orphan existing task columns: ' + orphaned.join(', ') + '.', { boardId: entry.boardId });
-        reviewed.push({ entry, baseSha256: this.digestOf(board.workflowYaml), name: board.name, previousPresetMode: board.defaultPresetMode, report });
+        reviewed.push({ entry, baseSha256: this.digestOf(board.workflowYaml), previous: board.workflowYaml, name: board.name, previousPresetMode: board.defaultPresetMode, report });
       }
       const deps = this.deps();
       await this.options.hubs.hub(input.hubId).transact(draft => {
@@ -709,7 +709,7 @@ export class BoardAdministration {
       const entries: WorkflowBatchWriteEntry[] = [];
       for (const member of reviewed) {
         const board = this.requireBoard(input.hubId, member.entry.boardId);
-        await this.noteRevision(input.hubId, member.entry.boardId, null, member.entry.candidate, member.previousPresetMode, board.defaultPresetMode, { actor: input.actor ?? { kind: 'operator' }, origin: input.origin ?? 'editor' });
+        await this.noteRevision(input.hubId, member.entry.boardId, member.previous, member.entry.candidate, member.previousPresetMode, board.defaultPresetMode, { actor: input.actor ?? { kind: 'operator' }, origin: input.origin ?? 'editor' });
         await this.workflowWritten(input.hubId, member.entry.boardId);
         entries.push({
           boardId: member.entry.boardId, name: member.name, sha256: member.entry.sha256, baseSha256: member.baseSha256,
