@@ -3,6 +3,7 @@ import path from 'node:path';
 import { mkdir } from 'node:fs/promises';
 import { KanbanError } from '../../src/shared/errors.js';
 import { InterCardMessaging } from '../../src/host/inter-card-messaging.js';
+import { createTaskMessageDelivery } from '../../src/host/task-message-delivery.js';
 import { fixture, taskWithConversation } from './helpers.js';
 
 let active: Array<Awaited<ReturnType<typeof fixture>>> = [];
@@ -43,6 +44,33 @@ describe('message conversation preparation', () => {
     expect(f.sessions.dirs.size).toBe(0);
     expect(f.git.created).toBe(0);
     expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it.each(['git', 'folder'] as const)('does not deliver to a prepared %s target when access is revoked during native resolution', async kind => {
+    const f = await setup();
+    const projectPath = path.join(f.root, 'folder');
+    await mkdir(projectPath, { recursive: true });
+    const project = kind === 'git' ? f.project : await f.store.saveProject({ name: 'Folder', projectPath });
+    const task = await f.app.createTask({ projectId: project.id, title: TITLE, description: '' });
+    let hasAccess = true;
+    const steer = vi.fn();
+    const delivery = createTaskMessageDelivery({
+      resolveAgent: async id => {
+        expect(f.store.requireTask(task.id).sessionIds).toEqual([id]);
+        hasAccess = false;
+        return { id } as never;
+      },
+      pending: () => false, events: async () => [], steer,
+    });
+    const service = new InterCardMessaging({
+      locateBySession: () => undefined, locate: id => f.app.locator.byTask(id),
+      prepare: (id, admit) => f.app.prepareMessageConversation(id, admit),
+      agentConversation: (id, agent, admit) => f.app.conversationForAgent(id, agent, admit),
+      hold: async () => {}, delivery,
+    });
+    await expect(service.send({ senderSessionId: 'standalone', standalone: { hubId: f.app.locator.byTask(task.id)!.hubId, hubName: 'Hub' }, targetTaskId: task.id, body: 'Hello', callId: 'revoked-at-resolution', reauthorize: async () => hasAccess }))
+      .rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+    expect(steer).not.toHaveBeenCalled();
   });
 
   it('creates the default worktree and then the first conversation', async () => {

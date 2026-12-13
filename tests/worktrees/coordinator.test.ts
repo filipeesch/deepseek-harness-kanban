@@ -273,7 +273,7 @@ describe('WorktreeCoordinator', () => {
 
   it('retains task metadata when final cleanup persistence fails after native archives', async () => {
     const f = await setup(); await create(f); const transact = f.store.transact.bind(f.store); let fail = true;
-    f.store.transact = change => transact(draft => { change(draft); if (draft.tasks.length === 0 && fail) { fail = false; throw new KanbanError('STORAGE_FAILED', 'Injected final write failure.'); } });
+    f.store.transact = change => transact(async draft => { await change(draft); if (draft.tasks.length === 0 && fail) { fail = false; throw new KanbanError('STORAGE_FAILED', 'Injected final write failure.'); } });
     await expect(f.coordinator.request('task', { kind: 'delete', discardChanges: false })).rejects.toMatchObject({ code: 'STORAGE_FAILED' });
     const pending = f.store.snapshot().tasks[0]!; expect(pending.operation?.archivedSessionIds).toEqual(['a', 'b']); expect(f.store.snapshot().notes).toHaveLength(1);
     await f.coordinator.retry('task'); expect(f.store.snapshot().tasks).toEqual([]); expect(f.sessions.archiveCalls).toEqual(['a', 'b']);
@@ -399,7 +399,7 @@ describe('WorktreeCoordinator', () => {
 
   it('CR03 does not invoke Git if persisting the absent-target proof fails', async () => {
     const f = await setup(); const transact = f.store.transact.bind(f.store); let fail = true;
-    f.store.transact = change => transact(draft => { change(draft); if (fail && draft.tasks[0]!.operation?.createAttempt) { fail = false; throw new KanbanError('STORAGE_FAILED', 'Cannot persist create intent.'); } });
+    f.store.transact = change => transact(async draft => { await change(draft); if (fail && draft.tasks[0]!.operation?.createAttempt) { fail = false; throw new KanbanError('STORAGE_FAILED', 'Cannot persist create intent.'); } });
     await expect(create(f)).rejects.toMatchObject({ code: 'STORAGE_FAILED' });
     expect(adds(f.executor)).toBe(0); expect(f.store.snapshot().tasks[0]!.operation!.createAttempt).toBeUndefined();
     await f.coordinator.retry('task'); expect(adds(f.executor)).toBe(1);
@@ -407,7 +407,7 @@ describe('WorktreeCoordinator', () => {
 
   it('CR03 recovers actual Git creation after binding storage failure across a serialized restart', async () => {
     const f = await setup(); const transact = f.store.transact.bind(f.store); let fail = true;
-    f.store.transact = change => transact(draft => { change(draft); if (fail && draft.tasks[0]!.worktree && draft.tasks[0]!.operation?.gitCompleted) { fail = false; throw new KanbanError('STORAGE_FAILED', 'Git success was not acknowledged.'); } });
+    f.store.transact = change => transact(async draft => { await change(draft); if (fail && draft.tasks[0]!.worktree && draft.tasks[0]!.operation?.gitCompleted) { fail = false; throw new KanbanError('STORAGE_FAILED', 'Git success was not acknowledged.'); } });
     await expect(create(f)).rejects.toMatchObject({ code: 'STORAGE_FAILED' });
     const serialized = JSON.stringify(f.store.snapshot());
     expect(f.store.snapshot().tasks[0]!.operation!.createAttempt?.absentBefore).toBe(true);
@@ -485,7 +485,7 @@ describe('WorktreeCoordinator', () => {
   it('recovers a real existing local branch after acknowledgment storage failure without detaching or recreating', async () => {
     const f = await setup(); await gitOk(f.project.gitRootPath, ['branch', 'feature']); await gitOk(f.project.gitRootPath, ['tag', 'feature']);
     const transact = f.store.transact.bind(f.store); let fail = true;
-    f.store.transact = change => transact(draft => { change(draft); if (fail && draft.tasks[0]!.worktree && draft.tasks[0]!.operation?.gitCompleted) { fail = false; throw new KanbanError('STORAGE_FAILED', 'Lost local-branch acknowledgment.'); } });
+    f.store.transact = change => transact(async draft => { await change(draft); if (fail && draft.tasks[0]!.worktree && draft.tasks[0]!.operation?.gitCompleted) { fail = false; throw new KanbanError('STORAGE_FAILED', 'Lost local-branch acknowledgment.'); } });
     await expect(f.coordinator.request('task', { kind: 'create', mode: 'existing', path: f.tree, branchName: 'feature' })).rejects.toMatchObject({ code: 'STORAGE_FAILED' });
     expect((await gitOk(f.tree, ['symbolic-ref', '--quiet', 'HEAD'])).trim()).toBe('refs/heads/feature');
     await f.coordinator.retry('task');
@@ -573,7 +573,7 @@ describe('WorktreeCoordinator', () => {
     const coordinator = new WorktreeCoordinator(f.store, f.sessions, port);
     await expect(coordinator.request('task', { kind: 'create', mode: 'new', path: f.tree, branchName: 'feature' })).rejects.toMatchObject({ code: 'AFTER_GIT' });
     const before = f.store.snapshot().tasks[0]!.operation; const transact = f.store.transact.bind(f.store); let fail = true;
-    f.store.transact = change => transact(draft => { change(draft); if (fail && draft.tasks[0]!.unclaimedWorktrees?.length) { fail = false; throw new KanbanError('STORAGE_FAILED', 'Cannot record unclaimed checkout.'); } });
+    f.store.transact = change => transact(async draft => { await change(draft); if (fail && draft.tasks[0]!.unclaimedWorktrees?.length) { fail = false; throw new KanbanError('STORAGE_FAILED', 'Cannot record unclaimed checkout.'); } });
     await expect(coordinator.returnToBase('task')).rejects.toMatchObject({ code: 'STORAGE_FAILED' });
     expect(f.store.snapshot().tasks[0]!.operation).toEqual(before); expect(f.store.snapshot().tasks[0]!.unclaimedWorktrees).toBeUndefined(); expect(f.sessions.setCalls).toEqual([]);
     await coordinator.returnToBase('task'); expect(f.store.snapshot().tasks[0]!.operation).toBeNull(); expect(f.store.snapshot().tasks[0]!.unclaimedWorktrees?.[0]?.path).toBe(f.tree);

@@ -67,8 +67,8 @@ export class MemoryStore {
   constructor(public state: HubState) {}
   worktreeBasePath(): string | undefined { return this.basePath; }
   snapshot(): HubState { return structuredClone(this.state); }
-  transact(change: (draft: HubState) => void): Promise<void> {
-    const result = this.chain.then(() => { const next = this.snapshot(); change(next); next.revision++; this.state = next; });
+  transact(change: (draft: HubState) => void | Promise<void>): Promise<void> {
+    const result = this.chain.then(async () => { const next = this.snapshot(); await change(next); next.revision++; this.state = next; });
     this.chain = result.catch(() => {});
     return result;
   }
@@ -81,16 +81,11 @@ export class MemoryStore {
     return { hubId: state.id, hub: state, task, project };
   }
   transactTask<T>(_taskId: string, change: (draft: HubState) => T | Promise<T>, beforeCommit?: () => void): Promise<T> {
-    const result = this.chain.then(async () => {
-      const next = this.snapshot();
-      const value = await change(next);
+    let value!: T;
+    return this.transact(async draft => {
+      value = await change(draft);
       beforeCommit?.();
-      next.revision++;
-      this.state = next;
-      return value;
-    });
-    this.chain = result.catch(() => {});
-    return result;
+    }).then(() => value);
   }
   allTasks() { return this.snapshot().tasks; }
   worktreeBindings() {

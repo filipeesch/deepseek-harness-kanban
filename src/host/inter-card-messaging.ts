@@ -207,20 +207,14 @@ export class InterCardMessaging {
       await checkAuthority();
       return this.standaloneResult(target, previous, requestId);
     }
-    // On a cold target, authorization is admitted immediately before the first
-    // irreversible preparation effect. Subsequent workspace changes affect future
-    // calls, not the already admitted worktree/session creation. An open target
-    // needs no preparation and is authorized at the final native steer instead.
-    let admitted = false;
-    const admit = async (): Promise<void> => {
-      if (admitted) return;
-      await checkAuthority();
-      admitted = true;
-    };
-    const verify = async (): Promise<void> => {
-      if (!admitted) await checkAuthority();
-    };
+    // Authorize each preparation effect independently. An already authorized native
+    // operation may finish after revocation, but it never grants authority for the
+    // next effect, including the final steer after native resolution and dedupe.
+    const admit = checkAuthority;
+    const verify = checkAuthority;
     const assertCurrent = (sessionId: string): void => {
+      invariant(this.deps.locateBySession(input.senderSessionId) === undefined,
+        'CONVERSATION_ACCESS_DENIED', 'The sender no longer belongs to a standalone chat; nothing was sent.');
       const live = this.deps.locate(target.task.id);
       invariant(live !== undefined && live.hubId === standalone.hubId, 'CONVERSATION_ACCESS_DENIED', 'The target task left the Hub before delivery; nothing was sent.');
       invariant(live.task.sessionIds.includes(sessionId) && !live.task.closedSessionIds.includes(sessionId), 'CONVERSATION_ACCESS_DENIED', 'The addressed conversation is no longer open in the target task; nothing was sent.');

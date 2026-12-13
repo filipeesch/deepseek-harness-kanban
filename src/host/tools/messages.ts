@@ -42,7 +42,12 @@ export function messageTools(messaging: InterCardMessaging, standalone?: Standal
           ...(args.agent === undefined ? {} : { agent: args.agent }),
           ...(args.deliver_at === undefined ? {} : { deliverAt: args.deliver_at }),
           ...(verified === undefined ? {} : { standalone: verified }),
-          ...(verified === undefined ? {} : { reauthorize: async () => (await standalone!.authorize(senderSessionId, args.task_id!.trim())) !== undefined }),
+          ...(verified === undefined ? {} : { reauthorize: async () => {
+             exec.signal.throwIfAborted();
+             const current = await standalone!.authorize(senderSessionId, args.task_id!.trim());
+             exec.signal.throwIfAborted();
+             return current?.hubId === verified!.hubId;
+           } }),
           body: args.message,
           callId: String(exec.callId),
         });
