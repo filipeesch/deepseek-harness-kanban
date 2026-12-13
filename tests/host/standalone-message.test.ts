@@ -39,7 +39,7 @@ function fixture(input: { targetHubId?: string; targetOpen?: string[] } = {}) {
   });
   const authorize = vi.fn(async (_caller: string, targetId: string) => targetId === 'target' ? { hubId: 'hub', hubName: 'Hub' } : undefined);
   const executable = vi.fn<StandaloneMessageAccess['executable']>(() => send);
-  const access: StandaloneMessageAccess = { hasTask: () => false, authorize, executable };
+  const access: StandaloneMessageAccess = { hasTask: () => false, authorize, executable, currentHub: (_caller, target) => target === 'target' ? 'hub' : undefined };
   const send = tool(messageTools(service, access), 'send_task_message');
   return { send, delivery, prepare, authorize, executable };
 }
@@ -87,6 +87,41 @@ describe('send_task_message from a standalone DSH chat', () => {
       reauthorize: vi.fn<() => Promise<boolean>>().mockResolvedValueOnce(true).mockResolvedValueOnce(false),
     })).rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
     expect(delivery.deliver).toHaveBeenCalledTimes(1);
+    expect(steer).not.toHaveBeenCalled();
+  });
+
+  it('refuses a sender whose workspace affiliation changes after the awaited delivery guard', async () => {
+    const target = fakeLocatedTask({ taskId: 'target', title: 'Target', open: ['target-session'] });
+    const steer = vi.fn();
+    let inDelivery = false;
+    let hub: string | undefined = 'hub';
+    const service = new InterCardMessaging({
+      locateBySession: () => undefined,
+      locate: id => id === 'target' ? target : undefined,
+      prepare: async () => { throw new Error('Already open'); },
+      hold: async () => {},
+      agentConversation: async () => { throw new Error('Not a specialist'); },
+      delivery: createTaskMessageDelivery({
+        resolveAgent: async id => ({ id }) as never,
+        pending: () => false,
+        events: async () => { inDelivery = true; return []; },
+        steer,
+      }),
+    });
+    const send = tool(messageTools(service, {
+      hasTask: () => false,
+      executable: () => send,
+      authorize: async () => ({ hubId: 'hub', hubName: 'Hub' }),
+      currentHub: () => {
+        // Publish revocation after the asynchronous verification reads the grant,
+        // but before native delivery resumes to perform its synchronous check.
+        if (inDelivery) queueMicrotask(() => { hub = undefined; });
+        return hub;
+      },
+    }), 'send_task_message');
+    await expect(send.execute({ task_id: 'target', message: 'Hello' }, execution('standalone-session')))
+      .rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED', message: 'This standalone conversation no longer has access to the target Hub.' });
+    expect(inDelivery).toBe(true);
     expect(steer).not.toHaveBeenCalled();
   });
 
@@ -150,7 +185,7 @@ describe('send_task_message from a standalone DSH chat', () => {
       agentConversation: vi.fn(async () => 'agent-session'),
       delivery,
     });
-    const access: StandaloneMessageAccess = { hasTask: () => true, authorize: vi.fn(async () => undefined), executable: () => undefined };
+    const access: StandaloneMessageAccess = { hasTask: () => true, authorize: vi.fn(async () => undefined), executable: () => undefined, currentHub: () => undefined };
     const send = tool(messageTools(service, access), 'send_task_message');
     const value = await send.execute({ task_id: 'target', message: 'Hello' }, execution('task-session')) as { senderTaskId?: string };
     expect(value.senderTaskId).toBe('sender');

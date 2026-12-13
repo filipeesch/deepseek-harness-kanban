@@ -64,6 +64,8 @@ export interface SendTaskMessageInput {
   readonly reauthorize?: () => Promise<boolean>;
   /** Recheck the calling scope's live tool permission without yielding. */
   readonly assertToolAccess?: () => void;
+  /** Verify mutable workspace and Hub affiliation at the synchronous delivery boundary. */
+  readonly assertAffiliation?: () => void;
 }
 
 /**
@@ -196,6 +198,7 @@ export class InterCardMessaging {
         invariant(await input.reauthorize(), 'CONVERSATION_ACCESS_DENIED', 'The caller is no longer authorized for this target; nothing was sent.');
       }
       input.assertToolAccess?.();
+      input.assertAffiliation?.();
       invariant(this.deps.locateBySession(input.senderSessionId) === undefined && this.deps.locate(target.task.id)?.hubId === standalone.hubId,
         'CONVERSATION_ACCESS_DENIED', 'The sender or target scope changed; nothing was sent.');
     };
@@ -218,6 +221,7 @@ export class InterCardMessaging {
     const verify = checkAuthority;
     const assertCurrent = (sessionId: string): void => {
       input.assertToolAccess?.();
+      input.assertAffiliation?.();
       invariant(this.deps.locateBySession(input.senderSessionId) === undefined,
         'CONVERSATION_ACCESS_DENIED', 'The sender no longer belongs to a standalone chat; nothing was sent.');
       const live = this.deps.locate(target.task.id);

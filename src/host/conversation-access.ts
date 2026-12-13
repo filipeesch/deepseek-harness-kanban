@@ -72,6 +72,23 @@ export async function authorizeTranscript(
   return { hubId: target.hubId, taskId: target.taskId };
 }
 
+/** Check the mutable part of a standalone grant from facts read at admission.
+ * The caller's immutable lineage must already have been verified separately.
+ */
+export function standaloneAffiliation(
+  ports: Pick<ConversationAccessPorts, 'bySession' | 'byTask' | 'hubs'>,
+  workspaces: readonly HubSkillWorkspaceFacts[],
+  callerSessionId: string,
+  targetTaskId: string,
+): AuthorizedConversation | undefined {
+  const own = workspaces.filter(workspace => workspace.sessionIds.includes(callerSessionId));
+  if (own.length !== 1 || ports.bySession(callerSessionId) !== undefined) return undefined;
+  const target = ports.byTask?.(targetTaskId);
+  const hubs = ports.hubs().filter(hub => hub.projects.some(project => project.workspaceId === own[0]!.id));
+  if (target === undefined || hubs.length !== 1 || hubs[0]!.id !== target.hubId) return undefined;
+  return { hubId: target.hubId, taskId: targetTaskId };
+}
+
 /**
  * Authorize one ordinary message sent from a standalone chat to a task.
  *
@@ -92,12 +109,8 @@ export async function authorizeStandaloneSend(
   try {
     const origin = await ports.lineage(callerSessionId);
     if (origin === undefined || origin.origin === 'subagent') return undefined;
-    const own = (await ports.workspaces()).filter(workspace => workspace.sessionIds.includes(callerSessionId));
-    if (own.length !== 1 || ports.bySession(callerSessionId) !== undefined) return undefined;
-    const target = ports.byTask?.(targetTaskId);
-    const hubs = ports.hubs().filter(hub => hub.projects.some(project => project.workspaceId === own[0]!.id));
-    if (target === undefined || hubs.length !== 1 || hubs[0]!.id !== target.hubId) return undefined;
-    return { hubId: target.hubId, taskId: targetTaskId };
+    const workspaces = await ports.workspaces();
+    return standaloneAffiliation(ports, workspaces, callerSessionId, targetTaskId);
   } catch {
     return undefined;
   }

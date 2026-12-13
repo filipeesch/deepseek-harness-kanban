@@ -56,7 +56,7 @@ import { registerHeldMessageBatch } from './host/held-message-batch.js';
 import { createSessionHistory } from './host/session-history.js';
 import { HubTeamSkills } from './host/hub-skills/mount.js';
 import { resolveHubSkillScope, type HubSkillLineageFacts } from './host/hub-skill-scope.js';
-import { authorizeStandaloneSend, authorizeTranscript, type ConversationAccessPorts } from './host/conversation-access.js';
+import { authorizeStandaloneSend, authorizeTranscript, standaloneAffiliation, type ConversationAccessPorts } from './host/conversation-access.js';
 import { registerStageInstructionUpdate } from './host/stage-instruction-update.js';
 import { receivedMessageSender } from './host/task-message-provenance.js';
 import { createPersistedSessionReader } from './host/persisted-session-reader.js';
@@ -310,11 +310,12 @@ export async function apply(ctx:Context):Promise<void>{
  };
  // The verified Hub scope a passive read, a standalone send, and Hub skills share:
  // card ownership, explicit lineage, and native workspace membership, never a guess.
+ const conversationWorkspaces=()=>ctx.workspaceRegistry.list().map(workspace=>({id:String(workspace.id),sessionIds:workspace.sessionIds.map(String)}));
  const conversationAccess:ConversationAccessPorts={
   bySession:id=>{const located=app.locator.bySession(id);return located===undefined?undefined:{hubId:located.hubId,taskId:located.task.id};},
   byTask:id=>{const located=app.locator.byTask(id);return located===undefined?undefined:{hubId:located.hubId};},
   lineage:hubSkillLineage,
-  workspaces:async()=>ctx.workspaceRegistry.list().map(workspace=>({id:String(workspace.id),sessionIds:workspace.sessionIds.map(String)})),
+  workspaces:async()=>conversationWorkspaces(),
   hubs:()=>hubs.list().map(hub=>({id:hub.id,projects:hub.projects.map(project=>({...(project.workspaceId===undefined?{}:{workspaceId:project.workspaceId})}))})),
  };
  const hubSkills=new HubTeamSkills({
@@ -497,6 +498,7 @@ offTools=registerProductTools(ctx,app,taskMessages,{revisions,images:createWorkf
    },
   },
   standaloneMessages:{
+   currentHub:(caller,target)=>standaloneAffiliation(conversationAccess,conversationWorkspaces(),caller,target)?.hubId,
    executable:agent=>ctx.tools.executable('send_task_message',agent),
    hasTask:id=>app.locator.bySession(id)!==undefined,
    authorize:async(caller,target)=>{

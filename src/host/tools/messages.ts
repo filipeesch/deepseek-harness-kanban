@@ -9,6 +9,8 @@ export interface StandaloneMessageAccess {
   hasTask(sessionId: string): boolean;
   /** The currently executable definition in the calling agent's scope, not the global registry. */
   executable(agent: NonNullable<ToolRunContext['agent']>): ToolDefinition | undefined;
+  /** The caller’s live workspace affiliation, read without yielding. */
+  currentHub(callerSessionId: string, targetTaskId: string): string | undefined;
   /** The verified Hub of a standalone caller for one explicit target, or undefined. */
   authorize(callerSessionId: string, targetTaskId: string): Promise<{ readonly hubId: string; readonly hubName: string } | undefined>;
 }
@@ -53,6 +55,10 @@ export function messageTools(messaging: InterCardMessaging, standalone?: Standal
           ...(verified === undefined ? {} : { standalone: verified }),
           ...(verified === undefined ? {} : {
             assertToolAccess,
+            assertAffiliation: () => {
+              invariant(standalone!.currentHub(senderSessionId, args.task_id!.trim()) === verified!.hubId,
+                'CONVERSATION_ACCESS_DENIED', 'This standalone conversation no longer has access to the target Hub.');
+            },
             reauthorize: async () => {
               assertToolAccess();
               const current = await standalone!.authorize(senderSessionId, args.task_id!.trim());
