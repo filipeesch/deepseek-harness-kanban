@@ -375,6 +375,7 @@ export async function apply(ctx:Context):Promise<void>{
   prepare:(id,admit)=>app.prepareMessageConversation(id,admit),
   hold:(taskId,message)=>app.holdMessage(taskId,message),
   agentConversation:(taskId,agent,admit)=>app.conversationForAgent(taskId,agent,admit),
+  prepareAgent:(taskId,agent,admit)=>app.prepareAgentMessageConversation(taskId,agent,admit),
   currentAgentConversation:(taskId,agent)=>{const located=app.locator.byTask(taskId);if(located===undefined)return undefined;return located.task.sessionIds.find(id=>!located.task.closedSessionIds.includes(id)&&located.task.sessionRoles?.[id]?.agent===agent);},
   recordedDelivery:async(sessionIds,requestId)=>{
    for(const id of sessionIds){

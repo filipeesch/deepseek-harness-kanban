@@ -31,6 +31,8 @@ export interface InterCardMessagingDeps {
   hold(taskId: string, message: HeldMessageWrite): Promise<void>;
   /** The sending task's agent conversation, created with its preset and model when missing. */
   agentConversation(taskId: string, agent: string, admit?: () => Promise<void>): Promise<string>;
+  /** Specialist preparation with the resource receipt, when composed by the host. */
+  prepareAgent?(taskId: string, agent: string, admit: () => Promise<void>): Promise<TaskMessagePreparation>;
   /** The open conversation the addressed specialist would run now; the exact final recipient. */
   currentAgentConversation?(taskId: string, agent: string): string | undefined;
   delivery: TaskMessageDeliveryPort;
@@ -222,12 +224,12 @@ export class InterCardMessaging {
         : this.currentAgentRecipient(target.task.id, targetAgentId) === sessionId;
       invariant(recipient, 'CONVERSATION_ACCESS_DENIED', 'The target recipient changed before delivery; nothing was sent.');
     };
-    const prepared = targetAgentId === undefined && mainConversationId(target.task) === undefined
-      ? await this.deps.prepare(target.task.id, admit)
-      : undefined;
+    const prepared = targetAgentId === undefined
+      ? (mainConversationId(target.task) === undefined ? await this.deps.prepare(target.task.id, admit) : undefined)
+      : await this.deps.prepareAgent?.(target.task.id, targetAgentId, admit);
     const sessionId = targetAgentId === undefined
       ? mainConversationId(this.deps.locate(target.task.id)?.task ?? target.task) ?? prepared?.sessionId
-      : await this.deps.agentConversation(target.task.id, targetAgentId, admit);
+      : prepared?.sessionId ?? await this.deps.agentConversation(target.task.id, targetAgentId, admit);
     invariant(sessionId, 'CONVERSATION_UNAVAILABLE', 'The target conversation is no longer available.');
     const delivery: TaskMessageDelivery = { requestId, senderSessionId: input.senderSessionId, senderKind: 'standalone', text, summary, verify, assertCurrent: () => assertCurrent(sessionId) };
     const current = this.deps.locate(target.task.id);

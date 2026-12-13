@@ -199,7 +199,7 @@ export interface HostCommandPolicy {
  signal?: AbortSignal;
 }
 /** One created conversation and, when its board named defaults, how the model and preset fared. */
-export interface CreatedConversation { sessionId: string; model?: ConversationModelOutcome; preset?: ConversationPresetOutcome }
+export interface CreatedConversation { sessionId: string; model?: ConversationModelOutcome; preset?: ConversationPresetOutcome; createdWorktree?: TaskMessagePreparation['createdWorktree'] }
 export interface AppOptions { turnBoundary?:TurnBoundaryPort; history?: (sessionId:string)=>Promise<readonly unknown[]>; signal?:AbortSignal; report?:(error:unknown)=>void; /** Records each accepted workflow write; absent keeps no local history. */ revisions?:BoardRevisionPort; questionStore?:QuestionStore; questionDraftStore?:QuestionDraftStore; /** The durable revision attempts that bridge native queue admission; absent keeps only recorded requests. */ questionRevisionStore?:QuestionRevisionStore; probe?:ProjectProbe; /** Applies a board's default model to one conversation; absent means no board model is applied. */ models?:SessionModelPort; /** Applies a board's default agent preset to one conversation; absent means no board preset is applied. */ presets?:SessionPresetPort; /** The MCP servers this host reports for the board allowlist control; absent reports none. */ mcpServers?:()=>readonly string[]; /** Applies a board's MCP tool policy to one conversation agent; absent means no board policy is applied. */ tools?:{apply:(sessionId:string)=>Promise<void>}; /** Delivers one message held for a later stage; absent discards held messages instead. */ taskMessageDelivery?:TaskMessageDeliveryPort; /** The stage-entry batch admission this host composes; absent keeps the separate release path only. */ stageBatch?:{prepare:(taskId:string,columnId:string,sessionId:string,instructionId:string)=>Promise<'deliver'|'accepted'>;abandon:(taskId:string,columnId:string,sessionId:string)=>void}; /** What the running host reports about agent presets and models; absent skips availability warnings. */ agentAvailability?:()=>Promise<import('../domain/workflow-warnings.js').AgentAvailability|undefined>; sharing?:HubSharingService; sharingAuth?:GoogleDriveAuthCoordinator; localDrive?:GoogleDriveLocalDiscovery; scheduler?:SharingPollScheduler; teamFiles?:TeamFiles; /** Whether a retained checkout directory still exists; defaults to a filesystem check. */ retainedCheckoutExists?:(path:string)=>Promise<boolean>; /** How long to wait between retained-checkout existence checks. */ retainedCheckoutPruneIntervalMs?:number; /** The plugin-owned task attachment store; absent disables the task file surface. */ taskAttachments?:import('./task-attachments/store.js').TaskAttachmentStore; /** The answer-file store, in its own directory so a conversation identity cannot address task files. */ answerAttachments?:import('./task-attachments/store.js').TaskAttachmentStore; /** The filesystem-only lease reader every agent deletion must consult; absent only where no scripted execution storage exists. */ scriptedLease?:ScriptedLeasePort }
 /** Coordinates Hub-scoped commands while the host continues to own sessions and execution. */
 export class KanbanApp {
@@ -1590,7 +1590,8 @@ export class KanbanApp {
   });
  });}
  /** The sending task's agent conversation, created with its preset and model when missing. */
- conversationForAgent(taskId:string,agent:string,admit?:()=>Promise<void>):Promise<string>{return this.serial(()=>this.ensureAgentConversation(taskId,agent,undefined,admit===undefined?{}:{admit}));}
+ async conversationForAgent(taskId:string,agent:string,admit?:()=>Promise<void>):Promise<string>{return (await this.prepareAgentMessageConversation(taskId,agent,admit)).sessionId;}
+ prepareAgentMessageConversation(taskId:string,agent:string,admit?:()=>Promise<void>):Promise<TaskMessagePreparation>{return this.serial(()=>this.prepareAgentConversationNow(taskId,agent,undefined,admit===undefined?{}:{admit}));}
  private async prepareMessageConversationNow(taskId:string,admit?:()=>Promise<void>):Promise<TaskMessagePreparation>{
   const located=this.locatedTask(taskId);const existing=mainConversationId(located.task);
   if(existing!==undefined)return {sessionId:existing,createdConversation:false};
@@ -1896,11 +1897,13 @@ export class KanbanApp {
   // A project whose policy always creates a worktree resolves that choice itself, so an
   // explicit first conversation cannot silently run in the base project and strand the
   // task without the worktree its policy promises.
+  let createdWorktree:TaskMessagePreparation['createdWorktree'];
   if(worktreePolicy(project)==='always'&&before.sessionIds.length===0&&createsDefaultWorktree(before,project)){
    const defaults=await this.worktreeDefaultsFor(before);
    if(defaults.kind==='unavailable')throw new KanbanError(defaults.reason.code,defaults.reason.message,defaults.reason.details);
    await this.worktrees.request(taskId,{kind:'create',mode:'new',path:defaults.path,branchName:defaults.branchName,...(defaults.sourceBranch===undefined?{}:{sourceBranch:defaults.sourceBranch})},options.admit===undefined?{}:{admit:options.admit});
    located=this.locatedTask(taskId);before=located.task;
+   if(before.worktree!==null)createdWorktree={path:before.worktree.path,branch:before.worktree.branch};
   }
   const projectDirectory=requireProjectPath(project);
   await options.admit?.();
@@ -1935,7 +1938,7 @@ export class KanbanApp {
     return {sessionId:committed.winner};
    }
    await this.applyBoardToolPolicy(id);
-   return {...(preset===undefined?{}:{preset}),...(model===undefined?{}:{model}),sessionId:id};}
+   return {...(preset===undefined?{}:{preset}),...(model===undefined?{}:{model}),...(createdWorktree===undefined?{}:{createdWorktree}),sessionId:id};}
   catch(error){
    // A creation that failed after the session existed leaves no task reference: the
    // native conversation is archived and the id and binding are rolled back.
@@ -2014,15 +2017,19 @@ export class KanbanApp {
  }
  /** One agent's conversation, created with the agent's preset and model when missing. */
  private async ensureAgentConversation(taskId:string,agentId:string,columnId?:string,options:{outsideLane?:boolean;admit?:()=>Promise<void>}={}):Promise<string>{
+  return (await this.prepareAgentConversationNow(taskId,agentId,columnId,options)).sessionId;
+ }
+ private async prepareAgentConversationNow(taskId:string,agentId:string,columnId?:string,options:{outsideLane?:boolean;admit?:()=>Promise<void>}={}):Promise<TaskMessagePreparation>{
   const located=this.locatedTask(taskId);
   const open=agentConversationId(located.task,agentId);
-  if(open!==undefined)return open;
+  if(open!==undefined)return {sessionId:open,createdConversation:false};
   const closed=located.task.sessionIds.find(sessionId=>located.task.closedSessionIds.includes(sessionId)&&conversationAgent(located.task,sessionId)===agentId);
-  if(closed!==undefined){await this.hubs.hub(located.hubId).reopenSession(taskId,closed,options.admit);return closed;}
+  if(closed!==undefined){await this.hubs.hub(located.hubId).reopenSession(taskId,closed,options.admit);return {sessionId:closed,createdConversation:false};}
   const agent=agentFor(located.board.workflow,agentId);
   invariant(agent!==undefined,'AGENT_NOT_FOUND','The workflow does not declare that agent.');
   try{
-   return (await this.createConversationNow(taskId,{allowUndecided:true,agent,...(options.admit===undefined?{}:{admit:options.admit}),...(columnId===undefined?{}:{columnId}),...(options.outsideLane===true?{outsideLane:true}:{})})).sessionId;
+   const created=await this.createConversationNow(taskId,{allowUndecided:true,agent,...(options.admit===undefined?{}:{admit:options.admit}),...(columnId===undefined?{}:{columnId}),...(options.outsideLane===true?{outsideLane:true}:{})});
+   return {sessionId:created.sessionId,createdConversation:true,...(created.createdWorktree===undefined?{}:{createdWorktree:created.createdWorktree})};
   }catch(error){
    if(error instanceof KanbanError&&error.code==='AGENT_PRESET_UNAVAILABLE'&&columnId!==undefined)await this.recordAgentPresetHold(taskId,columnId,agent);
    throw error;
