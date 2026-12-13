@@ -354,3 +354,68 @@ describe('stage instruction composition', () => {
     expect(accepted).toBe(1);
   });
 });
+
+describe('coordination release settlement', () => {
+  const release = { id: 'release', planId: 'plan', gateId: 'gate', planRevision: 1, taskId: 'task', columnId: 'review', stageIdentity: 'review-key', entryId: 'entry', requestId: 'pending-1', paragraph: 'Frozen paragraph.', outcome: 'pending' as const, at: now };
+  function coordinated(classification: 'appended' | 'queued' | 'absent' | 'unverified') {
+    const value = task({ stageEntry: { id: 'entry', columnId: 'review', stageIdentity: 'review-key', enteredAt: now } });
+    const draft = { tasks: [value], coordination: { plans: [], entries: [], releases: [{ ...release }] } } as unknown as HubState;
+    const deps: StageInstructionDeps = {
+      locate: () => ({ hubId: 'hub', task: value, board: board(twoTargets()) }),
+      transact: async (_hubId, change) => { change(draft); },
+      resolveSession: async () => 's1',
+      assertExecutionContext: async () => {},
+      deliver: async () => {},
+      coordinationReleaseFor: () => ({ releaseId: 'release', paragraph: 'Frozen paragraph.' }),
+      classifyDelivery: async () => classification,
+    };
+    return { deps, draft };
+  }
+  it('confirms only a durable append', async () => {
+    const f = coordinated('appended');
+    await admitStageInstruction(f.deps, { taskId: 'task', columnId: 'review', instruction: 'Review it.', requestId: 'pending-1', coordination: { releaseId: 'release' } });
+    expect(f.draft.coordination?.releases[0]?.outcome).toBe('confirmed');
+  });
+  it('keeps a queued admission pending', async () => {
+    const f = coordinated('queued');
+    await admitStageInstruction(f.deps, { taskId: 'task', columnId: 'review', instruction: 'Review it.', requestId: 'pending-1', coordination: { releaseId: 'release' } });
+    expect(f.draft.coordination?.releases[0]?.outcome).toBe('pending');
+  });
+  it('keeps an inconclusive live delivery pending instead of claiming it failed', async () => {
+    for (const classification of ['absent', 'unverified'] as const) {
+      const f = coordinated(classification);
+      await admitStageInstruction(f.deps, { taskId: 'task', columnId: 'review', instruction: 'Review it.', requestId: 'pending-1', coordination: { releaseId: 'release' } });
+      expect(f.draft.coordination?.releases[0]?.outcome).toBe('pending');
+    }
+  });
+  it('pins the session for a saved-script admission that passes no coordination record', async () => {
+    const f = coordinated('appended');
+    let observed: string | undefined;
+    f.deps.deliver = async () => { observed = f.draft.coordination?.releases[0]?.sessionId; };
+    await admitStageInstruction(f.deps, { taskId: 'task', columnId: 'review', instruction: 'Review it.', requestId: 'pending-1' });
+    expect(observed).toBe('s1');
+  });
+
+  it('pins the exact destination session on the release before the transport', async () => {
+    const value = task({ stageEntry: { id: 'entry', columnId: 'review', stageIdentity: 'review-key', enteredAt: now } });
+    const release = { id: 'release', planId: 'plan', gateId: 'gate', planRevision: 1, taskId: 'task', columnId: 'review', stageIdentity: 'review-key', entryId: 'entry', requestId: 'pending-1', paragraph: 'Frozen.', outcome: 'pending' as const, at: now };
+    const draft = { tasks: [value], coordination: { plans: [], entries: [], releases: [{ ...release }] } } as unknown as HubState;
+    let observed: string | undefined;
+    const deps: StageInstructionDeps = {
+      locate: () => ({ hubId: 'hub', task: value, board: board(twoTargets()) }),
+      transact: async (_hubId, change) => { change(draft); },
+      resolveSession: async () => 's1',
+      assertExecutionContext: async () => {},
+      deliver: async () => { observed = draft.coordination?.releases[0]?.sessionId; },
+    };
+    await admitStageInstruction(deps, { taskId: 'task', columnId: 'review', instruction: 'Review it.', coordination: { releaseId: 'release' } });
+    expect(observed).toBe('s1');
+    expect(draft.coordination?.releases[0]?.sessionId).toBe('s1');
+  });
+
+  it('finds the release by the exact delivery identity when the caller does not pass it', async () => {
+    const f = coordinated('appended');
+    await admitStageInstruction(f.deps, { taskId: 'task', columnId: 'review', instruction: 'Review it.', requestId: 'pending-1' });
+    expect(f.draft.coordination?.releases[0]?.outcome).toBe('confirmed');
+  });
+});

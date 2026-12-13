@@ -122,6 +122,9 @@ export function sameScriptedHold(left: ScriptedHold | undefined, right: Scripted
   if (left.code !== right.code) return false;
   const leftPending = left.pending ?? []; const rightPending = right.pending ?? [];
   if (leftPending.length !== rightPending.length || leftPending.some((kind, index) => kind !== rightPending[index])) return false;
+  // The coordination hold carries the plan revision and missing milestones; a changed
+  // evaluation is a new refusal, so the record is refreshed on that edge.
+  if (JSON.stringify(left.coordination) !== JSON.stringify(right.coordination)) return false;
   const leftBackground = left.background ?? []; const rightBackground = right.background ?? [];
   return leftBackground.length === rightBackground.length && leftBackground.every((fact, index) => {
     const other = rightBackground[index]!;

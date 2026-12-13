@@ -1,0 +1,39 @@
+<Journey id="coordination-plan-review" start="coordination-workflow" breakpoint="desktop" theme="base">
+  <ExpectVisible target="task-b" visible={true} />
+  <ExpectVisible target="workflow-hold" visible={true} />
+  <ExpectVisible target="workflow-destination" visible={true} />
+  <Tap target="open-b-gates" />
+  <ExpectScreen screen="coordination-plan" />
+  <ExpectVisible target="explore-context" visible={true} />
+  <ExpectVisible target="merge-context" visible={true} />
+  <Tap target="explore-a-link" />
+  <ExpectVisible target="a-detail" visible={true} />
+  <Tap target="return-a" />
+  <Tap target="cp-close" />
+  <ExpectScreen screen="coordination-workflow" />
+  <Tap target="next-scene" />
+  <ExpectScreen screen="coordination-workflow-working" />
+  <ExpectVisible target="b-running" visible={true} />
+  <Tap target="open-b-gates" />
+  <ExpectScreen screen="coordination-plan-working" />
+  <ExpectVisible target="explore-delivery" visible={true} />
+  <ExpectVisible target="merge-route" visible={true} />
+  <Tap target="cp-close" />
+  <ExpectScreen screen="coordination-workflow-working" />
+  <Tap target="next-scene" />
+  <ExpectScreen screen="coordination-workflow-later" />
+  <ExpectVisible target="task-b" visible={true} />
+  <ExpectVisible target="workflow-destination" visible={true} />
+  <ExpectVisible target="workflow-error" visible={true} />
+  <ExpectVisible target="workflow-approval" visible={true} />
+  <ExpectVisible target="c-running" visible={true} />
+  <Tap target="open-planner" />
+  <ExpectScreen screen="coordination-overview" />
+  <Tap target="held-b" />
+  <ExpectScreen screen="coordination-plan-later" />
+  <ExpectVisible target="merge-milestone" visible={true} />
+  <ExpectVisible target="explore-milestone-note" visible={true} />
+  <Tap target="open-b" />
+  <ExpectVisible target="b-detail" visible={true} />
+  <Tap target="return-b" />
+</Journey>

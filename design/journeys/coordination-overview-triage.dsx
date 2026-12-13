@@ -1,0 +1,30 @@
+<Journey id="coordination-overview-triage" start="coordination-overview" breakpoint="narrow" theme="dark">
+  <ExpectVisible target="overview-summary" visible={true} />
+  <ExpectVisible target="held-b" visible={true} />
+  <ExpectVisible target="held-j" visible={true} />
+  <Tap target="held-d" />
+  <ExpectVisible target="detail-d" visible={true} />
+  <Tap target="close-d" />
+  <Tap target="overview-issues-tab" />
+  <ExpectVisible target="overview-issues-title" visible={true} />
+  <Tap target="issue-m" />
+  <ExpectVisible target="overview-delivery" visible={true} />
+  <Tap target="close-delivery" />
+  <Tap target="overview-all-tab" />
+  <ExpectVisible target="overview-all-title" visible={true} />
+  <ExpectVisible target="other-members" visible={true} />
+  <ExpectVisible target="other-members-member-a" visible={true} />
+  <ExpectVisible target="other-members-member-aj" visible={true} />
+  <Tap target="all-b" />
+  <ExpectVisible target="all-b-peek" visible={true} />
+  <Tap target="close-all-b" />
+  <ExpectVisible target="overview-all-title" visible={true} />
+  <Tap target="overview-held-tab" />
+  <Tap target="held-b" />
+  <ExpectScreen screen="coordination-plan-later" />
+  <ExpectVisible target="merge-context" visible={true} />
+  <ExpectVisible target="explore-context" visible={true} />
+  <Tap target="cp-close" />
+  <ExpectScreen screen="coordination-overview" />
+  <ExpectVisible target="held-b" visible={true} />
+</Journey>

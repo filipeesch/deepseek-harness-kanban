@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { createQueuedPromptReader, PluginPromptLedger } from '../../src/host/queued-prompts.js';
+import { createQueuedPromptReader, PluginPromptLedger, promptIdentity, stageInstructionQueued } from '../../src/host/queued-prompts.js';
+import { createStageInstructionMessage } from '../../src/host/stage-message.js';
 
 const sequenced = (values: Record<string, unknown> = {}): unknown => ({ kind: 'sequenced', values });
 
@@ -7,6 +8,15 @@ const message = (rpcId?: string): unknown => rpcId === undefined
   ? { role: 'user', content: [], source: { kind: 'user' } }
   : { role: 'user', content: [], source: { kind: 'user', rpcId } };
 const notice = (kind: string): unknown => ({ role: 'user', content: [], source: { kind } });
+
+describe('stage instruction queue identity', () => {
+  it('matches the plugin source envelope, not the human rpcId key', () => {
+    const message = createStageInstructionMessage({ text: 'Run.', summary: 'Run', requestId: 'req-1' } as never);
+    expect(promptIdentity(message)).toBeUndefined();
+    expect(stageInstructionQueued(message, 'req-1')).toBe(true);
+    expect(stageInstructionQueued(message, 'req-2')).toBe(false);
+  });
+});
 
 describe('queued prompt reader', () => {
   it('counts both live inbox lists', async () => {

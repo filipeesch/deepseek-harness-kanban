@@ -2,7 +2,9 @@ import { useCallback, useState, type Dispatch, type SetStateAction } from 'react
 import type { WorkflowView } from '../shared/types.js';
 import { EMPTY_DRAWER_VIEW, type DrawerView, type ForkClaim } from './drawer-view.js';
 
-export type DrawerSection = 'Conversations' | 'Info' | 'Git' | 'Notes' | 'Relations' | 'History';
+export type DrawerSection = 'Conversations' | 'Info' | 'Git' | 'Notes' | 'Coordination plan' | 'Entry gates' | 'History';
+/** The planning overview's compact index; absent reads as the default Held triage. */
+export type CoordinationView = 'held' | 'issues' | 'all';
 export interface InfoDraft { title: string; description: string }
 /** The view state of one open task drawer; plugin-lifetime bookmarks, never task facts. */
 export interface TaskPageState {
@@ -21,6 +23,12 @@ export interface TaskPageState {
   viewIntent: number;
   infoDraft?: InfoDraft;
   noteTagFilter?: string;
+  /** The overview filter this drawer keeps across task switches and close/reopen. */
+  coordinationView?: CoordinationView;
+  /** The drawer panel's scroll offset on the plan overview, restored when the person returns. */
+  coordinationScrollTop?: number;
+  /** The overview row a navigation started from, restored once focus returns to the overview. */
+  coordinationRowKey?: string;
 }
 /** Plugin-lifetime UI bookmarks only: never store native views, transports, or session references here. */
 export interface BoardPageState {

@@ -7,6 +7,7 @@ import { advanceArmedFor, declaredTransitionReason, resolveAdvanceRoute, routesT
 import { KanbanError, invariant } from '../shared/errors.js';
 import type { AdvanceOrigin, Column, HubState, PendingTransition, PendingUserWork, Task, Workflow } from '../shared/types.js';
 import { ownsStage } from '../domain/conversation-role.js';
+import { currentStageIdentity, evaluateCoordinationEntry } from '../domain/coordination-plan.js';
 import type { LocatedTask } from './hub-repository.js';
 
 /** The task scope and the ports one advance admission needs. */
@@ -98,8 +99,11 @@ export async function admitTurnAdvance(deps: AdvanceAdmissionDeps, taskId: strin
   // Unadmitted exceptional intent never lends its parameters to an independent
   // automatic default, even if the workflow later configures that destination.
   const parameters = latest.task.recordedTransition?.exception === undefined ? latest.task.recordedTransition?.parameters : undefined;
+  const destinationIdentity = currentStageIdentity(latest.board, destination.id);
   const transition: PendingTransition = {
     id: randomUUID(), fromColumnId: plan.fromColumnId, columnId: destination.id, mode: instruction !== undefined ? 'run' : 'move', status: 'waiting', origin,
+    ...(latest.task.stageEntry === undefined ? {} : { sourceEntryId: latest.task.stageEntry.id }),
+    ...(destinationIdentity === undefined ? {} : { destinationStageIdentity: destinationIdentity }),
     ...(reason === undefined ? {} : { reason }),
     ...(parameters === undefined ? {} : { parameters: { ...parameters } }),
     ...(instruction !== undefined ? { text: instruction } : {}),
@@ -118,6 +122,11 @@ export async function admitTurnAdvance(deps: AdvanceAdmissionDeps, taskId: strin
     // that moves it; a role change between settle and admission drops the advance.
     if (ownerSessions !== undefined && !ownerSessions.some(sessionId => ownsStage(value, board.workflow, value.columnId, sessionId))) return;
     requireRoute(destination, board.workflow, value);
+    // A matching gate is enforced before the request is placed: the admission still
+    // records the authorized request, marked with the hold it faces.
+    const coordination = evaluateCoordinationEntry(draft, board, value.id, destination.id);
+    if (coordination.kind === 'hold') transition.coordination = coordination.hold;
+    else delete transition.coordination;
     value.pendingTransition = transition;
     if (value.autoMode?.pause !== undefined) delete value.autoMode.pause;
     accepted = true;

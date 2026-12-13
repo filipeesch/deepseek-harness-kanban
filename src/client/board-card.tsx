@@ -34,6 +34,8 @@ export interface BoardCardProps {
   onArrivalEnd?: (taskId: string, token: number) => void;
   /** The resolved Session observation of the card's conversations, when one failed. */
   sessionObservation?: SessionObservation;
+  /** The neutral marker of an actually held entry request, when this card carries one. */
+  coordinationHold?: string;
 }
 
 /**
@@ -45,7 +47,7 @@ export interface BoardCardProps {
 export const BoardCard = memo(function BoardCard({
   task, column, projectName, attention, workflow, selectionMode, selected, autoRun, decisionWindow, autoModePending,
   onToggleAutoMode, onOpen, onToggleSelect, onBeginDrag, shouldSuppressClick, onMoveTask, advancePending = false, onRun,
-  arrivalToken, onArrivalEnd, sessionObservation,
+  arrivalToken, onArrivalEnd, sessionObservation, coordinationHold,
 }: BoardCardProps) {
   const scriptOwned = ownedScript(task, useScriptSummary(task.id)) !== undefined;
   const gate = decisionGate(task, workflow.columns);
@@ -73,5 +75,6 @@ export const BoardCard = memo(function BoardCard({
     {...(arrivalToken === undefined ? {} : { arrivalToken })}
     {...(onArrivalEnd === undefined ? {} : { onArrivalEnd })}
     {...(sessionObservation === undefined ? {} : { sessionObservation })}
+    {...(coordinationHold === undefined ? {} : { coordinationHold })}
   />;
 });

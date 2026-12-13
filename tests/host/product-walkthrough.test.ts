@@ -140,14 +140,13 @@ const IDLE_ACTIVITY = { available: true, running: false, pending: [], queuedProm
 function compactCardOf<T extends { history?: unknown; scripted?: unknown; firstStart?: unknown; description?: string; sessionIds: string[]; closedSessionIds: string[] }>(task: T, hubId: string) {
   const { history: _history, scripted: _ledger, firstStart: _firstStart, description: _description, ...rest } = task;
   const open = task.sessionIds.filter(id => !task.closedSessionIds.includes(id));
-  return { ...rest, hubId, activity: open.length === 0 ? IDLE_ACTIVITY : { ...IDLE_ACTIVITY, available: false }, relations: [] };
+  return { ...rest, hubId, activity: open.length === 0 ? IDLE_ACTIVITY : { ...IDLE_ACTIVITY, available: false }, coordination: { held: false } };
 }
 
 /** A detail card payload: the compact fields plus the description, context, and relations. */
-function detailCardOf<T extends { history?: unknown; scripted?: unknown; firstStart?: { status: 'pending' | 'dispatched' | 'failed'; error?: unknown; sessionId?: string }; description: string; boardId: string }>(task: T, hubId: string, project: unknown, hubName: string) {
-  const { history: _history, scripted: _ledger, firstStart: _firstStart, ...rest } = task;
-  const firstExecution = _firstStart === undefined ? { status: 'not-applicable' } : { status: _firstStart.status, ...(_firstStart.error === undefined ? {} : { error: _firstStart.error }), ...(_firstStart.sessionId === undefined ? {} : { sessionId: _firstStart.sessionId }) };
-  return { ...rest, hubId, activity: IDLE_ACTIVITY, firstExecution, relations: [], attachments: [], project, board: { id: task.boardId, name: 'Kanban' }, hub: { id: hubId, name: hubName } };
+function detailCardOf<T extends { history?: unknown; scripted?: unknown; firstStart?: { status: 'pending' | 'dispatched' | 'failed'; error?: unknown; sessionId?: string }; description: string; boardId: string; sessionIds: string[]; closedSessionIds: string[] }>(task: T, hubId: string, project: unknown, hubName: string) {
+  const firstExecution = task.firstStart === undefined ? { status: 'not-applicable' } : { status: task.firstStart.status, ...(task.firstStart.error === undefined ? {} : { error: task.firstStart.error }), ...(task.firstStart.sessionId === undefined ? {} : { sessionId: task.firstStart.sessionId }) };
+  return { ...compactCardOf(task, hubId), activity: IDLE_ACTIVITY, description: task.description, project, board: { id: task.boardId, name: 'Kanban' }, hub: { id: hubId, name: hubName }, firstExecution, attachments: [], entryGates: [] };
 }
 
 async function addSharedNote(f: Awaited<ReturnType<typeof setup>>, task: { id: string; a: string; b: string }) {

@@ -72,6 +72,7 @@ const HOLD_REASONS: Record<ScriptedHold['code'], string> = {
   'pending-user-work': 'Waiting for your answer in the task conversation.',
   'conversation-unreadable': 'The task conversation could not be read. Delivery is retried when it reports activity.',
   'stale-authority': 'This saved result no longer owns the stage entry.',
+  'coordination-gate': 'Waiting for a Coordination Plan milestone before this result can enter its destination.',
 };
 const PENDING_LABELS: Record<NonNullable<ScriptedHold['pending']>[number], string> = {
   'decision-question': 'A question in this task', 'native-question': 'A native question', approval: 'An approval request', 'queued-prompt': 'A queued prompt',

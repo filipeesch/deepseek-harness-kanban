@@ -2,10 +2,12 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { KanbanError, invariant } from '../shared/errors.js';
-import type { AgentModelFallback, AutoModePause, Board, BoardSettings, ContextOperation, HubRelation, HubSchedule, HubState, HubTask, KanbanMeta, KanbanState, NewTask, Note, OperationRequest, Project, ProjectInput, TaskAttachment, Workflow } from '../shared/types.js';
+import type { AgentModelFallback, AutoModePause, Board, BoardSettings, ContextOperation, HubSchedule, HubState, HubTask, KanbanMeta, KanbanState, NewTask, Note, OperationRequest, Project, ProjectInput, TaskAttachment, Workflow } from '../shared/types.js';
 import { repositoryLane } from './repository-lane.js';
 import type { HubStorage } from '../shared/ports.js';
 import { HubStateSchema, initialHubState, defaultHubState } from '../domain/hub-schema.js';
+import { createCoordinationPlan, patchCoordinationPlan, recordCoordinationEntry, seedCoordinationEntries, settleCoordinationRelease, startCoordinationPlan, stopCoordinationPlan, type CoordinationPlanInput, type CoordinationPlanPatch } from '../domain/coordination-plan.js';
+import type { CoordinationPlan, CoordinationRelease } from '../shared/coordination.js';
 import type { NoteInput, OperationDeps, TaskTextPatch } from '../domain/hub-operations.js';
 import * as operations from '../domain/hub-operations.js';
 import type { WorkflowTextEdit } from '../domain/workflow-edit.js';
@@ -93,6 +95,34 @@ function withHubProjectKeys(raw: unknown): unknown {
   const keyed = withProjectKeys(projects as Array<{ name: string; projectKey?: string }>);
   return keyed.every((project, index) => project === projects[index]) ? raw : { ...raw, projects: keyed };
 }
+/**
+ * Move the retired card links into the inert local copy before the aggregate is
+ * parsed. The copy keeps the exact identifiers, types, and endpoints, and the
+ * second open finds nothing left to copy.
+ */
+function withInertLegacyLinks(raw: unknown): unknown {
+  if (raw === null || typeof raw !== 'object' || !('relations' in raw)) return raw;
+  const relations = (raw as { relations?: unknown }).relations;
+  if (!Array.isArray(relations) || relations.length === 0) return raw;
+  const coordination = (raw as { coordination?: unknown }).coordination;
+  const base = typeof coordination === 'object' && coordination !== null ? coordination as Record<string, unknown> : {};
+  const planned = Array.isArray(base.plans) ? base.plans : [];
+  const entries = Array.isArray(base.entries) ? base.entries : [];
+  const releases = Array.isArray(base.releases) ? base.releases : [];
+  const existing = Array.isArray(base.legacyLinks) ? base.legacyLinks as Array<{ id?: unknown }> : [];
+  const known = new Set(existing.map(value => value?.id));
+  const copied = relations.flatMap(value => {
+    if (value === null || typeof value !== 'object') return [];
+    const relation = value as { id?: unknown; type?: unknown; from?: unknown; to?: unknown };
+    if (typeof relation.id !== 'string' || known.has(relation.id)) return [];
+    known.add(relation.id);
+    return [{ id: relation.id, type: typeof relation.type === 'string' ? relation.type : 'related', from: String(relation.from), to: String(relation.to) }];
+  });
+  const next: Record<string, unknown> = { ...(raw as Record<string, unknown>), coordination: { plans: planned, entries, releases, ...(existing.length === 0 ? {} : { legacyLinks: existing }), legacyLinks: [...existing, ...copied] } };
+  delete next.relations;
+  return next;
+}
+
 function parseHub(value: unknown, message: string): HubState {
   try { return HubStateSchema.parse(value); }
   catch (error) { throw new KanbanError('INVALID_STATE', message, { cause: error instanceof Error ? error.message : String(error) }); }
@@ -134,9 +164,14 @@ export class HubRepository {
     for (const hub of loaded.hubs) { invariant(!hubIds.has(hub.id), 'INVALID_STATE', 'A Hub identifier is duplicated in storage.'); hubIds.add(hub.id); }
     const hubs: HubState[] = [];
     for (const raw of loaded.hubs) {
-      const keyed = withHubProjectKeys(raw);
-      const hub = parseHub(keyed, 'Stored Hub data is invalid.');
-      if (keyed !== raw) {
+      const normalized = withInertLegacyLinks(withHubProjectKeys(raw));
+      const hub = parseHub(normalized, 'Stored Hub data is invalid.');
+      const before = hub.coordination?.entries.length ?? 0;
+      seedCoordinationEntries(hub);
+      const seeded = (hub.coordination?.entries.length ?? 0) !== before;
+      // One write repairs a stored record: the retired links become the inert copy,
+      // and a task's provable current placement becomes an entry fact.
+      if (normalized !== raw || seeded) {
         try { await storage.saveHub(structuredClone(hub)); }
         catch (error) { throw storageFailure('save', error); }
       }
@@ -332,15 +367,39 @@ export class HubRepository {
     return found;
   }
 
-  /** The Hub that owns each of these relations, resolved in one pass; unknown ids are absent. */
-  relationOwners(relationIds: readonly string[]): Map<string, string> {
-    const wanted = new Set(relationIds);
-    const owners = new Map<string, string>();
+  /** The Hub that owns one coordination plan; undefined when no Hub carries it. */
+  planOwnerHub(planId: string): string | undefined {
     for (const hub of this.hubs.values()) {
-      for (const relation of hub.relations ?? []) if (wanted.has(relation.id)) owners.set(relation.id, hub.id);
-      if (owners.size === wanted.size) break;
+      if ((hub.coordination?.plans ?? []).some(plan => plan.id === planId)) return hub.id;
     }
-    return owners;
+    return undefined;
+  }
+
+  /** One coordination plan and its Hub, read-only. */
+  planRecord(planId: string): { hubId: string; plan: CoordinationPlan } | undefined {
+    const hubId = this.planOwnerHub(planId);
+    if (hubId === undefined) return undefined;
+    const plan = (this.hubs.get(hubId)?.coordination?.plans ?? []).find(value => value.id === planId);
+    return plan === undefined ? undefined : { hubId, plan: structuredClone(plan) };
+  }
+
+  /** The Hub that owns one committed release; undefined when no Hub carries it. */
+  releaseOwnerHub(releaseId: string): string | undefined {
+    for (const hub of this.hubs.values()) {
+      if ((hub.coordination?.releases ?? []).some(release => release.id === releaseId)) return hub.id;
+    }
+    return undefined;
+  }
+
+  /** Every task with a retained coordination hold, for the plan reconciliation pass. */
+  coordinatedTaskIds(): readonly string[] {
+    const ids: string[] = [];
+    for (const hub of this.hubs.values()) {
+      for (const task of hub.tasks) {
+        if (task.pendingTransition?.coordination !== undefined || task.deferredFirstStart?.status === 'held') ids.push(task.id);
+      }
+    }
+    return ids;
   }
 
   findProject(projectId: string): { hubId: string; hub: HubState; project: Project } | undefined {
@@ -692,13 +751,13 @@ export class HubStore {
    * stored the bytes under that identity, so the task is created carrying the files
    * in the same mutation; omitted, the domain allocates the id and records nothing.
    */
-  async createTask(input: NewTask & { id?: string; attachmentRecords?: readonly TaskAttachment[] }, options: { startFirstExecution?: boolean } = {}): Promise<HubTask> {
+  async createTask(input: NewTask & { id?: string; attachmentRecords?: readonly TaskAttachment[] }, options: { startFirstExecution?: boolean; coordinationPlanId?: string } = {}): Promise<HubTask> {
     return this.transact(draft => {
       const boardId = input.boardId ?? draft.boards[0]?.id;
       invariant(boardId, 'BOARD_NOT_FOUND', 'The Hub has no board.');
       // Absolute paths are the host's to resolve; the domain records metadata only.
-      const { attachments: _paths, id, attachmentRecords, ...rest } = input;
-      return operations.createTask(draft, { ...rest, boardId, ...(id === undefined ? {} : { id }), ...(attachmentRecords === undefined ? {} : { attachments: attachmentRecords }) }, this.deps(), options);
+      const { attachments: _paths, id, attachmentRecords, coordinationPlanId, ...rest } = input;
+      return operations.createTask(draft, { ...rest, boardId, ...(id === undefined ? {} : { id }), ...(attachmentRecords === undefined ? {} : { attachments: attachmentRecords }) }, this.deps(), { ...options, ...(coordinationPlanId === undefined ? {} : { coordinationPlanId }) });
     });
   }
   async dismissWorktree(taskId: string): Promise<HubTask> {
@@ -791,11 +850,46 @@ export class HubStore {
   async deleteNote(taskId: string, noteId: string): Promise<Note> {
     return this.transact(draft => operations.deleteNote(draft, taskId, noteId, this.deps()));
   }
-  async createRelations(inputs: readonly operations.RelationWriteInput[]): Promise<HubRelation[]> {
-    return this.transact(draft => operations.createRelations(draft, inputs, this.deps()));
+  /** The Hub that owns one coordination plan, or a refusal naming the plan. */
+  private hubOfPlan(planId: string): string {
+    const hubId = this.repository.planOwnerHub(planId);
+    invariant(hubId !== undefined, 'PLAN_NOT_FOUND', 'Coordination plan does not exist.');
+    return hubId;
   }
-  async deleteRelations(relationIds: readonly string[]): Promise<HubRelation[]> {
-    return this.transact(draft => operations.deleteRelations(draft, relationIds, this.deps()));
+  async createCoordinationPlan(input: CoordinationPlanInput): Promise<CoordinationPlan> {
+    const located = this.repository.requireTask(input.ownerTaskId);
+    return this.transact(draft => createCoordinationPlan(draft, input, this.deps()));
+  }
+  async patchCoordinationPlan(planId: string, patch: CoordinationPlanPatch): Promise<CoordinationPlan> {
+    const hubId = this.hubOfPlan(planId);
+    return this.repository.hub(hubId).transact(draft => patchCoordinationPlan(draft, planId, patch, this.deps()));
+  }
+  async startCoordinationPlan(planId: string, expectedRevision: number): Promise<CoordinationPlan> {
+    const hubId = this.hubOfPlan(planId);
+    return this.repository.hub(hubId).transact(draft => startCoordinationPlan(draft, planId, expectedRevision, this.deps()));
+  }
+  async stopCoordinationPlan(planId: string): Promise<CoordinationPlan> {
+    const hubId = this.hubOfPlan(planId);
+    return this.repository.hub(hubId).transact(draft => stopCoordinationPlan(draft, planId, this.deps()));
+  }
+  /** The plan record, read-only, without dispatching anything. */
+  coordinationPlan(planId: string): { hubId: string; plan: CoordinationPlan } | undefined {
+    return this.repository.planRecord(planId);
+  }
+  /** Record the entry fact a synthesized stage entry established outside a placement. */
+  async recordCoordinationEntry(taskId: string): Promise<void> {
+    const located = this.repository.requireTask(taskId);
+    await this.repository.hub(located.hubId).transact(draft => {
+      const task = draft.tasks.find(value => value.id === taskId);
+      const board = task && draft.boards.find(value => value.id === task.boardId);
+      if (!task || !board) return;
+      recordCoordinationEntry(draft, board, task, this.deps().now());
+    });
+  }
+  async settleCoordinationRelease(releaseId: string, outcome: CoordinationRelease['outcome'], sessionId?: string): Promise<CoordinationRelease | undefined> {
+    const hubId = this.repository.releaseOwnerHub(releaseId);
+    if (hubId === undefined) return undefined;
+    return this.repository.hub(hubId).transact(draft => settleCoordinationRelease(draft, releaseId, outcome, sessionId));
   }
   async addBoard(name: string): Promise<Board> { return this.transact(draft => operations.addBoard(draft, name, this.deps())); }
   async renameBoard(boardId: string, name: string, expectedRevision?: number): Promise<Board> {

@@ -7,6 +7,7 @@ import type { ConversationIdleReport } from '../../src/shared/conversation-idle.
 import { MemoryHubStorage, operationDeps, sampleHub } from '../domain/hub-helpers.js';
 import { parseWorkflow } from '../../src/domain/workflow.js';
 import { placeTask } from '../../src/domain/hub-operations.js';
+import { createCoordinationPlan, startCoordinationPlan } from '../../src/domain/coordination-plan.js';
 import { KanbanError } from '../../src/shared/errors.js';
 
 const at = '2026-11-12T07:00:00.000Z';
@@ -221,5 +222,57 @@ describe('scripted saved-result routing', () => {
     const f = await fixture('script'); expect(await f.route(f.request)).toEqual({ status: 'accepted' }); const entry = f.task().stageEntry!.id; await f.close();
     const reopened = await HubRepository.open(f.storage, operationDeps()); const recovered = reopened.requireTask('task').task; expect(recovered.stageEntry!.id).toBe(entry); expect(recovered.scriptedHandoff?.id).toBe('delivery'); expect(recovered.scripted?.executionId).not.toBe('execution');
     const route = createScriptedRouter({ hubs: reopened, sessions: { isIdle: async () => true }, pending: async () => NO_PENDING_USER_WORK }); expect(await route(f.request)).toEqual({ status: 'held' }); expect(reopened.requireTask('task').task.stageEntry!.id).toBe(entry); await reopened.close();
+  });
+});
+
+describe('scripted saved-result coordination gates', () => {
+  it('holds a saved result before placement until its milestone lands, then delivers the paragraph', async () => {
+    const f = await fixture('agent');
+    let planId = ''; let gateId = '';
+    await f.edit(hub => {
+      const now = at;
+      const planner = { id: 'planner', boardId: 'board', projectId: 'project', title: 'Planner', description: '', columnId: 'wait', position: 1, sessionIds: [], closedSessionIds: [], effectiveCwd: '/repo/app', worktree: null, operation: null, createdAt: now, updatedAt: now } as HubTask;
+      const source = { ...planner, id: 'source', title: 'Source', position: 2 } as HubTask;
+      hub.tasks.push(planner, source);
+      const plan = createCoordinationPlan(hub, { ownerTaskId: planner.id, gates: [{ taskId: 'task', columnId: 'review', prerequisites: [{ taskId: 'source', columnId: 'repair' }], unlockContext: 'Read the source implementation first.' }] }, operationDeps());
+      startCoordinationPlan(hub, plan.id, plan.revision, operationDeps());
+      planId = plan.id; gateId = plan.gates[0]!.id;
+    });
+    expect(await f.route(f.request)).toMatchObject({ status: 'held', hold: { code: 'coordination-gate', at, coordination: { planId, gateId, planRevision: 1, planState: 'active' } } });
+    const held = f.task();
+    expect(held.columnId).toBe('wait');
+    expect(held.scriptedHandoff).toBeUndefined();
+    expect(f.hubs.requireHub('hub').coordination?.releases ?? []).toHaveLength(0);
+
+    await f.edit(hub => {
+      const plan = hub.coordination!.plans[0]!;
+      const gate = plan.gates[0]!;
+      const source = hub.tasks.find(task => task.id === 'source')!;
+      placeTask(hub, source.id, 'repair', 'start', 1, { at });
+      expect(gate.id).toBe(gateId);
+    });
+    expect(await f.route(f.request)).toEqual({ status: 'accepted' });
+    const task = f.task();
+    expect(task.columnId).toBe('review');
+    expect(task.scriptedHandoff?.instruction).toContain('Review this result');
+    expect(task.scriptedHandoff?.instruction).toContain('Read the source implementation first.');
+    const releases = f.hubs.requireHub('hub').coordination?.releases ?? [];
+    expect(releases).toHaveLength(1);
+    expect(releases[0]).toMatchObject({ planId, gateId, outcome: 'pending', requestId: 'delivery', entryId: task.stageEntry?.id, paragraph: 'Read the source implementation first.' });
+    await f.close();
+  });
+
+  it('delivers the paragraph of an already satisfied gate', async () => {
+    const f = await fixture('agent');
+    await f.edit(hub => {
+      const planner = { id: 'planner', boardId: 'board', projectId: 'project', title: 'Planner', description: '', columnId: 'wait', position: 1, sessionIds: [], closedSessionIds: [], effectiveCwd: '/repo/app', worktree: null, operation: null, createdAt: at, updatedAt: at } as HubTask;
+      hub.tasks.push(planner);
+      const plan = createCoordinationPlan(hub, { ownerTaskId: planner.id, gates: [{ taskId: 'task', columnId: 'review', prerequisites: [], unlockContext: 'The reviewed note applies now.' }] }, operationDeps());
+      startCoordinationPlan(hub, plan.id, plan.revision, operationDeps());
+    });
+    expect(await f.route(f.request)).toEqual({ status: 'accepted' });
+    expect(f.task().scriptedHandoff?.instruction).toContain('The reviewed note applies now.');
+    expect((f.hubs.requireHub('hub').coordination?.releases ?? [])[0]).toMatchObject({ outcome: 'pending', requestId: 'delivery' });
+    await f.close();
   });
 });

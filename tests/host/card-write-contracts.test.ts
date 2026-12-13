@@ -73,8 +73,6 @@ describe('emitted write declarations', () => {
       delete_card: ['confirmed', 'task_id'],
       create_note: ['content'],
       update_note: ['id'],
-      create_relation: ['relations'],
-      delete_relation: ['relation_ids'],
       pause_task: ['reason'],
       resume_task: [],
       set_next_transition: [],
@@ -85,15 +83,14 @@ describe('emitted write declarations', () => {
     }
   });
 
-  it('requires the nested relation fields and refuses an incomplete or unknown item', async () => {
+  it('describes planned creation as an optional planner intent', async () => {
     const f = await setup();
-    const relations = f.schema('create_relation').properties.relations as { type: string; items: { required?: string[]; properties: Record<string, unknown>; additionalProperties: boolean } };
-    expect(relations.type).toBe('array');
-    expect(sorted(relations.items.required)).toEqual(['from', 'to', 'type']);
-    expect(relations.items.additionalProperties).toBe(false);
-    await expect(f.run('create_relation', { relations: [{ type: 'epic', from: f.calling.id }] })).rejects.toMatchObject({ code: 'INVALID_ARGS' });
-    await expect(f.run('create_relation', { relations: [{ type: 'epic', from: f.calling.id, to: f.destination.id, direction: 'outgoing' }] })).rejects.toMatchObject({ code: 'INVALID_ARGS' });
-    expect(f.store.snapshot().relations).toBeUndefined();
+    expect(sorted(f.schema('create_card').required)).not.toContain('coordination_plan_id');
+    const description = String(f.schema('create_card').properties.coordination_plan_id.description);
+    expect(description.toLowerCase()).toContain('planner-only intent');
+    expect(description).toContain('The card and its membership persist together');
+    expect(description).toContain('held until the reviewed plan releases it');
+    expect(f.named('create_card').description).toContain('coordination_plan_id');
   });
 
   it('rejects wrong-typed arguments through the registered dispatch before any effect', async () => {
@@ -117,10 +114,6 @@ describe('emitted write declarations', () => {
     expect(update.description).toContain('content, tags, or both');
     expect(update.description).toContain('empty list clears them');
     expect(JSON.stringify(update.parameters)).toContain('omitting the field keeps the stored tags');
-    for (const name of ['create_relation', 'delete_relation']) {
-      expect(f.named(name).description).toContain('all or nothing');
-      expect(f.named(name).description).toContain('at most 100 per call');
-    }
     for (const name of ['pause_task', 'resume_task']) {
       expect(JSON.stringify(f.named(name).parameters)).toContain('An explicitly blank ID is refused');
     }

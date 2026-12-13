@@ -156,6 +156,10 @@ export class ScriptedSupervisor {
     }
     const control = located?.task.scripted;
     if (this.ports.canStart?.(taskId) === false) return;
+    // A planned creation retains this scripted first execution until its Reviewed
+    // plan releases it; activation, trust, and parameters stay exactly as authored.
+    const deferred = located?.task.deferredFirstStart;
+    if (deferred !== undefined && deferred.status === 'held' && located?.task.columnId === deferred.columnId) { this.clearRecheck(taskId); return; }
     if (!control || !current(located, control) || ['stopped', 'failed'].includes(control.phase) || control.result?.deliveryStatus === 'accepted' || control.result?.deliveryStatus === 'failed') { this.clearRecheck(taskId); return; }
     const next: Owner = { located: located!, control: structuredClone(control), abort: new AbortController(), done: Promise.resolve(), rerun: false };
     this.owners.set(taskId, next);
@@ -258,6 +262,8 @@ export class ScriptedSupervisor {
       const column = located.board.workflow.columns.find(column => column.id === task.columnId);
       const definition = column?.scripted;
       if (!definition || !column) throw new KanbanError('SCRIPTED_CONFIGURATION_REQUIRED', 'Configure a script or change stages before pressing Play.');
+      const held = task.deferredFirstStart;
+      if (held?.status === 'held' && held.columnId === task.columnId) throw new KanbanError('COORDINATION_HELD', 'A Coordination Plan retains this first execution. Start the reviewed plan before running it.');
       const superseded = task.scripted;
       if (superseded && !superseded.result && !['stopped', 'failed'].includes(superseded.phase)) recordScriptedExecution(task, { at: this.now(), executionId: superseded.executionId, columnId: task.columnId, outcome: 'stopped', ...historyParameters(superseded) });
       task.scripted = { entryId, executionId: this.id(), stageIdentity: task.stageEntry.stageIdentity, definition: structuredClone(definition), targets: captureStageTargets(located.board, column, this.id), ...(superseded?.parameters === undefined ? {} : { parameters: { ...superseded.parameters } }), phase: 'capture-pending', startedAt: this.now(), attempt: 0, restartCount: 0 };

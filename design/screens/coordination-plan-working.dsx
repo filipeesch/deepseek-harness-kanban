@@ -1,0 +1,44 @@
+<Screen id="coordination-plan-working" title="Card B · Working" layout="coordination-card" background="color.canvas">
+  <Stack gap="spacing.xs">
+    <Stack direction="row" wrap justify="between" align="center" gap="spacing.sm"><Text id="cp-title" fontSize="font.size.lg" variant="heading" fontWeight="font.weight.semibold">Entry gates</Text><Button id="cp-close" variant="link" styleClass="cp-link cp-milestone-link" onPress={navigate("coordination-workflow-working")}>Back to workflow</Button></Stack>
+    <Stack direction="row" wrap justify="between" align="center" gap="spacing.sm"><Text id="cp-revision" fontSize="font.size.md" fontWeight="font.weight.semibold">Revision 3</Text><Stack styleClass="cp-hold cp-state" padding="spacing.xs" background="color.notice"><Text id="cp-plan-state" color="color.noticeLink" fontSize="font.size.xs" fontWeight="font.weight.semibold">Active</Text></Stack></Stack>
+    <Text id="cp-summary" color="color.muted" fontSize="font.size.sm">No transitions held</Text>
+
+  </Stack>
+  <Divider />
+  <Stack id="cp-task-group" gap="spacing.sm">
+    <Stack direction="row" wrap justify="between" align="center" gap="spacing.sm"><Stack gap="spacing.xs"><Text id="cp-task-title" fontSize="font.size.md" variant="heading" fontWeight="font.weight.semibold">B · Implement saved filters</Text><Text id="b-current-stage" color="color.muted" fontSize="font.size.xs">Current stage: Explore</Text></Stack><Button id="open-b" variant="link" styleClass="cp-link cp-milestone-link" onPress={open("b-detail")}>Open card B</Button></Stack>
+    <Card id="explore-rule-card" variant="outlined" borderColor="color.border" padding="spacing.toolbar" background="color.surface" styleClass="cp-row">
+      <Stack gap="spacing.sm">
+        <Stack direction="row" wrap justify="between" align="center" gap="spacing.sm"><Text id="explore-rule" fontSize="font.size.md" variant="heading" fontWeight="font.weight.semibold">Enter Explore</Text><Stack styleClass="cp-hold cp-state" padding="spacing.xs" background="color.notice"><Text id="explore-state" color="color.noticeLink" fontSize="font.size.xs" fontWeight="font.weight.semibold">Entry released</Text></Stack></Stack>
+        <Text id="explore-route" color="color.muted" fontSize="font.size.xs">Entered Explore</Text>
+        <Stack direction="row" wrap justify="between" align="center" gap="spacing.sm"><Button id="explore-a-link" variant="link" styleClass="cp-link cp-milestone-link" onPress={open("a-detail")}>Card A · Propose</Button><Text id="explore-milestone" color="color.noticeLink" fontSize="font.size.xs" fontWeight="font.weight.semibold">Reached</Text></Stack>
+        <Text id="explore-milestone-note" color="color.muted" fontSize="font.size.xs">A entered Propose.</Text>
+        <Stack gap="spacing.xs" padding="spacing.sm" radius="radius.sm" background="color.toolbar" styleClass="cp-context">
+          <Text id="explore-delivery" color="color.muted" fontSize="font.size.xs" fontWeight="font.weight.semibold">Delivered with Explore stage instruction</Text>
+          <Text id="explore-context" fontSize="font.size.sm">Read the specs from card A before drafting your implementation approach.</Text>
+          <Text id="explore-context-rev" color="color.muted" fontSize="font.size.xs">Revision 3</Text>
+        </Stack>
+      </Stack>
+    </Card>
+    <Card id="merge-rule-card" variant="outlined" borderColor="color.border" padding="spacing.toolbar" background="color.surface" styleClass="cp-row">
+      <Stack gap="spacing.sm">
+        <Stack direction="row" wrap justify="between" align="center" gap="spacing.sm"><Text id="merge-rule" fontSize="font.size.md" variant="heading" fontWeight="font.weight.semibold">Enter Merge</Text><Stack styleClass="cp-hold cp-state" padding="spacing.xs" background="color.soft"><Text id="merge-state" color="color.muted" fontSize="font.size.xs" fontWeight="font.weight.semibold">Future rule</Text></Stack></Stack>
+        <Text id="merge-route" color="color.muted" fontSize="font.size.xs">No transition requested · Card B is not held by this rule</Text>
+        <Stack direction="row" wrap justify="between" align="center" gap="spacing.sm"><Button id="merge-a-link" variant="link" styleClass="cp-link cp-milestone-link" onPress={open("a-detail")}>Card A · Done</Button><Text id="merge-milestone" color="color.dependency-text" fontSize="font.size.xs" fontWeight="font.weight.semibold">Missing</Text></Stack>
+        <Text id="merge-milestone-note" color="color.muted" fontSize="font.size.xs">A must enter Done.</Text>
+        <Stack gap="spacing.xs" padding="spacing.sm" radius="radius.sm" background="color.toolbar" styleClass="cp-context">
+          <Text id="merge-delivery" color="color.muted" fontSize="font.size.xs" fontWeight="font.weight.semibold">Context on release</Text>
+          <Text id="merge-context" fontSize="font.size.sm">Check the saved-filter implementation against the final contract from card A before merging.</Text>
+          <Text id="merge-context-rev" color="color.muted" fontSize="font.size.xs">Revision 3</Text>
+        </Stack>
+      </Stack>
+    </Card>
+  </Stack>
+  <Modal id="a-detail" title="A · Define filter contract" size="sm">
+    <Stack gap="spacing.sm"><Text id="a-detail-stage" color="color.muted" fontSize="font.size.sm">Current stage: Propose</Text><Button id="return-a" variant="link" styleClass="cp-link cp-milestone-link" onPress={close("a-detail")}>Back to entry gates</Button></Stack>
+  </Modal>
+  <Modal id="b-detail" title="B · Implement saved filters" size="sm">
+    <Stack gap="spacing.sm"><Text id="b-detail-stage" color="color.muted" fontSize="font.size.sm">Current stage: Explore</Text><Button id="return-b" variant="link" styleClass="cp-link cp-milestone-link" onPress={close("b-detail")}>Back to entry gates</Button></Stack>
+  </Modal>
+</Screen>

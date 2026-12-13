@@ -8,7 +8,7 @@ import { resolveAdvanceRoute } from '../domain/transition-route.js';
 import { AutoModeIcon } from './icons.js';
 
 /** The card and drawer state derived from the task's persisted auto mode, transition, and pending user work. */
-export type AutoModeViewState = 'off' | 'armed' | 'advancing' | 'failed' | 'paused' | 'paused-by-agent' | 'held' | 'instruction' | 'dead-end';
+export type AutoModeViewState = 'off' | 'armed' | 'advancing' | 'failed' | 'paused' | 'paused-by-agent' | 'held' | 'coordination-held' | 'instruction' | 'dead-end';
 
 export interface AutoModeStatus { tone: 'pending' | 'danger'; label: string; alert?: boolean }
 
@@ -105,6 +105,14 @@ function joinLabels(values: readonly string[]): string {
 /** The precedence table: which state a task presents, before its recorded pauses are folded in. */
 function presentationOf(task: Task, workflow: Workflow, pendingWork: PendingUserWork): AutoModePresentation {
   const pending = task.pendingTransition;
+  // A retained coordination request is not an advance in flight: the card's own hold
+  // marker carries the destination and reason, so this control must not add an
+  // "Advancing…" status beside it.
+  if (pending?.coordination !== undefined) {
+    const name = stageName(workflow, pending.columnId);
+    const label = 'Held for ' + name + ' by the coordination plan';
+    return { state: 'coordination-held', destinationName: name, title: label, label };
+  }
   if (pending?.origin === 'auto') {
     const name = stageName(workflow, pending.columnId);
     if (pending.status === 'failed') {

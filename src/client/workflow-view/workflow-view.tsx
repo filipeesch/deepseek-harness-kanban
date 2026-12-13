@@ -50,6 +50,8 @@ export interface WorkflowCardPort {
   readonly selectedIds: ReadonlySet<string>;
   /** The tasks whose next-stage move is in flight, owned by the board. */
   readonly advancePending: ReadonlySet<string>;
+  /** The neutral marker of an actually held entry request, keyed by card id. */
+  readonly coordinationHolds: Readonly<Record<string, string>>;
   readonly onToggleAutoMode: (taskId: string, enabled: boolean) => void;
   readonly onToggleSelect: (taskId: string) => void;
   readonly onAdvance: (task: Task, column: Column) => Promise<unknown> | void;
@@ -414,6 +416,7 @@ export function WorkflowView(props: WorkflowViewProps) {
       const column = columnsById.get(task.columnId);
       if (column === undefined) return null;
       const arrivalToken = arrivals.tokens.get(task.id);
+      const coordinationHold = props.card.coordinationHolds[task.id];
       return <BoardCard
         task={task}
         column={column}
@@ -434,6 +437,7 @@ export function WorkflowView(props: WorkflowViewProps) {
         onMoveTask={props.card.onAdvance}
         onArrivalEnd={settleArrival}
         {...(arrivalToken === undefined ? {} : { arrivalToken })}
+        {...(coordinationHold === undefined ? {} : { coordinationHold })}
       />;
     },
   }), [tasksById, columnsById, props.card, presented, props.onOpenTask, props.beginDrag, props.shouldSuppressClick, arrivals.tokens, settleArrival]);

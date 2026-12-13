@@ -10,9 +10,10 @@ Start with the [README](../README.md) if you are installing the plugin.
 | --- | --- |
 | [Getting started](user/getting-started.md) | Installing, registering a project, creating the first task, and reading the drawer. |
 | [Hubs and boards](user/hubs-and-boards.md) | Organizing projects, boards, board scope, board defaults, and board configuration. |
+| [Coordination plans](user/coordination.md) | How a planner authors reviewed stage-entry gates, and how a held entry is released and carries its paragraph. |
 | [Workflows](user/workflows.md) | Authoring the workflow YAML, editing a stage, or using the workflow diagram. |
 | [Execution](user/execution.md) | Moving a card, running a stage instruction, auto mode, and declared transitions. |
-| [Conversations](user/conversations.md) | Reading the drawer Conversations section, notes, history, relations, question rounds, and an unreadable Session log. |
+| [Conversations](user/conversations.md) | Reading the drawer Conversations section, notes, history, the coordination sections, question rounds, and an unreadable Session log. |
 | [Task files](user/task-files.md) | Attaching, downloading, and removing a task's files, and attaching files to a question answer. |
 | [Team sharing](user/team-sharing.md) | Publishing a Hub through Git, Google Drive, or a local folder, and working with team files. |
 | [Git and worktrees](user/git-worktrees.md) | Creating, attaching, and removing a task worktree, and understanding the workspace model. |

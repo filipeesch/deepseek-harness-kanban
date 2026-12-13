@@ -8,6 +8,7 @@ import { ownsStage } from '../domain/conversation-role.js';
 import type { PendingTransition, Task } from '../shared/types.js';
 import { KanbanError } from '../shared/errors.js';
 import type { AdvanceAdmissionDeps } from './advance-admission.js';
+import { currentStageIdentity, evaluateCoordinationEntry } from '../domain/coordination-plan.js';
 
 export interface ExceptionalAdmissionDeps extends AdvanceAdmissionDeps {
   /** Fresh task-wide running and pending facts, ignoring only this prepared transition. */
@@ -47,6 +48,8 @@ export async function admitExceptionalTurnAdvance(
       id: randomUUID(), fromColumnId: expected.fromColumnId, columnId: expected.columnId,
       mode: instruction === undefined ? 'move' : 'run', status: 'waiting', origin: 'agent',
       transitionOverride: true, exceptionUnfinalized: expected.id, reason,
+      ...(latest.task.stageEntry === undefined ? {} : { sourceEntryId: latest.task.stageEntry.id }),
+      ...(currentStageIdentity(latest.board, expected.columnId) === undefined ? {} : { destinationStageIdentity: currentStageIdentity(latest.board, expected.columnId) }),
       ...(values === undefined ? {} : { parameters: values }),
       ...(instruction === undefined ? {} : { text: instruction }),
     };
@@ -65,6 +68,11 @@ export async function admitExceptionalTurnAdvance(
       if (!task || !board || !isObserved() || blocksAdvance(task)) return;
       if (!ownsStage(task, board.workflow, task.columnId, expected.sessionId)) return;
       if (!matches(task, board.workflow)) return;
+      // The gate is checked when the authorized request is prepared, so a held
+      // exceptional request never becomes dispatchable before Start.
+      const coordination = evaluateCoordinationEntry(draft, board, taskId, expected.columnId);
+      if (coordination.kind === 'hold') transition.coordination = coordination.hold;
+      else delete transition.coordination;
       task.pendingTransition = transition;
       prepared = true;
     });

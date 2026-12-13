@@ -1,5 +1,7 @@
 import type { ScriptedDefinition, ScriptedControl, ScriptedHandoff, ScriptedStageReview, ScriptedSummary, ScriptedVariablesView, TaskStageEntry } from './scripted.js';
 export type { ScriptedDefinition, ScriptedControl, ScriptedHandoff, ScriptedStageReview, ScriptedSummary, ScriptedVariablesView, TaskStageEntry } from './scripted.js';
+import type { CoordinationBoardView, CoordinationHold, CoordinationState } from './coordination.js';
+export type { CoordinationBoardView } from './coordination.js';
 import type { NewTask } from './task-creation.js';
 import type { TaskHistoryEntry } from './task-history.js';
 
@@ -188,8 +190,25 @@ export interface FirstStartRecord {
   /** When the record last changed. */
   at: string;
 }
-/** What a creation receipt states about the first execution: it was queued, or none applies. */
-export interface FirstExecutionReceipt { status: 'queued' | 'not-applicable' }
+/** The first execution a planned creation retains until the reviewed plan releases it. */
+export interface DeferredFirstExecution {
+  planId: string;
+  /** Whether the retained entry starts an agent instruction or a scripted control. */
+  mode: 'agent' | 'scripted';
+  columnId: string;
+  enteredAt: number;
+  /** The exact instruction the creation reviewed; present for an agent entry. */
+  instruction?: string;
+  /** The native delivery identity exactly one release admits, recorded before any send. */
+  deliveryId: string;
+  /** Held until the reviewed plan releases it; released for a scripted control to start. */
+  status: 'held' | 'released' | 'started' | 'failed';
+  sessionId?: string;
+  error?: Problem;
+  at: string;
+}
+/** What a creation receipt states about the first execution: it was queued, held by a plan, or none applies. */
+export interface FirstExecutionReceipt { status: 'queued' | 'held' | 'not-applicable' }
 /**
  * The creation-triggered start outcome a detailed card read reports. Dispatched
  * means native prompt admission accepted the instruction, not that the agent finished.
@@ -238,7 +257,7 @@ export interface CreateAttemptRecord {
 }
 /** Why a host advance exists: auto mode armed the completed turn, or the agent declared the transition it ends in. */
 export type AdvanceOrigin = 'auto' | 'agent';
-export interface PendingTransition { id: string; fromColumnId: string; columnId: string; mode: 'move' | 'run'; sessionId?: string; text?: string; /** Absent places the task at the start of the destination; `null` places it at the end; an id places it before that task. */ beforeTaskId?: string | null; worktreeRequest?: CreateWorktree; transitionOverride?: boolean; /** A prepared exceptional admission is never dispatchable before finalization. */ exceptionUnfinalized?: string; /** The decision a person made; present only for a decision stage's route. */ decision?: { optionId: string; note?: string; /** The stable identity of the destination the person saw. */ destinationIdentity: string }; status: 'waiting' | 'sending' | 'failed'; error?: Problem; /** Absent means a user-confirmed transition; `auto` is the turn-end advance of an auto-mode task and `agent` the advance of a transition the agent declared. */ origin?: AdvanceOrigin; /** The reason a declared transition carries, kept for the manual retry of a failed advance. */ reason?: string; /** Values supplied by a declared transition, carried into the destination entry. */ parameters?: Record<string, string> }
+export interface PendingTransition { id: string; fromColumnId: string; columnId: string; mode: 'move' | 'run'; sessionId?: string; text?: string; /** Absent places the task at the start of the destination; `null` places it at the end; an id places it before that task. */ beforeTaskId?: string | null; worktreeRequest?: CreateWorktree; transitionOverride?: boolean; /** A prepared exceptional admission is never dispatchable before finalization. */ exceptionUnfinalized?: string; /** The decision a person made; present only for a decision stage's route. */ decision?: { optionId: string; note?: string; /** The stable identity of the destination the person saw. */ destinationIdentity: string }; status: 'waiting' | 'sending' | 'failed'; error?: Problem; /** Absent means a user-confirmed transition; `auto` is the turn-end advance of an auto-mode task and `agent` the advance of a transition the agent declared. */ origin?: AdvanceOrigin; /** The reason a declared transition carries, kept for the manual retry of a failed advance. */ reason?: string; /** Values supplied by a declared transition, carried into the destination entry. */ parameters?: Record<string, string>; /** The coordination gate retaining this requested entry, when one applies. */ coordination?: CoordinationHold; /** The exact source entry the request was admitted for. */ sourceEntryId?: string; /** The stable destination stage the request was admitted for. */ destinationStageIdentity?: string }
 /** Why auto mode is paused; only reasons that cannot be derived from the snapshot are recorded. */
 export const AUTO_MODE_PAUSE_REASONS = ['turn-error', 'turn-blocked', 'turn-aborted', 'turn-max-tokens', 'advance-failed', 'transition-stale'] as const;
 export type AutoModePauseReason = (typeof AUTO_MODE_PAUSE_REASONS)[number];
@@ -301,6 +320,8 @@ export interface Task {
   instructionPending?: { columnId: string; enteredAt: number; hold?: InstructionHold };
   /** The first agent start a tool-created card queued for its initial instructed entry. */
   firstStart?: FirstStartRecord;
+  /** A planned creation's first execution, retained until the reviewed Coordination Plan releases it. */
+  deferredFirstStart?: DeferredFirstExecution;
   /** Opt-in host automatic advance; absent means disabled. */
   autoMode?: AutoModeState;
   /** The transition the model recorded for the current stage; discarded when the stage changes. */
@@ -333,15 +354,6 @@ export interface TaskAttachment {
   origin: TaskAttachmentOrigin;
 }
 export interface Note { id: string; taskId: string; content: string; createdAt: string; updatedAt: string; tags?: string[] }
-/** The relation types this version records between cards of one Hub. */
-export const HUB_RELATION_TYPES = ['epic', 'related'] as const;
-export type HubRelationType = (typeof HUB_RELATION_TYPES)[number];
-/**
- * One recorded relation between two tasks of the same Hub. An `epic` relation is
- * directed: `from` is the epic and `to` belongs to it. A `related` relation has no
- * direction and is stored once with its endpoints in canonical order.
- */
-export interface HubRelation { id: string; type: HubRelationType; from: string; to: string }
 export interface BoardSettings { worktreeBasePath?: string }
 export interface Board {
   /** Local-only stable associations; configuring a stage never publishes an identity. */
@@ -360,8 +372,8 @@ export interface HubState {
   projects: Project[]; boards: Board[]; tasks: HubTask[]; notes: Note[];
   /** Local session schedules; absent on a Hub stored before the capability existed. */
   schedules?: HubSchedule[];
-  /** Local card relations; absent on a Hub stored before the capability existed. */
-  relations?: HubRelation[];
+  /** Local coordination plans, entry facts, releases, and the inert retired links; absent before the capability existed. */
+  coordination?: CoordinationState;
   createdAt: string; updatedAt: string;
 }
 /** One model route the host can name: a provider, a model, and optionally the effort to run it with. */
@@ -437,16 +449,7 @@ export interface KanbanState { hubs: HubState[]; settings: KanbanSettings }
  * The board view the interface reads. It is projected from a Hub on every snapshot and
  * never persisted, so it may carry derived fields the stored board does not keep.
  */
-export interface BoardState { boardId?: string; effectiveDefaultPreset?: string; localStageIdentities?: Record<string, string>; schemaVersion: 2; revision: number; workflowYaml: string; workflow: Workflow; projects: Project[]; tasks: Task[]; notes: Note[]; relations?: BoardRelation[]; settings?: BoardSettings }
-/**
- * One relation as the interface reads it. Both endpoints are resolved here so the
- * drawer can name a card on another board without holding that board's task list.
- */
-export interface BoardRelation {
-  id: string; type: HubRelationType; from: string; to: string;
-  fromTitle?: string; fromStageName?: string; fromBoardId?: string; fromBoardName?: string;
-  toTitle?: string; toStageName?: string; toBoardId?: string; toBoardName?: string;
-}
+export interface BoardState { boardId?: string; effectiveDefaultPreset?: string; localStageIdentities?: Record<string, string>; schemaVersion: 2; revision: number; workflowYaml: string; workflow: Workflow; projects: Project[]; tasks: Task[]; notes: Note[]; /** The bounded Coordination Plan projection this board carries: plans, actual holds, and gate summaries. */ coordination?: CoordinationBoardView; settings?: BoardSettings }
 export type BackgroundKind = 'job' | 'schedule';
 /** One unsettled activity that outlives the turn, owned by a task conversation. */
 export interface BackgroundActivity { kind: BackgroundKind; label: string }

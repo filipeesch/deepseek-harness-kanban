@@ -690,3 +690,26 @@ describe('the read-only context assertion', () => {
     await h.close();
   });
 });
+
+describe('a plan-retained scripted first execution', () => {
+  const deferred = { planId: 'plan', mode: 'scripted' as const, columnId: 'wait', enteredAt: 1, deliveryId: 'delivery', status: 'held' as const, at: '2026-11-12T07:00:00.000Z' };
+  it('does not activate while the plan retains it, and starts once released', async () => {
+    const h = harness();
+    await h.edit(value => { value.task.deferredFirstStart = structuredClone(deferred); });
+    const s = h.supervisor(); s.start(); await flush();
+    expect(h.captures).toHaveLength(0);
+    expect(h.calls).toHaveLength(0);
+    await h.edit(value => { value.task.deferredFirstStart!.status = 'released'; });
+    s.sync(); await s.settle(); await flush();
+    expect(h.calls.length).toBeGreaterThan(0);
+    await h.close();
+  });
+  it('refuses an explicit Play while the plan retains the entry', async () => {
+    const h = harness();
+    await h.edit(value => { value.task.deferredFirstStart = structuredClone(deferred); });
+    const s = h.supervisor();
+    await expect(s.play('task', 'entry')).rejects.toMatchObject({ code: 'COORDINATION_HELD' });
+    expect(h.captures).toHaveLength(0);
+    await h.close();
+  });
+});

@@ -12,7 +12,7 @@ import { CardScriptActions, CardScriptParameters } from './scripted-actions.js';
 import { useScriptSummary } from './scripted-context.js';
 import { ownedScript, scriptActive, scriptAwaitingApproval, scriptCardLabel, scriptLabel } from './scripted-view.js';
 import { advanceStageLabel } from './stage-advance.js';
-import { AdvanceStageIcon, AlertIcon, ClockIcon } from './icons.js';
+import { AdvanceStageIcon, AlertIcon, ClockIcon, LockIcon } from './icons.js';
 import { DecisionCountdown, useDecisionWindowEntry } from './decision-panel.js';
 import type { DecisionWindowController } from './decision-window.js';
 
@@ -59,6 +59,8 @@ export interface TaskCardProps {
   onArrivalEnd?: (taskId: string, token: number) => void;
   /** The resolved Session observation of the card's conversations, when one failed. */
   sessionObservation?: SessionObservation;
+  /** The neutral marker of an actually held entry request, when this card carries one. */
+  coordinationHold?: string;
 }
 
 function CardContext({ taskId, title, projectName, attention, selectionMode, selected, onToggleSelect, onActivate }: {
@@ -98,14 +100,14 @@ function CardStatus({ entries, parameters }: { entries: readonly CardStatusEntry
   return <div className="kb-card-status">
     {parameters}
     {entries.map(entry => <p key={entry.key} className={'kb-card-status-line is-' + entry.tone} role={entry.alert ? 'alert' : undefined}>
-      {entry.tone === 'danger' ? <AlertIcon size={12} /> : <ClockIcon size={12} />}
+      {entry.tone === 'danger' ? <AlertIcon size={12} /> : entry.tone === 'hold' ? <LockIcon size={12} /> : <ClockIcon size={12} />}
       <span>{entry.label}</span>
     </p>)}
   </div>;
 }
 
 /** One task card; every board concern arrives through props. */
-export function TaskCard({ task, column, projectName, attention, selectionMode, selected, autoRun, autoMode, autoModePending, decisionWindow, decision, onToggleAutoMode, onOpen, onToggleSelect, onBeginDrag, shouldSuppressClick, next, onMove, advancePending = false, onRun, arrivalToken, onArrivalEnd, sessionObservation }: TaskCardProps) {
+export function TaskCard({ task, column, projectName, attention, selectionMode, selected, autoRun, autoMode, autoModePending, decisionWindow, decision, onToggleAutoMode, onOpen, onToggleSelect, onBeginDrag, shouldSuppressClick, next, onMove, advancePending = false, onRun, arrivalToken, onArrivalEnd, sessionObservation, coordinationHold }: TaskCardProps) {
   const openButton = useRef<HTMLButtonElement>(null);
   const script = ownedScript(task, useScriptSummary(task.id));
   const activeScript = scriptActive(script);
@@ -145,7 +147,7 @@ export function TaskCard({ task, column, projectName, attention, selectionMode, 
     </button>
     <CardContext taskId={task.id} title={task.title} projectName={projectName} attention={presenceAttention} selectionMode={selectionMode} selected={selected} onToggleSelect={onToggleSelect} onActivate={activate} />
     <CardActivity attention={attention} label={task.title} controls={controls} script={script && !awaitingApproval ? scriptCardLabel(script) : undefined} {...(script?.hold === undefined || awaitingApproval ? {} : { scriptTitle: scriptLabel(script) })} scriptHeld={script?.hold !== undefined && !awaitingApproval} />
-    <CardStatus parameters={script !== undefined && (column.scripted?.params?.length ?? 0) > 0 ? <CardScriptParameters task={task} column={column} selectionMode={selectionMode} /> : undefined} entries={[...cardStatusEntries(task, runFailure, autoMode.status, autoMode.secondaryStatuses, sessionObservation, decision?.label, stageAgentFallback(task, column)), ...(awaitingApproval ? [{ key: 'script-approval', tone: 'pending' as const, label: 'Awaiting approval' }] : []), ...(script?.error ? [{ key: 'script-error', tone: 'danger' as const, label: script.error.message.slice(0, 512), alert: true }] : [])]} />
+    <CardStatus parameters={script !== undefined && (column.scripted?.params?.length ?? 0) > 0 ? <CardScriptParameters task={task} column={column} selectionMode={selectionMode} /> : undefined} entries={[...cardStatusEntries(task, runFailure, autoMode.status, autoMode.secondaryStatuses, sessionObservation, decision?.label, stageAgentFallback(task, column), coordinationHold), ...(awaitingApproval ? [{ key: 'script-approval', tone: 'pending' as const, label: 'Awaiting approval' }] : []), ...(script?.error ? [{ key: 'script-error', tone: 'danger' as const, label: script.error.message.slice(0, 512), alert: true }] : [])]} />
     {arrivalToken !== undefined && <span key={arrivalToken} className="kb-card-arrival" aria-hidden="true" onAnimationEnd={() => onArrivalEnd?.(task.id, arrivalToken)} />}
   </article>;
 }

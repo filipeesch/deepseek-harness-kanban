@@ -17,7 +17,7 @@ if (args.includes('--only') && only === undefined) {
   process.exit(2);
 }
 if (!checkoutArg) {
-  console.error('Usage: node scripts/e2e-dsh.mjs --checkout /path/to/deepseek-harness [--check] [--only background-delete|board|conversation|decision|question-notice|question-revision|question-scroll|deletion|hubs|schedules|override|native-drawer|sidebar|auto-run|auto-mode|declared|create-start|prepare|board-model|project|messages|history|workflow-architect|scripted|sharing|team-skills|transit] [--skip-build]');
+  console.error('Usage: node scripts/e2e-dsh.mjs --checkout /path/to/deepseek-harness [--check] [--only background-delete|board|conversation|coordination|decision|question-notice|question-revision|question-scroll|deletion|hubs|schedules|override|native-drawer|sidebar|auto-run|auto-mode|declared|create-start|prepare|board-model|project|messages|history|workflow-architect|scripted|sharing|team-skills|transit] [--skip-build]');
   process.exit(2);
 }
 const checkout = resolve(checkoutArg);
@@ -52,6 +52,8 @@ function verify() {
   if (!existsSync(join(root, 'tests/e2e-dsh/auto-mode.replay.override.json'))) fail('missing auto-mode replay override');
   if (!existsSync(join(root, 'tests/e2e-dsh/declared-transition.replay.override.json'))) fail('missing declared-transition replay override');
   if (!existsSync(join(root, 'tests/e2e-dsh/create-start.replay.override.json'))) fail('missing create-start replay override');
+  if (!existsSync(join(root, 'tests/e2e-dsh/coordination.replay.override.json'))) fail('missing coordination replay override');
+  if (!existsSync(join(root, 'tests/e2e-dsh/coordination-declared.replay.override.json'))) fail('missing coordination declared replay override');
   if (!existsSync(join(root, 'tests/e2e-dsh/native-drawer.replay.override.json'))) fail('missing native-drawer replay override');
   if (!existsSync(join(root, 'tests/e2e-dsh/native-drawer-tabs.replay.override.json'))) fail('missing native-drawer streaming tabs replay override');
   if (!existsSync(join(root, 'tests/e2e-dsh/decision.replay.override.json'))) fail('missing decision replay override');
@@ -86,6 +88,7 @@ const scenarioTemplates = new Map([
   ['auto-mode', ['kanban-auto-mode.e2e.template.ts', 'kanban-auto-mode.e2e.ts']],
   ['declared', ['kanban-declared-transition.e2e.template.ts', 'kanban-declared-transition.e2e.ts']],
   ['create-start', ['kanban-create-start.e2e.template.ts', 'kanban-create-start.e2e.ts']],
+  ['coordination', ['kanban-coordination.e2e.template.ts', 'kanban-coordination.e2e.ts']],
   ['prepare', ['kanban-prepare.e2e.template.ts', 'kanban-prepare.e2e.ts', 'kanban-board-model.e2e.template.ts', 'kanban-board-model.e2e.ts']],
   ['board-model', ['kanban-board-model.e2e.template.ts', 'kanban-board-model.e2e.ts']],
   ['project', ['kanban-project-management.e2e.template.ts', 'kanban-project-management.e2e.ts']],
@@ -194,6 +197,8 @@ try {
       KANBAN_ORDINARY_CHAT_FIXTURE: join(root, 'tests/e2e-dsh/ordinary-chat.jsonl'),
       KANBAN_AUTORUN_OVERRIDE: join(root, 'tests/e2e-dsh/auto-run.replay.override.json'), KANBAN_AUTOMODE_OVERRIDE: join(root, 'tests/e2e-dsh/auto-mode.replay.override.json'),
       KANBAN_DECLARED_OVERRIDE: join(root, 'tests/e2e-dsh/declared-transition.replay.override.json'), KANBAN_CREATESTART_OVERRIDE: join(root, 'tests/e2e-dsh/create-start.replay.override.json'),
+      KANBAN_COORDINATION_OVERRIDE: join(root, 'tests/e2e-dsh/coordination.replay.override.json'),
+      KANBAN_COORDINATION_DECLARED_OVERRIDE: join(root, 'tests/e2e-dsh/coordination-declared.replay.override.json'),
       KANBAN_NATIVE_OVERRIDE: join(root, 'tests/e2e-dsh/native-drawer.replay.override.json'), KANBAN_NATIVE_TABS_OVERRIDE: join(root, 'tests/e2e-dsh/native-drawer-tabs.replay.override.json'), KANBAN_DECISION_OVERRIDE: join(root, 'tests/e2e-dsh/decision.replay.override.json'), KANBAN_TEAM_SKILLS_OVERRIDE: join(root, 'tests/e2e-dsh/team-skills.replay.override.json'),
       KANBAN_QUESTION_NOTICE_OVERRIDE: join(root, 'tests/e2e-dsh/question-notice.replay.override.json'),
       KANBAN_QUESTION_REVISION_OVERRIDE: join(root, 'tests/e2e-dsh/question-revision.replay.override.json'),

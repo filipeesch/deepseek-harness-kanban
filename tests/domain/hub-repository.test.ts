@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { HubRepository } from '../../src/host/hub-repository.js';
-import { operationDeps, MemoryHubStorage } from './hub-helpers.js';
+import { operationDeps, MemoryHubStorage, sampleHub } from './hub-helpers.js';
 
 async function repo() {
   const storage = new MemoryHubStorage();
@@ -9,6 +9,35 @@ async function repo() {
 }
 
 describe('HubRepository', () => {
+  it('copies retired card links into an inert local copy once, without coordination activity', async () => {
+    const storage = new MemoryHubStorage();
+    const legacy = sampleHub() as unknown as Record<string, unknown>;
+    legacy.relations = [
+      { id: 'link-1', type: 'epic', from: 'card-a', to: 'card-b' },
+      { id: 'link-2', type: 'related', from: 'card-b', to: 'card-c' },
+    ];
+    storage.hubs.set('hub', legacy as never);
+    const writesBefore = storage.writes.length;
+    const hubs = await HubRepository.open(storage, operationDeps());
+    const hub = hubs.requireHub('hub');
+    expect((hub as { relations?: unknown }).relations).toBeUndefined();
+    expect(hub.coordination?.legacyLinks).toEqual([
+      { id: 'link-1', type: 'epic', from: 'card-a', to: 'card-b' },
+      { id: 'link-2', type: 'related', from: 'card-b', to: 'card-c' },
+    ]);
+    expect(hub.coordination?.plans).toEqual([]);
+    expect(hub.coordination?.entries).toEqual([]);
+    expect(hub.coordination?.releases).toEqual([]);
+    expect(storage.writes.length).toBe(writesBefore + 1);
+    await hubs.close();
+    // The second open finds nothing left to copy, so it writes nothing.
+    const writes = storage.writes.length;
+    const reopened = await HubRepository.open(storage, operationDeps());
+    expect(reopened.requireHub('hub').coordination?.legacyLinks).toHaveLength(2);
+    expect(storage.writes.length).toBe(writes);
+    await reopened.close();
+  });
+
   it('seeds one default Hub and board when the domain is empty', async () => {
     const { hubs, storage } = await repo();
     expect(hubs.list()).toHaveLength(1);
@@ -66,25 +95,25 @@ describe('HubRepository', () => {
     expect(hubs.requireHub(hubs.defaultHubId()).boards).toHaveLength(1);
   });
 
-  it('persists a relation batch in one revision and reopens it', async () => {
+  it('persists a coordination plan in one revision and reopens it', async () => {
     const { hubs, storage, store } = await repo();
     const project = await store.saveProject({ name: 'Project', projectPath: '/repo/app' });
-    const epic = await store.createTask({ projectId: project.id, title: 'Epic', description: '' });
-    const child = await store.createTask({ projectId: project.id, title: 'Child', description: '' });
+    const planner = await store.createTask({ projectId: project.id, title: 'Planner', description: '' });
+    const member = await store.createTask({ projectId: project.id, title: 'Member', description: '' });
     const writesBefore = storage.writes.length;
     const revisionBefore = store.snapshot().revision;
-    const written = await store.createRelations([{ type: 'epic', from: epic.id, to: child.id }]);
-    expect(written).toHaveLength(1);
+    const plan = await store.createCoordinationPlan({ ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'backlog', prerequisites: [], unlockContext: 'Read the reviewed paragraph.' }] });
     expect(storage.writes.length).toBe(writesBefore + 1);
     expect(store.snapshot().revision).toBe(revisionBefore + 1);
-    expect(store.snapshot().relations).toHaveLength(1);
+    expect(store.snapshot().coordination?.plans).toHaveLength(1);
     await hubs.close();
     const reopened = await HubRepository.open(storage, operationDeps());
-    expect(reopened.defaultHub().snapshot().relations?.[0]?.type).toBe('epic');
     const reopenedStore = reopened.defaultHub();
-    const removed = await reopenedStore.deleteRelations([written[0]!.id]);
-    expect(removed).toHaveLength(1);
-    expect(reopenedStore.snapshot().relations).toEqual([]);
+    expect(reopenedStore.snapshot().coordination?.plans[0]?.gates[0]?.unlockContext).toBe('Read the reviewed paragraph.');
+    const started = await reopenedStore.startCoordinationPlan(plan.id, plan.revision);
+    expect(started.state).toBe('active');
+    expect(started.lastActive?.revision).toBe(plan.revision);
+    await reopened.close();
   });
 
   it('serializes concurrent writers, notifies subscribers, and returns snapshot clones', async () => {

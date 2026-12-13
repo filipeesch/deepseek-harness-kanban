@@ -1,0 +1,16 @@
+.cp-stage { background-color: var(--dsx-color-toolbar); border-radius: var(--dsx-radius-md); flex-grow: 1; flex-basis: 0; min-width: 0; align-self: stretch; min-height: 108px; box-sizing: border-box; }
+.cp-workflow { max-width: 940px; margin: 0 auto; box-sizing: border-box; }
+.cp-task { border-radius: var(--dsx-radius-md); overflow-wrap: anywhere; }
+.cp-hold { border-radius: var(--dsx-radius-sm); }
+.cp-link { color: var(--dsx-color-noticeLink); min-height: 44px; min-width: 44px; text-align: left; white-space: normal; }
+.cp-milestone-link { padding-left: 0; padding-right: 0; }
+.cp-tabs { background-color: var(--dsx-color-toolbar); }
+.cp-scroll { min-height: 100vh; }
+.cp-row { min-width: 0; overflow-wrap: anywhere; }
+.cp-state { align-self: flex-start; }
+.cp-context { white-space: pre-wrap; overflow-wrap: anywhere; }
+.cp-close { min-width: 44px; min-height: 44px; }
+.cp-index-row { background-color: var(--dsx-color-toolbar); border-radius: var(--dsx-radius-sm); min-width: 0; overflow-wrap: anywhere; }
+.cp-index-reason { max-width: 265px; min-width: 0; overflow-wrap: anywhere; }
+.cp-index-action { min-height: 44px; min-width: 44px; padding-left: var(--dsx-spacing-sm); padding-right: var(--dsx-spacing-sm); text-align: left; }
+.cp-index-title { flex-shrink: 1; overflow-wrap: anywhere; }

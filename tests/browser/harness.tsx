@@ -23,7 +23,7 @@ import { FeedStatus } from '../../src/client/feed-status.js';
 import { QuestionDock, type QuestionDockServices } from '../../src/client/question-dock.js';
 import { SessionDiagnosis } from '../../src/client/session-diagnosis.js';
 import type { BoardState, ClientApi, Column, Command, HubSharingView, HubTask, KanbanSnapshot, QuestionRound, RoundPage, StoredQuestionDraft, Task } from '../../src/shared/types.js';
-import { createHarnessApi, workflowYaml, type TestSnapshot } from './fake-api.js';
+import { coordinationCrossBoardScenario, coordinationPendingScenario, coordinationScenario, createHarnessApi, workflowYaml, type TestSnapshot } from './fake-api.js';
 import { parseWorkflow } from '../../src/domain/workflow.js';
 import { themeFixture } from './theme-fixture.js';
 import { ScriptedHandoffNodeView } from '../../src/client/scripted-handoff-node.js';
@@ -76,8 +76,19 @@ const boardModel = scenario === 'board-model' || scenario === 'board-model-no-se
     }
     : undefined;
 const observationScenario = scenario === 'session-diagnosis';
+const coordinationKind = scenario === 'coordination' || scenario === 'coordination-workflow' || scenario === 'coordination-board' || scenario === 'coordination-holds'
+  ? 'active' as const
+  : scenario === 'coordination-draft' ? 'draft' as const : scenario === 'coordination-stopped' ? 'stopped' as const : undefined;
+const coordinationFixture = scenario === 'coordination-pending'
+  ? coordinationPendingScenario()
+  : scenario === 'coordination-cross-board' ? coordinationCrossBoardScenario()
+    : scenario === 'coordination-holds' ? coordinationScenario('active', { scriptedHold: true })
+      : coordinationKind === undefined ? undefined : coordinationScenario(coordinationKind);
 const recoveredScenario = query.get('recovered') === '1';
-const harness = createHarnessApi({ ...(observationScenario && !recoveredScenario ? { conversationObservations: { 's-long-0': { state: 'unreadable' as const, cause: 'stored session failed validation: PTC dispatch repeats subCallId' }, 's-short': { state: 'missing' as const, cause: 'the stored log no longer exists' } } } : {}), ...presetOptions, ...(scenario === 'scripted' ? { scripted: (query.get('phase') ?? 'active') as import('../../src/shared/scripted.js').ScriptedPhase, ...(query.get('delivery') === 'failed' ? { scriptedDelivery: 'failed' as const } : {}), ...(query.get('refusal') === 'parameters' ? { scriptedRefusal: true } : {}), ...(query.get('params') === 'many' ? { scriptedManyParameters: true } : {}), ...(query.get('failure') === 'infrastructure' ? { scriptedFailure: 'infrastructure' as const } : {}), ...(query.get('failure') === 'diagnostic' ? { scriptedFailure: 'diagnostic' as const } : {}), ...(query.get('hold') === 'job' ? { scriptedHold: 'job' as const } : query.get('hold') === 'pending' ? { scriptedHold: 'pending' as const } : {}) } : {}), idle: scenario === 'stage-idle', history: scenario === 'history' ? 'short' : scenario === 'history-long' ? 'long' : scenario === 'relations' ? 'short' : undefined, relations: scenario === 'relations', taskFiles: scenario === 'task-files' || scenario === 'task-files-themed', ...(policy === 'always' || policy === 'never' || policy === 'ask' ? { projectPolicy: policy } : {}), ...(boardModel === undefined ? {} : { boardModel }), ...(scenario === 'board-mcp' ? { mcpServers: ['atlassian', 'trino'] } : {}), ...(scenario === 'board-transfer' ? { transfer: { exportResult: { archive: 'AAEC', fileName: 'kanban-workflows-harness-hub-2026-10-21.json.gz', boardCount: 2, advisories: [] }, importPlan: { hubId: 'hub', origin: 'Team Hub', entries: [{ name: 'Harness board', destination: 'blocked' as const, targetBoardId: 'board', copyName: 'Harness board (imported)', orphaned: [], realigned: [], awaitingProjectKeys: [], blockReason: 'name-conflict' as const, detail: 'A board with this name already exists in this Hub.', externalScriptSources: [] }, { name: 'Review flow', destination: 'create' as const, targetBoardId: null, copyName: null, orphaned: [], realigned: [], awaitingProjectKeys: [], blockReason: null, detail: null, externalScriptSources: [] }] } } } : {}), ...(scenario === 'schedules' ? { schedules: scheduleFixtures, scheduleRuntime: scheduleRuntimeFixture } : {}), ...(scenario === 'drawer-tabs' ? { drawerTabs: true } : {}), recorded: scenario === 'routed', staleRoute: scenario === 'stale-route', attention: scenario === 'activity' || scenario === 'appearance' || scenario === 'hubs' || scenario === 'project-relocation' || scenario === 'flow-presence' || scenario === 'presence',
+const harness = createHarnessApi({ ...(observationScenario && !recoveredScenario ? { conversationObservations: { 's-long-0': { state: 'unreadable' as const, cause: 'stored session failed validation: PTC dispatch repeats subCallId' }, 's-short': { state: 'missing' as const, cause: 'the stored log no longer exists' } } } : {}), ...presetOptions, ...(scenario === 'scripted' ? { scripted: (query.get('phase') ?? 'active') as import('../../src/shared/scripted.js').ScriptedPhase, ...(query.get('delivery') === 'failed' ? { scriptedDelivery: 'failed' as const } : {}), ...(query.get('refusal') === 'parameters' ? { scriptedRefusal: true } : {}), ...(query.get('params') === 'many' ? { scriptedManyParameters: true } : {}), ...(query.get('failure') === 'infrastructure' ? { scriptedFailure: 'infrastructure' as const } : {}), ...(query.get('failure') === 'diagnostic' ? { scriptedFailure: 'diagnostic' as const } : {}), ...(query.get('hold') === 'job' ? { scriptedHold: 'job' as const } : query.get('hold') === 'pending' ? { scriptedHold: 'pending' as const } : {}) } : {}), idle: scenario === 'stage-idle', history: scenario === 'history' ? 'short' : scenario === 'history-long' ? 'long' : undefined, ...(coordinationFixture === undefined ? {} : { coordination: coordinationFixture }),
+  // A held card can also carry an independent conversation diagnosis; the two
+  // signals stay separate lines and never replace one another.
+  ...(scenario === 'coordination-holds' ? { conversationObservations: { 's-coord-b': { state: 'unreadable' as const, cause: 'stored session failed validation: PTC dispatch repeats subCallId' } } } : {}), taskFiles: scenario === 'task-files' || scenario === 'task-files-themed', ...(policy === 'always' || policy === 'never' || policy === 'ask' ? { projectPolicy: policy } : {}), ...(boardModel === undefined ? {} : { boardModel }), ...(scenario === 'board-mcp' ? { mcpServers: ['atlassian', 'trino'] } : {}), ...(scenario === 'board-transfer' ? { transfer: { exportResult: { archive: 'AAEC', fileName: 'kanban-workflows-harness-hub-2026-10-21.json.gz', boardCount: 2, advisories: [] }, importPlan: { hubId: 'hub', origin: 'Team Hub', entries: [{ name: 'Harness board', destination: 'blocked' as const, targetBoardId: 'board', copyName: 'Harness board (imported)', orphaned: [], realigned: [], awaitingProjectKeys: [], blockReason: 'name-conflict' as const, detail: 'A board with this name already exists in this Hub.', externalScriptSources: [] }, { name: 'Review flow', destination: 'create' as const, targetBoardId: null, copyName: null, orphaned: [], realigned: [], awaitingProjectKeys: [], blockReason: null, detail: null, externalScriptSources: [] }] } } } : {}), ...(scenario === 'schedules' ? { schedules: scheduleFixtures, scheduleRuntime: scheduleRuntimeFixture } : {}), ...(scenario === 'drawer-tabs' ? { drawerTabs: true } : {}), recorded: scenario === 'routed', staleRoute: scenario === 'stale-route', attention: scenario === 'activity' || scenario === 'appearance' || scenario === 'hubs' || scenario === 'project-relocation' || scenario === 'flow-presence' || scenario === 'presence',
   presence: scenario === 'presence', boardDeletionFixtures: scenario === 'board', appearanceFixtures: scenario === 'appearance', hubs: scenario === 'hubs' ? 2 : 1, initialInstruction: scenario === 'create', restricted: scenario === 'move' || scenario === 'prepare-restricted' || scenario === 'flow-restricted', ...(scenario === 'restricted-next' || scenario === 'flow-restricted-next' ? { restrictedNext: true } : {}), persist: scenario === 'board' || scenario === 'relocation-board', pending: scenario === 'appearance', auto: scenario === 'auto' || scenario === 'agent-pause', declared: scenario === 'declared' || scenario === 'declared-failed', declaredFailed: scenario === 'declared-failed', ...(scenario === 'agent-pause' ? { agentPause: true } : {}), detect: scenario === 'project-editor' || scenario === 'project-relocation' ? 'git' : 'folder', notes: scenario === 'notes', sharing: sharingViews, ...(driveCase === null ? {} : { drive: driveCase }), shareFailure: sharingCase === 'share-fail', shareRefusal: sharingCase === 'refuse-error', folderRefusal: refuse === 'folder', ...(scenario === 'prepare' ? { prepare: 'plain' as const } : scenario === 'prepare-restricted' ? { prepare: 'restricted' as const } : {}), ...(scenario === 'retained' ? { retained: [{ path: '/worktrees/gone', projectId: 'p', taskTitle: 'Moved repo', reason: 'unresolved' as const }] } : scenario === 'retained-many' ? { retained: [{ path: '/worktrees/gone', projectId: 'p', taskTitle: 'Moved repo', reason: 'unresolved' as const }, { path: '/worktrees/plain', projectId: 'p', taskTitle: 'Plain task', reason: 'folder' as const }] } : scenario === 'retained-external' ? { retained: [{ path: '/worktrees/team/attached', projectId: 'p', taskTitle: 'Attached task', reason: 'external' as const }] } : {}), ...(scenario === 'relocation-list' ? { relocation: ['waiting', 'failed', 'waiting'] as Array<'waiting' | 'failed' | null> } : scenario === 'relocation-board' ? { relocation: ['waiting', 'failed'] as Array<'waiting' | 'failed' | null> } : {}), ...(scenario === 'relocation-list' ? { extraProject: true } : {}), ...(scenario === 'flow-refused' ? { stageUpdateFailure: true } : {}), ...(scenario === 'project-adoption' ? { projectAdoption: true } : {}) });
 
 function harnessSharing(kind: string): HubSharingView {
@@ -134,6 +145,15 @@ if (presetScenario) {
   harness.mutate(state => {
     const task = state.hubs[0]!.tasks.find(value => value.id === 'short');
     if (task) { task.sessionIds = []; task.closedSessionIds = []; task.worktreeDismissed = true; }
+  });
+}
+if (scenario === 'coordination-workflow') {
+  // The diagram is the presentation under test, so the board opens on it without
+  // storing a preference the browser would have to carry between runs.
+  harness.mutate(state => {
+    const board = state.hubs[0]!.boards[0]!;
+    board.workflowYaml = 'default_view: workflow' + String.fromCharCode(10) + board.workflowYaml;
+    board.workflow = parseWorkflow(board.workflowYaml);
   });
 }
 if (flowScenario) {
@@ -585,6 +605,17 @@ function DrawerPeekScenario() {
   />;
 }
 
+/** Opens the planning card's drawer on its Coordination plan overview. */
+function CoordinationScenario() {
+  const [pageState] = useState(() => {
+    const state = createBoardPageState();
+    state.selectedTaskId = 'coord-owner';
+    taskPageState(state, 'coord-owner').section = 'Coordination plan';
+    return state;
+  });
+  return <div className="dsh-kanban" style={{ height: '100%' }}><BoardView api={harness.api} pageState={pageState} renderConversation={id => <div data-native={id} />} /></div>;
+}
+
 /** One fake Session face the drawer-sidebar spec expands and collapses. */
 function fakeSidebarFace(sessionId: string) {
   let value = false;
@@ -1019,7 +1050,9 @@ function App() {
   </>;
   if (scenario === 'scripted') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><BoardView api={harness.api} renderConversation={id => <div data-native={id} />} /></>;
   if (scenario === 'handoff') return <><style>{themeFixture}</style><ThemeSync /><div className="dsh-kanban" style={{ padding: 24 }}><ScriptedHandoffNodeView node={{ data: { seq: 1, time: 1, content: [{ type: 'text', text: 'Scripted result from CI · Execution synthetic-run · Exit passed\nCI passed. [REDACTED]' }], source: { kind: 'scripted-handoff', form: 'notice', summary: 'CI → Manual review' }, producer: { role: 'inject', label: 'scripted-handoff' }, form: 'notice' } } as never} slots={{ entriesOfSlot: () => [], subscribe: () => () => {} }} t={((key: string) => key) as never} /></div></>;
-  if (scenario === 'history' || scenario === 'history-long' || scenario === 'relations') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><div className="dsh-kanban" style={{ height: '100%' }}><BoardView api={harness.api} renderConversation={id => <div data-native={id} />} /></div></>;
+  if (scenario === 'coordination' || scenario === 'coordination-draft' || scenario === 'coordination-stopped' || scenario === 'coordination-cross-board') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><CoordinationScenario /></>;
+  if (scenario === 'coordination-workflow' || scenario === 'coordination-board' || scenario === 'coordination-holds' || scenario === 'coordination-pending') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><div className="dsh-kanban" style={{ height: '100%' }}><BoardView api={harness.api} renderConversation={id => <div data-native={id} />} /></div></>;
+  if (scenario === 'history' || scenario === 'history-long') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><div className="dsh-kanban" style={{ height: '100%' }}><BoardView api={harness.api} renderConversation={id => <div data-native={id} />} /></div></>;
   if (scenario === 'hubs') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><div className="dsh-kanban" style={{ height: '100%' }}><BoardView api={harness.api} renderConversation={id => <div data-native={id} />} /></div></>;
   if (scenario === 'appearance' || scenario === 'notes' || scenario === 'presence') return <><style>{themeFixture}</style><ThemeSync /><BoardView api={harness.api} renderConversation={id => <div data-native={id} />} onMarkAllRead={() => {}} /></>;
   if (scenario === 'drawer-tabs') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><div className="dsh-kanban" style={{ height: '100%' }}><BoardView api={harness.api} renderConversation={id => <div data-native={id} />} sessionTitles={drawerTabTitles} /></div></>;

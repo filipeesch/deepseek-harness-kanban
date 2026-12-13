@@ -16,6 +16,12 @@ export const newTaskSchema = z.strictObject({
    * task exists, so a creation never records a partial attachment set.
    */
   attachments: z.array(z.string().min(1)).optional(),
+  /**
+   * The editable Coordination Plan that will own this card's first execution. The
+   * card and the membership are persisted together and nothing starts until the
+   * reviewed plan releases the entry.
+   */
+  coordinationPlanId: z.string().min(1).optional(),
 });
 
 export type NewTask = z.infer<typeof newTaskSchema>;

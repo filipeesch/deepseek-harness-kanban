@@ -14,15 +14,18 @@ function card(overrides: Partial<HubTask> = {}): HubTask {
   };
 }
 
-/** One Hub holding the given cards, their notes, and their relations. */
-function hubWith(tasks: readonly HubTask[], input: { notes?: number; relations?: Array<{ from: string; to: string }> } = {}): HubState {
+/** One Hub holding the given cards and their notes, with an optional coordination plan. */
+function hubWith(tasks: readonly HubTask[], input: { notes?: number; coordinationPlan?: boolean } = {}): HubState {
   const notes = Array.from({ length: input.notes ?? 0 }, (_value, index) => ({
     id: 'note-' + index, taskId: tasks[0]!.id, content: 'note', tags: [],
     createdAt: '2026-11-20T09:00:00.000Z', updatedAt: '2026-11-20T09:00:00.000Z',
   }));
-  const relations = (input.relations ?? []).map((relation, index) => ({ id: 'relation-' + index, type: 'epic' as const, ...relation }));
+  const coordination = input.coordinationPlan === true
+    ? { plans: [{ id: 'plan-1', ownerTaskId: tasks[0]!.id, boardId: 'board', projectId: 'project', state: 'draft' as const, revision: 1, members: tasks.map(value => value.id), gates: [], createdAt: '2026-11-20T09:00:00.000Z', updatedAt: '2026-11-20T09:00:00.000Z' }], entries: [], releases: [] }
+    : undefined;
   return {
-    id: 'hub', name: 'Hub', revision: 1, projects: [], boards: [], tasks: [...tasks], notes, relations,
+    id: 'hub', name: 'Hub', revision: 1, projects: [], boards: [], tasks: [...tasks], notes,
+    ...(coordination === undefined ? {} : { coordination }),
     createdAt: '2026-11-20T09:00:00.000Z', updatedAt: '2026-11-20T09:00:00.000Z',
   };
 }
@@ -41,10 +44,10 @@ function gitPort(answer: boolean | Error): Pick<GitPort, 'localChanges'> {
 }
 
 describe('the deletion preview', () => {
-  it('counts conversations, notes, and relations for a card without a worktree', async () => {
+  it('counts conversations, notes, and coordination references for a card without a worktree', async () => {
     const task = card({ sessionIds: ['s1', 's2', 's3'], closedSessionIds: ['s3'] });
     const other = card({ id: 'task-2' });
-    const hub = hubWith([task, other], { notes: 2, relations: [{ from: task.id, to: other.id }] });
+    const hub = hubWith([task, other], { notes: 2, coordinationPlan: true });
     const preview = await previewDeletion({
       hub, task, project: gitProject,
       resolveTarget: async () => ({ checkout: 'none' }),
@@ -52,7 +55,7 @@ describe('the deletion preview', () => {
     });
     expect(preview.conversations).toEqual({ total: 3, closed: 1 });
     expect(preview.notes).toBe(2);
-    expect(preview.relations).toBe(1);
+    expect(preview.coordination).toEqual({ plans: 1, heldRequests: 0 });
     expect(preview.checkout).toBeUndefined();
     expect(preview.unclaimedCheckouts).toEqual([]);
   });

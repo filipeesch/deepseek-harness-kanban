@@ -14,6 +14,7 @@ import { openRevisionStorage } from './host/revision-storage.js';
 import { BoardRevisions } from './host/revisions.js';
 import { createWorkflowImagePort } from './host/workflow-image.js';
 import { createPlanFilePort } from './host/plan-files.js';
+import { CoordinationPlans } from './host/coordination.js';
 import { openKanbanStorage } from './host/storage.js';
 import { openQuestionStorage } from './host/question-storage.js';
 import { openSharingStorage } from './host/sharing/state.js';
@@ -428,7 +429,7 @@ const sessionOrigin=(session:unknown):string|undefined=>{
 const sessionParent=(session:unknown):string|undefined=>{
  try{const id=(session as {header?:{parentSession?:unknown}}|undefined)?.header?.parentSession;return id===undefined?undefined:String(id);}catch{return undefined;}
 };
-offTools=registerProductTools(ctx,app,taskMessages,{revisions,images:createWorkflowImagePort(ctx),plans:createPlanFilePort(ctx),sessionOrigin,sessionParent});
+offTools=registerProductTools(ctx,app,taskMessages,{revisions,images:createWorkflowImagePort(ctx),plans:createPlanFilePort(ctx),coordinationPlans:new CoordinationPlans(app.hubs),sessionOrigin,sessionParent});
  // An agent starts here for every lifecycle edge: a new conversation, a resume, and
  // a delegated child that joins its parent's preset revision.
  const offAgentCreated=ctx.on('agent/created',({agent})=>{boardToolPolicy.track(agent);confinedStartPin.track(agent);return undefined;},{global:true});

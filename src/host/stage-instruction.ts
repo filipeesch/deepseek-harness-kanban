@@ -8,6 +8,7 @@ import { heldMessagesFor } from '../domain/held-message.js';
 import { buildTransitionBriefing } from './stage-briefing.js';
 import { buildStageInstructionDelivery, modelFallbackNotice } from './stage-message.js';
 import { recordScriptedHandoff } from '../domain/task-history/record.js';
+import { settleCoordinationRelease } from '../domain/coordination-plan.js';
 
 /** The task scope an admission needs; the host resolves it from its task locator. */
 export interface StageInstructionTarget { hubId: string; task: HubTask; board: Board }
@@ -44,6 +45,10 @@ export interface StageInstructionDeps {
   assertExecutionContext(sessionId: string): Promise<void>;
   /** Deliver the composed instruction as the plugin-sourced message that starts the turn. */
   deliver(sessionId: string, delivery: StageInstructionDelivery): Promise<void>;
+  /** The frozen coordination release this exact entry and native identity already own. */
+  coordinationReleaseFor?(taskId: string, entryId: string | undefined, requestId: string): { releaseId: string; paragraph: string } | undefined;
+  /** The exact native evidence for one delivery identity. */
+  classifyDelivery?(sessionId: string, requestId: string): Promise<'appended' | 'queued' | 'absent' | 'unverified'>;
   /** Record a post-admission local failure without turning it into a delivery refusal. */
   report?(error: unknown): void;
 }
@@ -73,6 +78,16 @@ export interface StageInstructionRequest {
    * transaction that resolves the entry marker after native acceptance.
    */
   onAccepted?: (task: HubTask, sessionId: string) => void;
+  /**
+   * The frozen coordination release this entry carries: its paragraph joins the
+   * normal instruction, and native acceptance settles its delivery outcome.
+   */
+  coordination?: { releaseId: string; paragraph?: string };
+  /**
+   * The exact native evidence for one delivery identity: only a durable append may
+   * confirm a coordination release; a queued inbox admission stays pending.
+   */
+  classifyDelivery?(sessionId: string, requestId: string): Promise<'appended' | 'queued' | 'absent' | 'unverified'>;
 }
 
 /**
@@ -120,6 +135,13 @@ export async function admitStageInstruction(deps: StageInstructionDeps, request:
     && queuedStart.enteredAt === request.expectedEnteredAt && request.requestId !== queuedStart.deliveryId) {
     throw new KanbanError('FIRST_START_PENDING', 'A first start is already queued for this stage entry. Wait for it to settle before running the instruction.');
   }
+  // A planned creation owns this entry until the plan releases it: a manual run
+  // could otherwise resolve the marker and strand the retained first execution.
+  const deferred = task.deferredFirstStart;
+  if (deferred?.status === 'held' && deferred.columnId === request.columnId && request.expectedEnteredAt !== undefined
+    && deferred.enteredAt === request.expectedEnteredAt && request.requestId !== deferred.deliveryId) {
+    throw new KanbanError('COORDINATION_HELD', 'A Coordination Plan retains this first execution. Start the reviewed plan before running this entry.');
+  }
   let instruction = request.instruction;
   if (request.reviewedInstruction !== undefined) {
     const current = entryInstruction(column);
@@ -129,6 +151,9 @@ export async function admitStageInstruction(deps: StageInstructionDeps, request:
   } else {
     invariant(instruction.trim().length > 0, 'EMPTY_PROMPT', 'A task execution requires a non-empty instruction.');
   }
+  // The released paragraph rides the normal entry context, once: the native
+  // request identity of this entry deduplicates a retry of the same delivery.
+  if (request.coordination?.paragraph !== undefined) instruction = instruction + '\n\n' + request.coordination.paragraph;
   const sessionId = request.sessionId ?? await deps.resolveSession(task, request.columnId);
   await deps.assertExecutionContext(sessionId);
   // Both awaits above can let the task, the workflow, or the recording change, so
@@ -139,6 +164,18 @@ export async function admitStageInstruction(deps: StageInstructionDeps, request:
   // A manual retry of the same entry reuses this identity, so an instruction already queued
   // or recorded is never admitted twice; a task without an entry keeps a fresh one.
   const requestIdentity = entryId === undefined ? randomUUID() : 'stage-instruction:' + request.taskId + ':' + entryId;
+  // A release committed by the placement is identified by the delivery this entry is
+  // admitted with, even when the caller did not pass it (a scripted handoff does not).
+  const settlement = request.coordination ?? deps.coordinationReleaseFor?.(request.taskId, entryId, request.requestId ?? handoff?.id ?? requestIdentity);
+  // One durable checkpoint before the shared native transport: the plan release names
+  // the exact entry, request, and destination session, whichever producer admitted it
+  // (planned first start, saved script, manual move, or declared/automatic drain).
+  if (settlement !== undefined) {
+    await deps.transact(target.hubId, draft => {
+      const release = (draft.coordination?.releases ?? []).find(value => value.id === settlement.releaseId);
+      if (release !== undefined && (release.outcome === 'pending' || release.outcome === 'unconfirmed') && release.sessionId === undefined) (release as { sessionId?: string }).sessionId = sessionId;
+    });
+  }
   // The message is composed from the workflow and the task as they are at the moment it is
   // composed. The delivery composes it again after its own final authority check, so an edit
   // that kept this entry but changed the stage's responsibility or routes still reaches it.
@@ -177,7 +214,7 @@ export async function admitStageInstruction(deps: StageInstructionDeps, request:
     // remaining handoffs have no new first step to ride, so they use the separate path, and
     // the entry retires only when nothing is left to deliver.
     try { await deps.releaseHeld?.(request.taskId, request.columnId); } catch { /* reported by the port */ }
-    await finalizeEntry(false);
+    await finalizeEntry(false, settlement === undefined ? undefined : 'appended');
     return sessionId;
   }
   const delivery = compose(deps.locate(request.taskId));
@@ -191,7 +228,9 @@ export async function admitStageInstruction(deps: StageInstructionDeps, request:
   }
   // Reading the entry again after the send decides acceptance ownership from live state.
   const retains = deps.retainsEntry?.(deps.locate(request.taskId).task, request.columnId, sessionId) === true;
-  await finalizeEntry(retains);
+  let coordinationOutcome: 'appended' | 'queued' | 'absent' | 'unverified' | undefined;
+  if (settlement !== undefined) coordinationOutcome = await deps.classifyDelivery?.(sessionId, request.requestId ?? handoff?.id ?? requestIdentity) ?? 'unverified';
+  await finalizeEntry(retains, coordinationOutcome);
   // The stage's messages wait for its instruction, so they are released only after it
   // was delivered; the ones that conversation itself receives travel with its first step.
   // A release failure is reported by the host and never undoes the entry.
@@ -204,8 +243,8 @@ export async function admitStageInstruction(deps: StageInstructionDeps, request:
    * other caller keeps the established failure reporting, so a manual run never reports
    * success with its entry still runnable.
    */
-  async function finalizeEntry(retains: boolean): Promise<void> {
-    try { await settleEntry(retains); } catch (error) {
+  async function finalizeEntry(retains: boolean, coordinationOutcome?: 'appended' | 'queued' | 'absent' | 'unverified'): Promise<void> {
+    try { await settleEntry(retains, coordinationOutcome); } catch (error) {
       if (request.onAccepted === undefined) throw error;
       deps.report?.(error);
     }
@@ -215,18 +254,30 @@ export async function admitStageInstruction(deps: StageInstructionDeps, request:
    * conversation durably records the instruction and every handoff the first step carried;
    * a recovery retry retires it only once nothing is left to deliver.
    */
-  async function settleEntry(retains: boolean): Promise<void> {
+  async function settleEntry(retains: boolean, coordinationOutcome?: 'appended' | 'queued' | 'absent' | 'unverified'): Promise<void> {
     await deps.transact(target.hubId, draft => {
       const current = draft.tasks.find(value => value.id === task.id);
       if (!current) return;
       // The native admission already happened for this exact entry, so its durable
       // record settles even if the entry was replaced while the send was in flight.
       request.onAccepted?.(current, sessionId);
+      let settledOutcome: 'confirmed' | 'pending' | 'unconfirmed' | undefined;
+      if (settlement !== undefined) {
+        // Only a durable append confirms a release here. A successful transport that
+        // has not appended yet stays pending (queued or not yet observable), so a
+        // normal follow-up is never mislabelled unconfirmed; the native append event
+        // and startup reconciliation settle the remaining states.
+        settledOutcome = coordinationOutcome === 'appended' ? 'confirmed' : 'pending';
+        settleCoordinationRelease(draft, settlement.releaseId, settledOutcome, sessionId);
+      }
       if (entryId !== undefined && current.stageEntry?.id !== entryId) return;
       if (handoff && current.scriptedHandoff?.id === handoff.id) {
         const accepted = current.scriptedHandoff; accepted.acceptedAt = new Date().toISOString(); delete accepted.error;
         recordScriptedHandoff(current,{at:accepted.acceptedAt,deliveryId:accepted.id,executionId:accepted.executionId,fromColumnId:accepted.fromColumnId,columnId:current.columnId,outcome:'accepted',exit:accepted.exit,message:accepted.message,...(accepted.params===undefined?{}:{parameters:accepted.params})});
       }
+      // An unconfirmed coordinated delivery keeps this entry runnable as the explicit
+      // safe-retry affordance; a later confirmation retires it instead.
+      if (settledOutcome !== undefined && settledOutcome !== 'confirmed') return;
       const marker = current.instructionPending;
       if (!marker || marker.columnId !== request.columnId) return;
       if (request.expectedEnteredAt !== undefined && marker.enteredAt !== request.expectedEnteredAt) return;

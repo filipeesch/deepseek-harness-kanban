@@ -44,3 +44,21 @@ export function settleFirstStart(
   record.at = at;
   return true;
 }
+/**
+ * Apply the outcome of a released planned first execution. It settles only the
+ * exact retained identity and never downgrades an accepted start.
+ */
+export function settleDeferredFirstStart(task: Pick<Task, 'deferredFirstStart'>, deliveryId: string, outcome: { status: 'started' | 'failed'; sessionId?: string; error?: Problem }, at: string): boolean {
+  const deferred = task.deferredFirstStart;
+  if (deferred === undefined || deferred.deliveryId !== deliveryId || (deferred.status !== 'held' && deferred.status !== 'released')) return false;
+  if (outcome.status === 'started') {
+    deferred.status = 'started';
+    if (outcome.sessionId !== undefined) deferred.sessionId = outcome.sessionId;
+    delete deferred.error;
+  } else {
+    deferred.status = 'failed';
+    if (outcome.error !== undefined) deferred.error = outcome.error;
+  }
+  deferred.at = at;
+  return true;
+}

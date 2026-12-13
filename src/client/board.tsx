@@ -38,6 +38,7 @@ import { ACTIVE_HUB_KEY, readBoardPreferences, readStorage, writeBoardPreference
 import { allTasks, normalizeSnapshot } from './snapshot-normalize.js';
 import { scopedCommand } from './command-scope.js';
 import { boardView } from './board-projection.js';
+import { coordinationHoldMarkers } from './coordination/coordination-view.js';
 import { projectScopeActivity, type ScopeActivity } from './scope-activity.js';
 import { BoardTabRow, HubTabRow } from './hub-nav.js';
 import { asProblem } from './ui.js';
@@ -268,6 +269,20 @@ export function BoardView({ api, renderConversation, pageState, sessionTitles, c
     const entering = selectedIdRef.current === null && !prefersReducedMotion();
     setDrawerClosing(false); setDrawerEntering(entering); setSelectedId(taskId);
   }, [preferences, setDrawerClosing, setDrawerEntering, setSelectedId]);
+  /**
+   * Open a card the coordination sections name, wherever the Hub projection says it
+   * lives. A card on another board takes the native board switch first and then the
+   * same drawer open the board uses, so the plan never invents a parallel navigation.
+   */
+  function openTaskOnBoard(taskId: string, boardId?: string) {
+    if (boardId !== undefined && activeHub !== undefined && boardId !== activeBoard?.id) {
+      const target = activeHub.boards.find(value => value.id === boardId);
+      // A board the Hub no longer carries is never invented; the card stays unopened.
+      if (target === undefined) return;
+      selectBoard(activeHub.id, target.id);
+    }
+    openTask(taskId);
+  }
   // The notice port is the only place that knows the transport; the model stays data.
   const noticeHandlers = useMemo<NoticeHandlers>(() => ({
     openTask,
@@ -377,6 +392,9 @@ export function BoardView({ api, renderConversation, pageState, sessionTitles, c
   // One projection feeds both the painted lists and the motion frame, so the order
   // the frame compares is exactly the order the board renders.
   const columnPlan = state === undefined ? [] : planColumns(state.workflow, visible, optimistic);
+  // The column board and the diagram read the same markers, so a held card can never
+  // present the neutral hold in one presentation and not in the other.
+  const coordinationHolds = useMemo(() => coordinationHoldMarkers(state?.coordination, state?.tasks ?? EMPTY_TASKS, state?.workflow.columns), [state]);
   const layoutKeys = cardLayoutKeys(columnPlan);
   const motionResetKey = [activeHub?.id ?? '', activeBoard?.id ?? '', search, projectFilter].join('|');
 
@@ -415,7 +433,7 @@ export function BoardView({ api, renderConversation, pageState, sessionTitles, c
       const found = snapshot?.conversationObservations?.[sessionId];
       return found === undefined ? [] : [found];
     }));
-    return <BoardCard key={task.id} task={task} column={column} projectName={project} attention={attention} workflow={workflow} selectionMode={selectionMode} selected={selectedIds.has(task.id)} autoRun={autoRun} decisionWindow={decisionWindow} autoModePending={autoModePending.has(task.id)} onToggleAutoMode={toggleAutoMode} onOpen={openTask} onToggleSelect={toggleSelect} onBeginDrag={begin} shouldSuppressClick={shouldSuppressClick} onMoveTask={advanceTask} advancePending={advancePending.has(task.id)} onRun={moves.requestRun} {...(observation === undefined ? {} : { sessionObservation: observation })} />;
+    return <BoardCard key={task.id} task={task} column={column} projectName={project} attention={attention} workflow={workflow} selectionMode={selectionMode} selected={selectedIds.has(task.id)} autoRun={autoRun} decisionWindow={decisionWindow} autoModePending={autoModePending.has(task.id)} onToggleAutoMode={toggleAutoMode} onOpen={openTask} onToggleSelect={toggleSelect} onBeginDrag={begin} shouldSuppressClick={shouldSuppressClick} onMoveTask={advanceTask} advancePending={advancePending.has(task.id)} onRun={moves.requestRun} {...(observation === undefined ? {} : { sessionObservation: observation })} {...(coordinationHolds[task.id] === undefined ? {} : { coordinationHold: coordinationHolds[task.id]! })} />;
   }
 
   function onBoardPointerDown(event: React.PointerEvent<HTMLDivElement>) {
@@ -516,11 +534,12 @@ export function BoardView({ api, renderConversation, pageState, sessionTitles, c
                 advancePending,
                 onAdvance: advanceTask,
                 onRun: moves.requestRun,
+                coordinationHolds,
               }}
             />
           : <BoardColumnsView plan={columnPlan} layoutKeys={layoutKeys} resetKey={motionResetKey} workflow={state.workflow} drag={drag} renderCard={renderCard} renderNewTaskButton={creation.renderButton} onEditStage={openStageEditor} />}
       </BoardBody>
-      {selected && <TaskDrawer key={selected.id} task={selected} attention={snapshot?.attention[selected.id] ?? EMPTY_ATTENTION} conversationAttention={snapshot?.conversationAttention} viewState={taskPageState(preferences, selected.id)} state={state} api={api} run={run} renderConversation={renderConversation} onEditStage={openStageEditor} {...(navigation === undefined ? {} : { navigation })} {...(onOpenSession === undefined ? {} : {
+      {selected && <TaskDrawer key={selected.id} task={selected} attention={snapshot?.attention[selected.id] ?? EMPTY_ATTENTION} conversationAttention={snapshot?.conversationAttention} viewState={taskPageState(preferences, selected.id)} state={state} api={api} run={run} renderConversation={renderConversation} onEditStage={openStageEditor} {...(activeBoard === undefined ? {} : { boardName: activeBoard.name })} {...(navigation === undefined ? {} : { navigation })} {...(onOpenSession === undefined ? {} : {
         // Revealing the foreign branch in the main chat is the drawer's own navigation,
         // so the coordinator must not claim it again.
         onOpenInMain: (sessionId: string) => {
@@ -530,7 +549,7 @@ export function BoardView({ api, renderConversation, pageState, sessionTitles, c
           navigation?.suppressNextNavigation?.(sessionId);
           onOpenSession(sessionId);
         },
-      })} onClose={requestCloseDrawer} onMove={moveTo} onDanger={requestDanger} onForce={destructive.openForce} onToggleAutoMode={toggleAutoMode} autoModePending={autoModePending.has(selected.id)} sessionTitles={sessionTitles} {...(conversationLeases === undefined ? {} : { conversationLeases })} entering={drawerEntering} closing={drawerClosing} autoRun={autoRun} />}
+      })} onClose={requestCloseDrawer} onOpenTask={openTaskOnBoard} onMove={moveTo} onDanger={requestDanger} onForce={destructive.openForce} onToggleAutoMode={toggleAutoMode} autoModePending={autoModePending.has(selected.id)} sessionTitles={sessionTitles} {...(conversationLeases === undefined ? {} : { conversationLeases })} entering={drawerEntering} closing={drawerClosing} autoRun={autoRun} />}
       {destructive.state.view && (() => {
         const view = destructive.state.view;
         const task = state.tasks.find(value => value.id === view.request.taskId);

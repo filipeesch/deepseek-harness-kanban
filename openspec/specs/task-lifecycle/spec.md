@@ -295,7 +295,7 @@ Because the tool returns without waiting for the cleanup, and the queued work ma
 
 - **WHEN** an agent admits a deletion whose card is idle and whose checkout is removable
 - **THEN** the operation is recorded and queued, and the tool returns without waiting for the cleanup
-- **AND** the card, its shared notes, and its incident relations are removed once the background work finishes
+- **AND** the card and its shared notes are removed once the background work finishes
 - **AND** its conversations are archived with their histories retained and its Git branch is kept
 
 #### Scenario: Wait for a running conversation instead of stopping it
@@ -328,3 +328,10 @@ Because the tool returns without waiting for the cleanup, and the queued work ma
 - **WHEN** the agent-admitted deletion path is compared with the interface path for the same card
 - **THEN** the same checkouts are removable, the same discard consent is required, and neither path refuses on sharing
 - **AND** the agent path removes nothing the interface path would keep
+
+#### Scenario: Remove a card referenced by a coordination plan
+
+- **WHEN** a referenced card is deleted through either surface
+- **THEN** a live request of the deleted card cannot execute
+- **AND** a prerequisite referencing the deleted card is reported as invalid rather than satisfied or implicitly removed
+- **AND** committed releases for surviving cards keep their historical context
