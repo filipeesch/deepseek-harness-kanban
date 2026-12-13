@@ -3,23 +3,45 @@ import { invariant } from '../../shared/errors.js';
 import type { InterCardMessaging } from '../inter-card-messaging.js';
 import { normal, text } from './support.js';
 
-export function messageTools(messaging: InterCardMessaging): ToolDefinition[] {
+/** The host-verified authorization a standalone DSH chat needs before it messages a task. */
+export interface StandaloneMessageAccess {
+  /** Whether this native conversation belongs to a card; a card sender uses its own path. */
+  hasTask(sessionId: string): boolean;
+  /** The verified Hub of a standalone caller for one explicit target, or undefined. */
+  authorize(callerSessionId: string, targetTaskId: string): Promise<{ readonly hubId: string; readonly hubName: string } | undefined>;
+}
+
+export function messageTools(messaging: InterCardMessaging, standalone?: StandaloneMessageAccess): ToolDefinition[] {
   return [
     normal('send_task_message',
-      'Send one message from this task conversation: to another task in the same Hub, or to another conversation of this task. Use it when the user explicitly requests the message, or when this conversation\'s stage instruction explicitly directs it; never message for unsolicited progress tracking. Omit task_id to address this task: the main conversation by default, an agent conversation with agent, and a stage with deliver_at. A message with deliver_at is held and delivered when the task first enters that stage, together with that stage\'s instruction when the destination conversation is the same, so it reports the work of a finished stage without racing the next one; a message without it is delivered now. Name another task of the same Hub with task_id; agent then addresses that task\'s conversation of that agent, deliver_at is refused, and the message is delivered now. An explicitly blank task_id is refused instead of addressing this task, and an empty body is refused. To request a stage transition, read the target\'s targets with list_allowed_transitions first, then name the destination stage identifier and the reason in the body; the target\'s own stage conditions decide whether it declares, and this call neither validates nor moves anything. When the user or the directing stage instruction asks for a reply, or when you need the transition outcome, ask for it explicitly in the message body. A reply is allowed only when the received message asks for one, or when the user in this conversation asks you to reply; a reply names the sending task and, when the message came from an agent conversation, that agent. Never invent a reply request.',
+      'Send one message from this conversation: to another task in the same Hub, to another conversation of this task, or — from an authorized standalone DSH chat — to an explicitly named task. Use it when the user explicitly requests the message, or when this conversation\'s stage instruction explicitly directs it; never message for unsolicited progress tracking. Omit task_id to address this task: the main conversation by default, an agent conversation with agent, and a stage with deliver_at. A message with deliver_at is held and delivered when the task first enters that stage, together with that stage\'s instruction when the destination conversation is the same, so it reports the work of a finished stage without racing the next one; a message without it is delivered now. Name another task of the same Hub with task_id; agent then addresses that task\'s conversation of that agent, deliver_at is refused, and the message is delivered now. A standalone DSH chat has no sending task: it must name task_id explicitly, cannot use deliver_at, and reaches only a task in the Hub its own native workspace is verified in; a task or session ID is not a permission grant. The result and the transcript identify the actual sender: a card conversation or a standalone DSH agent conversation, which has no task to reply to. An explicitly blank task_id is refused instead of addressing this task, and an empty body is refused. To request a stage transition, read the target\'s targets with list_allowed_transitions first, then name the destination stage identifier and the reason in the body; the target\'s own stage conditions decide whether it declares, and this call neither validates nor moves anything. When the user or the directing stage instruction asks for a reply, or when you need the transition outcome, ask for it explicitly in the message body. A reply is allowed only when the received message asks for one, or when the user in this conversation asks you to reply; a reply names the sending task and, when the message came from an agent conversation, that agent. Never invent a reply request, and never invent a task to reply to a standalone sender.',
       {
-        task_id: text('Target task ID. Omit it to address this task; an explicitly blank ID is refused rather than treated as that omission. A different task must belong to the same Hub, and it may then be addressed together with agent but never with deliver_at.'),
+        task_id: text('Target task ID. Omit it to address this task inside a task conversation; an explicitly blank ID is refused rather than treated as that omission. A different task must belong to the same Hub, and it may then be addressed together with agent but never with deliver_at. A standalone DSH chat must supply it explicitly.'),
         agent: text('Agent identifier, resolved from the target task\'s workflow. It names an agent conversation of this task, or of another task of the same Hub, which is how a reply reaches a specialist. An agent the workflow does not declare is refused.'),
-        deliver_at: text('Stage identifier of this task, which must be the addressee. The host holds the message and delivers it when the task first enters that stage; with another task it is refused.'),
+        deliver_at: text('Stage identifier of this task, which must be the addressee. The host holds the message and delivers it when the task first enters that stage; with another task or a standalone sender it is refused.'),
         message: text('Message body. Required and nonblank. Include an explicit reply request only when the user, the stage instruction that directed the message, or the need for the transition outcome requires one.', true),
       },
       async (args, exec) => {
         invariant(exec.agent, 'MISSING_SESSION', 'Sending a task message requires an owning native conversation.');
+        const senderSessionId = String(exec.agent.id);
+        // Authorization runs before the service prepares, creates, or messages anything.
+        let verified: { readonly hubId: string; readonly hubName: string } | undefined;
+        if (standalone !== undefined && !standalone.hasTask(senderSessionId)) {
+          invariant(args.task_id !== undefined && args.task_id.trim().length > 0, 'STANDALONE_TARGET_REQUIRED',
+            'A standalone DSH chat must name an explicit target task; it has no sending task to address by omission.');
+          invariant(args.deliver_at === undefined, 'STANDALONE_STAGE_ADDRESS',
+            'A standalone DSH chat cannot hold a message for a later stage; that address belongs to the sending task.');
+          const authorized = await standalone.authorize(senderSessionId, args.task_id.trim());
+          invariant(authorized !== undefined, 'CONVERSATION_ACCESS_DENIED',
+            'The target task is not available under this conversation\'s authorization: a standalone DSH chat reaches only a task in the Hub its native workspace is verified in. Knowing the task ID is not a grant.');
+          verified = authorized;
+        }
         return messaging.send({
-          senderSessionId: String(exec.agent.id),
+          senderSessionId,
           ...(args.task_id === undefined ? {} : { targetTaskId: args.task_id }),
           ...(args.agent === undefined ? {} : { agent: args.agent }),
           ...(args.deliver_at === undefined ? {} : { deliverAt: args.deliver_at }),
+          ...(verified === undefined ? {} : { standalone: verified }),
           body: args.message,
           callId: String(exec.callId),
         });

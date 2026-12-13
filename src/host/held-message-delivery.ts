@@ -19,6 +19,8 @@ export function composeHeldMessageDelivery(task: HubTask, workflow: Workflow, me
     requestId: message.id,
     senderSessionId: message.fromSessionId,
     senderTaskId: task.id,
+    senderKind: 'card',
+    ...(sender === undefined ? {} : { senderAgent: sender }),
     text,
     summary: buildTaskMessageSummary(task.title),
   };

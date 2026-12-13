@@ -6,6 +6,8 @@ import type { TaskMessageDeliveryPort } from '../shared/ports.js';
 import {
   buildSameTaskMessageSummary,
   buildSameTaskMessageText,
+  buildStandaloneMessageSummary,
+  buildStandaloneMessageText,
   buildTaskMessageSummary,
   buildTaskMessageText,
   taskMessageIdentity,
@@ -33,8 +35,13 @@ export interface InterCardMessagingDeps {
 }
 
 export interface SendTaskMessageInput {
-  /** The calling native conversation; it must belong to a task. */
+  /** The calling native conversation: a task conversation, or a verified standalone one. */
   readonly senderSessionId: string;
+  /**
+   * The verified Hub of a standalone caller, absent when the caller is a task
+   * conversation. Its presence is a host assertion, never a model-supplied value.
+   */
+  readonly standalone?: { readonly hubId: string; readonly hubName: string };
   /** The target task; omitted means the sending task. */
   readonly targetTaskId?: string;
   /** An agent of the target task; a reply to a specialist addresses it across tasks too. */
@@ -56,8 +63,6 @@ export class InterCardMessaging {
   constructor(private readonly deps: InterCardMessagingDeps) {}
 
   async send(input: SendTaskMessageInput): Promise<TaskMessageResult> {
-    const sender = this.deps.locateBySession(input.senderSessionId);
-    invariant(sender, 'MISSING_TASK_CONTEXT', 'Task messages are available only inside a task conversation.');
     // Omitting the target is the one documented way to address the sending task; a
     // blank identifier is a mistake, and reading it as that omission would deliver to
     // the conversation the caller was trying to address beyond.
@@ -65,6 +70,13 @@ export class InterCardMessaging {
       'A task ID cannot be blank. Omit task_id to address the sending task.');
     const body = input.body.trim();
     invariant(body.length > 0, 'EMPTY_MESSAGE', 'A task message requires a non-empty body.');
+    const sender = this.deps.locateBySession(input.senderSessionId);
+    // A standalone chat has no sending card: it addresses an explicit task under the
+    // host-verified Hub the tool layer resolved, and never invents a sender.
+    if (sender === undefined) {
+      invariant(input.standalone !== undefined, 'MISSING_TASK_CONTEXT', 'Task messages are available only inside a task conversation or an authorized standalone DSH chat.');
+      return this.sendStandalone(input, input.standalone, body);
+    }
     const sameTask = input.targetTaskId === undefined || input.targetTaskId === sender.task.id;
     if (sameTask) return this.sendWithinTask(sender, input, body);
 
@@ -89,7 +101,7 @@ export class InterCardMessaging {
     }, body);
     const summary = buildTaskMessageSummary(sender.task.title);
     const requestId = taskMessageIdentity(input.senderSessionId, input.callId);
-    const delivery: TaskMessageDelivery = { requestId, senderSessionId: input.senderSessionId, senderTaskId: sender.task.id, text, summary };
+    const delivery: TaskMessageDelivery = { requestId, senderSessionId: input.senderSessionId, senderTaskId: sender.task.id, senderKind: 'card', ...(senderAgentId === undefined ? {} : { senderAgent: senderAgentId }), text, summary };
 
     // Prepare the addressed conversation of the target task, then re-read the target
     // so the receipt reports the conversation and stage it actually reached.
@@ -108,6 +120,45 @@ export class InterCardMessaging {
       requestId,
       senderTaskId: sender.task.id,
       target: { taskId: current.task.id, title: current.task.title, sessionId, columnId: current.task.columnId, activity: deliveredActivity },
+      createdConversation: prepared?.createdConversation === true && prepared.sessionId === sessionId,
+      ...(prepared?.createdWorktree === undefined ? {} : { createdWorktree: prepared.createdWorktree }),
+    };
+  }
+
+  /** A message from a verified standalone chat: explicit target, same Hub, no stage address. */
+  private async sendStandalone(
+    input: SendTaskMessageInput,
+    standalone: { readonly hubId: string; readonly hubName: string },
+    body: string,
+  ): Promise<TaskMessageResult> {
+    invariant(input.targetTaskId !== undefined, 'STANDALONE_TARGET_REQUIRED', 'A standalone DSH chat must name an explicit target task; omitting it addresses a sending task that this chat does not have.');
+    invariant(input.deliverAt === undefined, 'STANDALONE_STAGE_ADDRESS', 'A standalone DSH chat cannot hold a message for a later stage; that address belongs to the sending task.');
+    const target = this.deps.locate(input.targetTaskId);
+    invariant(target, 'TASK_NOT_FOUND', 'The target task does not exist.');
+    invariant(target.hubId === standalone.hubId, 'CROSS_HUB_MESSAGE', 'A task message must target a task in the same Hub.');
+    const targetAgent = input.agent === undefined ? undefined : agentFor(target.board.workflow, input.agent);
+    invariant(input.agent === undefined || targetAgent !== undefined, 'AGENT_NOT_FOUND', 'The target workflow does not declare that agent.');
+    const targetAgentId = targetAgent === undefined || targetAgent.id === MAIN_AGENT_ID ? undefined : targetAgent.id;
+    const text = buildStandaloneMessageText({ hubName: standalone.hubName, sessionId: input.senderSessionId }, body);
+    const summary = buildStandaloneMessageSummary();
+    const requestId = taskMessageIdentity(input.senderSessionId, input.callId);
+    const delivery: TaskMessageDelivery = { requestId, senderSessionId: input.senderSessionId, senderKind: 'standalone', text, summary };
+    // The addressed conversation is prepared exactly as a card sender would prepare it,
+    // so a target that needs a first conversation still receives one.
+    const prepared = targetAgentId === undefined
+      ? (mainConversationId(target.task) === undefined ? await this.deps.prepare(target.task.id) : undefined)
+      : undefined;
+    const sessionId = targetAgentId === undefined
+      ? mainConversationId(this.deps.locate(target.task.id)!.task) ?? prepared!.sessionId
+      : await this.deps.agentConversation(target.task.id, targetAgentId);
+    const current = this.deps.locate(target.task.id);
+    invariant(current, 'TASK_NOT_FOUND', 'The target task no longer exists.');
+    await this.deps.delivery.deliver(sessionId, delivery);
+    const activity = await this.activityOf(current.task);
+    return {
+      delivered: true,
+      requestId,
+      target: { taskId: current.task.id, title: current.task.title, sessionId, columnId: current.task.columnId, activity },
       createdConversation: prepared?.createdConversation === true && prepared.sessionId === sessionId,
       ...(prepared?.createdWorktree === undefined ? {} : { createdWorktree: prepared.createdWorktree }),
     };
@@ -155,7 +206,7 @@ export class InterCardMessaging {
       : await this.deps.agentConversation(sender.task.id, targetAgent);
     const current = this.deps.locate(sender.task.id);
     invariant(current, 'TASK_NOT_FOUND', 'The task no longer exists.');
-    const delivery: TaskMessageDelivery = { requestId, senderSessionId: input.senderSessionId, senderTaskId: sender.task.id, text, summary };
+    const delivery: TaskMessageDelivery = { requestId, senderSessionId: input.senderSessionId, senderTaskId: sender.task.id, senderKind: 'card', ...(senderAgentId === undefined ? {} : { senderAgent: senderAgentId }), text, summary };
     await this.deps.delivery.deliver(sessionId, delivery);
     const activity = await this.activityOf(current.task);
     return {

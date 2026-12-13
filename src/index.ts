@@ -457,6 +457,14 @@ offTools=registerProductTools(ctx,app,taskMessages,{revisions,images:createWorkf
     return {kind:'card' as const,taskId:senderTaskId,...(senderSessionId===undefined?{}:{sessionId:senderSessionId}),...(agent===undefined?{}:{agent})};
    },
   },
+  standaloneMessages:{
+   hasTask:id=>app.locator.bySession(id)!==undefined,
+   authorize:async(caller,target)=>{
+    const value=await authorizeStandaloneSend(conversationAccess,caller,target);
+    if(value===undefined)return undefined;
+    return {hubId:value.hubId,hubName:hubs.requireHub(value.hubId).name};
+   },
+  },
 });
  // An agent starts here for every lifecycle edge: a new conversation, a resume, and
  // a delegated child that joins its parent's preset revision.

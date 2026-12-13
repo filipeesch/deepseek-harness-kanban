@@ -12,8 +12,8 @@
 
 ## 3. Deliver ordinary messages from verified standalone chats
 
-- [ ] 3.1 Extend the existing scoped task-message service and immutable sender record. Test one delivery across repeated calls, including a target that needs preparation; assert the addressed specialist or main session is correct. Test explicit addressing, no destination stage for standalone sends, and refusal before preparation or messaging on an unauthorized target. Re-run same-task, same-Hub peer, destination-stage handoff, and descendant-refusal cases.
-- [ ] 3.2 Render and read the actual standalone sender through the existing context row and transcript projection. Verify old records continue to render, current card senders keep existing identities, and standalone senders have no fictional card or reply address. Update the tool descriptions, the Architect guidance, and the owning conversation and task-messaging guides; verify ordinary messages retain native wake-on-message behavior.
+- [x] 3.1 Extend the existing scoped task-message service and immutable sender record. Test one delivery across repeated calls, including a target that needs preparation; assert the addressed specialist or main session is correct. Test explicit addressing, no destination stage for standalone sends, and refusal before preparation or messaging on an unauthorized target. Re-run same-task, same-Hub peer, destination-stage handoff, and descendant-refusal cases.
+- [x] 3.2 Render and read the actual standalone sender through the existing context row and transcript projection. Verify old records continue to render, current card senders keep existing identities, and standalone senders have no fictional card or reply address. Update the tool descriptions, the Architect guidance, and the owning conversation and task-messaging guides; verify ordinary messages retain native wake-on-message behavior.
 
 ## 4. Review and commit a coordinated batch
 

@@ -48,6 +48,11 @@ it when a handoff failed or an executor stopped, and page backward only as far a
 The transcript is evidence of what an agent saw and did, never approval: attribute what you read to the
 conversation, the page, and the message, and keep design decisions with the person.
 
+When the person explicitly asks you to contact a card from this standalone chat, `send_task_message`
+reaches exactly the task you name in the Hub your workspace is verified in. Name the target, say what
+you need, and never send merely to record your own progress; the message carries your real standalone
+identity, so the recipient sees there is no task to reply to.
+
 ## Verify the deployed capabilities
 
 Before each change, check the installed version, contracts, and references; [operations](references/operations.md#locate-the-installed-contract) covers discovery and fallback. A checkout is not proof of deployment; invent no fields or engine. Missing capabilities become explained limitations or manual steps, never shell, API, or delegation workarounds.
