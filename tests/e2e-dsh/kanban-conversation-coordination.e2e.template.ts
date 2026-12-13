@@ -406,7 +406,7 @@ it('delivers one passive instruction notice in an already-admitted turn and neve
 
 it('delivers one task message from a verified standalone chat and refuses an unverified one', { timeout: 180_000 }, async () => {
   const scaffold = await modelledScaffold(SEND_OVERRIDE, 'coordination-send');
-  const { events } = services(scaffold);
+  const { command, events } = services(scaffold);
   const scope = await projectAndBoard(scaffold);
   const target = await taskWithConversation(scaffold, { ...scope, title: 'Standalone target' });
   const standalone = String(await seedSession(scaffold, await readFile(ORDINARY_FIXTURE, 'utf8'), 'kanban-coordination-standalone'));
@@ -469,6 +469,20 @@ it('delivers one task message from a verified standalone chat and refuses an unv
   await new Promise(resolve => setTimeout(resolve, 100));
   expect(received()).toHaveLength(1);
   expect(events(target.sessionId).filter(event => event.type === 'turn/start').length).toBe(turnsBefore);
+
+  // A retry is still the same delivery even after the host selects a new open tab.
+  await command({ type: 'conversation.close', taskId: target.taskId, sessionId: target.sessionId });
+  const replacement = await command({ type: 'conversation.create', taskId: target.taskId });
+  const replacementId = String(replacement.commandReceipt.id);
+  expect(replacementId).not.toBe(target.sessionId);
+  const replayed = await dispatch(scaffold, 'send_task_message', { task_id: target.taskId, message: 'Please report the handoff.' }, standalone);
+  const replayedResult = replayed.results[0]!.result as unknown as typeof sentResult;
+  expect(replayedResult.isError).toBe(false);
+  expect(replayedResult.value?.target.sessionId).toBe(target.sessionId);
+  const replacementAgent = await scaffold.ctx.sessionController.resolveAgent(SessionId(replacementId));
+  if ('error' in replacementAgent) throw replacementAgent.error;
+  expect(events(replacementId).filter(event => event.type === 'turn/start' || (event.type === 'user/message' && event.data?.source?.kind === 'task-message'))).toEqual([]);
+  expect(received()).toHaveLength(1);
   await mkdir(join(KANBAN_ROOT, '.verification'), { recursive: true });
   await writeFile(join(KANBAN_ROOT, '.verification/coordination-standalone-send.json'), JSON.stringify({
     delivered: value,

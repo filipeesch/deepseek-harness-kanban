@@ -771,8 +771,11 @@ export class HubStore {
   async closeSession(taskId: string, sessionId: string): Promise<HubTask> {
     return this.transact(draft => operations.closeSession(draft, taskId, sessionId, this.deps()));
   }
-  async reopenSession(taskId: string, sessionId: string): Promise<HubTask> {
-    return this.transact(draft => operations.reopenSession(draft, taskId, sessionId, this.deps()));
+  async reopenSession(taskId: string, sessionId: string, admit?: () => Promise<void>): Promise<HubTask> {
+    return this.transact(async draft => {
+      await admit?.();
+      return operations.reopenSession(draft, taskId, sessionId, this.deps());
+    });
   }
 
   async saveNote(taskId: string, input: NoteInput): Promise<Note> {

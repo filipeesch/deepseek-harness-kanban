@@ -3,7 +3,8 @@ import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools';
 import { InterCardMessaging } from '../../src/host/inter-card-messaging.js';
 import { messageTools, type StandaloneMessageAccess } from '../../src/host/tools/messages.js';
 import { createTaskMessageDelivery } from '../../src/host/task-message-delivery.js';
-import { createTaskMessage } from '../../src/host/task-message.js';
+import { createTaskMessage, TASK_MESSAGE_SOURCE_KIND } from '../../src/host/task-message.js';
+import { deliveryRecorded } from '../../src/host/plugin-message-delivery.js';
 import { fakeLocatedTask } from './helpers.js';
 
 function execution(id: string, callId = 'call-1'): ToolRunContext {
@@ -23,7 +24,11 @@ function fixture(input: { targetHubId?: string; targetOpen?: string[] } = {}) {
   // The native seam resolves and dedupes first, then awaits verify and runs the
   // synchronous recipient check immediately before steering.
   const delivery = { deliver: vi.fn(async (_sessionId: string, value: { verify?: () => Promise<void>; assertCurrent?: () => void }) => { await value.verify?.(); value.assertCurrent?.(); }) };
-  const prepare = vi.fn(async () => { preparedSession = 'prepared-session'; return { sessionId: 'prepared-session', createdConversation: true }; });
+  const prepare = vi.fn(async (_id: string, admit?: () => Promise<void>) => {
+    await admit?.();
+    preparedSession = 'prepared-session';
+    return { sessionId: 'prepared-session', createdConversation: true };
+  });
   const service = new InterCardMessaging({
     locateBySession: () => undefined,
     locate: id => id === 'target' ? target() : undefined,
@@ -78,7 +83,7 @@ describe('send_task_message from a standalone DSH chat', () => {
     await expect(service.send({
       senderSessionId: 'standalone-session', targetTaskId: 'target',
       standalone: { hubId: 'hub', hubName: 'Hub' }, body: 'Hello', callId: 'call-revoked',
-      reauthorize: async () => false,
+      reauthorize: vi.fn<() => Promise<boolean>>().mockResolvedValueOnce(true).mockResolvedValueOnce(false),
     })).rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
     expect(delivery.deliver).toHaveBeenCalledTimes(1);
     expect(steer).not.toHaveBeenCalled();
@@ -141,6 +146,35 @@ describe('send_task_message from a standalone DSH chat', () => {
 });
 
 describe('standalone delivery deduplication', () => {
+  it('keeps one admission across simultaneous retries and recipient replacement, including a fresh service', async () => {
+    let open = ['initial'];
+    const logs = new Map<string, unknown[]>();
+    const steer = vi.fn((agent: { id: string }, message: unknown) => {
+      logs.set(agent.id, [...(logs.get(agent.id) ?? []), { type: 'user/message', data: message }]);
+    });
+    const make = () => new InterCardMessaging({
+      locateBySession: () => undefined,
+      locate: () => fakeLocatedTask({ taskId: 'target', title: 'Target', open, closed: open[0] === 'initial' ? [] : ['initial'] }),
+      prepare: async () => { throw new Error('Already open'); },
+      agentConversation: async () => { throw new Error('Not a specialist'); },
+      hold: async () => {},
+      recordedDelivery: async (sessions, id) => sessions.find(session => deliveryRecorded(logs.get(session) ?? [], TASK_MESSAGE_SOURCE_KIND, id)),
+      delivery: createTaskMessageDelivery({
+        resolveAgent: async id => ({ id }) as never,
+        pending: () => false, events: async id => logs.get(id) ?? [], steer,
+      }),
+    });
+    const input = { senderSessionId: 'standalone', targetTaskId: 'target', standalone: { hubId: 'hub', hubName: 'Hub' }, body: 'Hello', callId: 'same-call', reauthorize: async () => true };
+    const service = make();
+    const [first, concurrent] = await Promise.all([service.send(input), service.send(input)]);
+    expect(concurrent).toEqual(first);
+    open = ['replacement'];
+    expect((await service.send(input)).target.sessionId).toBe('initial');
+    expect((await make().send(input)).target.sessionId).toBe('initial');
+    expect(steer).toHaveBeenCalledTimes(1);
+    expect(logs.has('replacement')).toBe(false);
+  });
+
   it('steers the same delivery identity at most once', async () => {
     let events: unknown[] = [];
     const delivered: string[] = [];

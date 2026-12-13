@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 import { mkdir } from 'node:fs/promises';
 import { KanbanError } from '../../src/shared/errors.js';
+import { InterCardMessaging } from '../../src/host/inter-card-messaging.js';
 import { fixture, taskWithConversation } from './helpers.js';
 
 let active: Array<Awaited<ReturnType<typeof fixture>>> = [];
@@ -17,6 +18,31 @@ describe('message conversation preparation', () => {
     expect(prepared).toEqual({ sessionId: task.sessionIds[0], createdConversation: false });
     expect(f.git.created).toBe(0);
     expect(f.store.requireTask(task.id).sessionIds).toEqual(task.sessionIds);
+  });
+
+  it.each(['git', 'folder'] as const)('leaves a cold %s target unchanged when authorization expires before admission', async kind => {
+    const f = await setup();
+    const projectPath = path.join(f.root, 'folder');
+    await mkdir(projectPath, { recursive: true });
+    const project = kind === 'git' ? f.project : await f.store.saveProject({ name: 'Folder', projectPath });
+    const task = await f.app.createTask({ projectId: project.id, title: TITLE, description: '' });
+    const before = f.store.requireTask(task.id);
+    const deliver = vi.fn(async () => {});
+    const service = new InterCardMessaging({
+      locateBySession: () => undefined,
+      locate: id => f.app.locator.byTask(id),
+      prepare: (id, admit) => f.app.prepareMessageConversation(id, admit),
+      agentConversation: (id, agent, admit) => f.app.conversationForAgent(id, agent, admit),
+      hold: async () => {}, delivery: { deliver },
+    });
+    const reauthorize = vi.fn<() => Promise<boolean>>().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await expect(service.send({ senderSessionId: 'standalone', standalone: { hubId: f.app.locator.byTask(task.id)!.hubId, hubName: 'Hub' }, targetTaskId: task.id, body: 'Hello', callId: 'revoked', reauthorize }))
+      .rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+    expect(reauthorize).toHaveBeenCalledTimes(2);
+    expect(f.store.requireTask(task.id)).toEqual(before);
+    expect(f.sessions.dirs.size).toBe(0);
+    expect(f.git.created).toBe(0);
+    expect(deliver).not.toHaveBeenCalled();
   });
 
   it('creates the default worktree and then the first conversation', async () => {

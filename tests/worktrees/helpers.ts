@@ -80,9 +80,17 @@ export class MemoryStore {
     if (!project) throw new KanbanError('PROJECT_NOT_FOUND', 'The task project does not exist.');
     return { hubId: state.id, hub: state, task, project };
   }
-  transactTask<T>(taskId: string, change: (draft: HubState) => T): Promise<T> {
-    let value!: T;
-    return this.transact(draft => { value = change(draft); }).then(() => value);
+  transactTask<T>(_taskId: string, change: (draft: HubState) => T | Promise<T>, beforeCommit?: () => void): Promise<T> {
+    const result = this.chain.then(async () => {
+      const next = this.snapshot();
+      const value = await change(next);
+      beforeCommit?.();
+      next.revision++;
+      this.state = next;
+      return value;
+    });
+    this.chain = result.catch(() => {});
+    return result;
   }
   allTasks() { return this.snapshot().tasks; }
   worktreeBindings() {

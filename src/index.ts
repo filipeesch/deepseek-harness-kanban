@@ -37,6 +37,8 @@ import { SharingProviderRegistry } from './host/sharing/provider.js';
 import { createNativePorts } from './host/native.js';
 import { InterCardMessaging } from './host/inter-card-messaging.js';
 import { createNativeTaskMessageDelivery } from './host/task-message-native.js';
+import { deliveryRecorded } from './host/plugin-message-delivery.js';
+import { TASK_MESSAGE_SOURCE_KIND } from './host/task-message.js';
 import { registerConversationFacts } from './host/conversation-facts.js';
 import { GitAdapter } from './host/git.js';
 import { KanbanApp } from './host/app.js';
@@ -368,7 +370,21 @@ export async function apply(ctx:Context):Promise<void>{
   });
   ctx.effect(()=>()=>runtimeFiber.dispose(),'kanban.optionalScriptedRuntime');
  }
- const taskMessages=new InterCardMessaging({locateBySession:id=>app.locator.bySession(id),locate:id=>app.locator.byTask(id),prepare:id=>app.prepareMessageConversation(id),hold:(taskId,message)=>app.holdMessage(taskId,message),agentConversation:(taskId,agent)=>app.conversationForAgent(taskId,agent),currentAgentConversation:(taskId,agent)=>{const located=app.locator.byTask(taskId);if(located===undefined)return undefined;return located.task.sessionIds.find(id=>!located.task.closedSessionIds.includes(id)&&located.task.sessionRoles?.[id]?.agent===agent);},delivery:taskMessageDelivery,activity:task=>app.taskActivity(task)});
+ const taskMessages=new InterCardMessaging({
+  locateBySession:id=>app.locator.bySession(id),locate:id=>app.locator.byTask(id),
+  prepare:(id,admit)=>app.prepareMessageConversation(id,admit),
+  hold:(taskId,message)=>app.holdMessage(taskId,message),
+  agentConversation:(taskId,agent,admit)=>app.conversationForAgent(taskId,agent,admit),
+  currentAgentConversation:(taskId,agent)=>{const located=app.locator.byTask(taskId);if(located===undefined)return undefined;return located.task.sessionIds.find(id=>!located.task.closedSessionIds.includes(id)&&located.task.sessionRoles?.[id]?.agent===agent);},
+  recordedDelivery:async(sessionIds,requestId)=>{
+   for(const id of sessionIds){
+    const events=(await history.read(id,{signal:AbortSignal.any([lifetime.signal,AbortSignal.timeout(30_000)])})).events;
+    if(deliveryRecorded(events,TASK_MESSAGE_SOURCE_KIND,requestId))return id;
+   }
+   return undefined;
+  },
+  delivery:taskMessageDelivery,activity:task=>app.taskActivity(task),
+ });
  sharing.setNotify(()=>{app.sharingChanged();sharingChanged();});
  const scheduleRuns=new ScheduleRunRegistry({storage:schedules.storage,now:()=>new Date().toISOString(),onChange:()=>app.activityChanged(),report});
  const scheduleWatcher=new ScheduleArchiveWatcher({

@@ -23,7 +23,7 @@ import { CreateFailureClassifier } from './worktree-create-failure.js';
 
 export interface WorktreeStore {
   locate(taskId: string): { hubId: string; hub: HubState; task: Task; project: Project };
-  transactTask<T>(taskId: string, change: (draft: HubState) => T, beforeCommit?: () => void): Promise<T>;
+  transactTask<T>(taskId: string, change: (draft: HubState) => T | Promise<T>, beforeCommit?: () => void): Promise<T>;
   /** The lightweight binding projection every destructive decision reads. */
   worktreeBindings(): readonly WorktreeBinding[];
   /** Whether any task holds a context operation; the resume path avoids cloning Hubs when it is false. */
@@ -42,6 +42,8 @@ export interface WorktreeDefaultsPort { derive(taskId: string): Promise<Worktree
 export interface WorktreeRequestOptions {
   /** Queue the operation and return without waiting for its cleanup. */
   background?: boolean;
+  /** One-shot host authorization immediately before a preparation journal mutates state. */
+  admit?: () => Promise<void>;
   /**
    * Cancellation of the caller that admitted this deletion. It is honored until the
    * journal is written and never after, so an admitted deletion always finishes or
@@ -228,6 +230,7 @@ export class WorktreeCoordinator {
         this.recordedTargetMatches(task.operation, normalized);
         // The same write that re-arms this journal also clears the pending transition, so
         // the two stay consistent for the reconfirmation path as well.
+        await options.admit?.();
         await this.update(taskId, task.operation.id, (task, operation) => {
           if (options.clearPending === true) {
             invariant(task.pendingTransition?.status !== 'sending', 'EXECUTION_ADMISSION_PENDING', 'Wait until native prompt admission completes.');
@@ -553,7 +556,8 @@ export class WorktreeCoordinator {
     // target is resolved by the queued preflight before anything is removed.
     const targetPath = destructive ? rawTarget : rawTarget ? await canonicalPath(rawTarget, true) : undefined;
     if ((request.kind === 'remove' || request.kind === 'delete') && request.expectedWorktreePath !== undefined && request.expectedWorktreePath !== (targetPath ?? null)) throw new KanbanError('WORKTREE_CHANGED', 'The worktree changed before the confirmed operation could be recorded.');
-    await this.store.transactTask(taskId, state => {
+    await this.store.transactTask(taskId, async state => {
+      await options.admit?.();
       // The transaction starts after the repository queue, so this is the last moment
       // cancellation can stop the write from inside the change itself.
       options.signal?.throwIfAborted();
