@@ -99,7 +99,7 @@ export interface SessionPort extends SessionTopologyPort {
    */
   sendHumanPrompt(sessionId: string, content: HumanPromptContent, requestId: string): Promise<void>;
   /** Set one conversation's native title; absent when the host exposes no rename. */
-  title?(sessionId: string, title: string): Promise<void>;
+  title?(sessionId: string, title: string, admit?: () => Promise<void>): Promise<void>;
   /** Deliver one stage instruction as a plugin-sourced message that starts the turn. */
   deliverStageInstruction(sessionId: string, delivery: StageInstructionDelivery): Promise<void>;
   archive(sessionId: string, options?: SessionArchiveOptions): Promise<void>;

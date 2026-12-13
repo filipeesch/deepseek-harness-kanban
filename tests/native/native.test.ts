@@ -197,6 +197,29 @@ describe('native conversations', () => {
     expect(topology.related.find(value => value.sessionId === 'cold')).toEqual({ sessionId: 'cold', directory: root });
   });
 
+  it.each([true, false])('checks access after resolving the live session for its title (authorized: %s)', async retained => {
+    const f = fixture();
+    const rename = vi.fn();
+    f.services.sessionTitle = { rename };
+    let permitted = true;
+    f.resolveAgent.mockImplementationOnce(async () => {
+      permitted = retained;
+      return { agent: f.agent };
+    });
+    const revoked = new Error('Permission revoked');
+    const title = f.sessions.title!('a', ' Reviewer ', async () => {
+      if (!permitted) throw revoked;
+    });
+    if (retained) {
+      await expect(title).resolves.toBeUndefined();
+      expect(rename).toHaveBeenCalledExactlyOnceWith(f.session, 'Reviewer');
+    } else {
+      await expect(title).rejects.toBe(revoked);
+      expect(rename).not.toHaveBeenCalled();
+    }
+    expect(f.resolveAgent).toHaveBeenCalledExactlyOnceWith('a');
+  });
+
   it('refuses a directory write when access is revoked during resolution', async () => {
     const f = fixture();
     const destination = join(root, 'tree');

@@ -399,9 +399,20 @@ export function createNativePorts(ctx: Context, options: NativePortsOptions = {}
     async sendHumanPrompt(id, content, requestId) {
       return admitQueuedPrompt(id, content, requestId, false);
     },
-    async title(id, value) {
-      invariant(value.trim() !== '' && !value.includes('\0'), 'INVALID_TITLE', 'A conversation title must be nonempty text.');
-      await ctx.sessionController.rename({ sessionId: SessionId(id), title: value.trim() });
+    async title(id, value, admit) {
+      const title = value.trim();
+      invariant(title !== '' && !value.includes('\0'), 'INVALID_TITLE', 'A conversation title must be nonempty text.');
+      if (admit === undefined) {
+        await ctx.sessionController.rename({ sessionId: SessionId(id), title });
+        return;
+      }
+      // The controller awaits resolution before renaming. Use the same public
+      // title service directly so admission can run after that resolution.
+      const { session } = await resolveAgent(id);
+      const titles = optionalService<{ rename(session: Session, title: string): unknown }>(ctx, 'sessionTitle');
+      invariant(titles, 'TITLE_UNAVAILABLE', 'The native conversation title service is unavailable.');
+      await admit();
+      titles.rename(session, title);
     },
     async deliverStageInstruction(id, delivery) {
       await stageDelivery(id, delivery);

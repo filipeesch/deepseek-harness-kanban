@@ -1928,8 +1928,14 @@ export class KanbanApp {
    // for a specialist, the authored main agent's for the main conversation.
    const title=agent===undefined?authoredMainAgent(located.board.workflow)?.name:agent.name;
    if(title!==undefined&&this.sessions.title!==undefined){
-    await options.admit?.();
-    try{await this.sessions.title(id,title);}catch(error){this.options.report?.(error);}
+    const admit=options.admit;
+    let admissionRefused=false;
+    try{
+     if(admit===undefined)await this.sessions.title(id,title);
+     else await this.sessions.title(id,title,async()=>{
+      try{await admit();}catch(error){admissionRefused=true;throw error;}
+     });
+    }catch(error){if(admissionRefused)throw error;this.options.report?.(error);}
    }
    // The preset recomposes the Agent, so it is selected before the model, which is a
    // per-session selection applied afterwards.
