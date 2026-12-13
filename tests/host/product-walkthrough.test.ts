@@ -152,7 +152,7 @@ function detailCardOf<T extends { history?: unknown; scripted?: unknown; firstSt
   // A detailed card read never fetches message bodies, so an unresolved conversation
   // reports its activity as unavailable instead of presenting an idle task.
   const activity = open.length === 0 ? IDLE_ACTIVITY : { ...IDLE_ACTIVITY, available: false };
-  return { ...rest, hubId, activity, conversations: conversationIndex(task, workflow), firstExecution, relations: [], attachments: [], entryGates: [], project, board: { id: task.boardId, name: 'Kanban' }, hub: { id: hubId, name: hubName } };
+  return { ...rest, hubId, activity, coordination: { held: false }, conversations: conversationIndex(task, workflow), firstExecution, attachments: [], entryGates: [], project, board: { id: task.boardId, name: 'Kanban' }, hub: { id: hubId, name: hubName } };
 }
 
 async function addSharedNote(f: Awaited<ReturnType<typeof setup>>, task: { id: string; a: string; b: string }) {

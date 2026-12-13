@@ -508,8 +508,7 @@ offTools=registerProductTools(ctx,app,taskMessages,{revisions,images:createWorkf
     return {hubId:value.hubId,hubName:hubs.requireHub(value.hubId).name};
    },
   },
- }));
-);
+ });
  // An agent starts here for every lifecycle edge: a new conversation, a resume, and
  // a delegated child that joins its parent's preset revision.
  const offAgentCreated=ctx.on('agent/created',({agent})=>{boardToolPolicy.track(agent);confinedStartPin.track(agent);return undefined;},{global:true});

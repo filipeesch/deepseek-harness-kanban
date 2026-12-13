@@ -25,7 +25,7 @@ import { newEnglishPage } from './support.ts';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 
 const KANBAN_ROOT = process.env.KANBAN_ROOT!;
-const MANUAL_OVERRIDE = process.env.KANBAN_COORDINATION_OVERRIDE!;
+const MANUAL_OVERRIDE = process.env.KANBAN_COORDINATION_MANUAL_OVERRIDE!;
 const DECLARED_OVERRIDE = process.env.KANBAN_COORDINATION_DECLARED_OVERRIDE!;
 const PLANNER = 'kanban-project-planner';
 const OWNER = 'Plan the coordination';
@@ -560,7 +560,7 @@ it('declares two successive gated routes, releases each once, and survives Stop-
 });
 
 it('holds one gated instructed entry, releases it once, and delivers its paragraph', { timeout: 240_000 }, async () => {
-  if (MANUAL_OVERRIDE === undefined) throw new Error('KANBAN_COORDINATION_OVERRIDE is required');
+  if (MANUAL_OVERRIDE === undefined) throw new Error('KANBAN_COORDINATION_MANUAL_OVERRIDE is required');
   // An override-only replay script: the fixture path stays absent so the override
   // supplies every response (same shape as the declared-transition lane).
   const replayDir = await mkdtemp(join(tmpdir(), 'dsh-kanban-coordination-'));

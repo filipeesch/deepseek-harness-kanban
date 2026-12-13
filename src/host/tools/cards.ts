@@ -84,7 +84,7 @@ export function cardTools(app: KanbanApp, activity: TaskActivitySource = { activ
         activity: activities.get(task.id) ?? UNAVAILABLE_TASK_ACTIVITY,
       }));
     }, true),
-    normal('get_card', 'Read one task in full: its description, project, board and Hub, its activity, its Coordination Plan membership and entry gates, and its retained first execution while one is held. The description is only available through this read.', {
+    normal('get_card', 'Read one task in full: its description, project, board and Hub, its activity, its Coordination Plan membership and entry gates, and its retained first execution while one is held. The payload lists the card\'s conversations by session ID with the agent, the open or closed state, and whether it currently runs the stage; the tool description identifies that index and points to read_conversation, under its own authorization, without fetching message bodies; a card read never fetches message bodies. The description is only available through this read.', {
       task_id: text('Task ID. Optional in a task conversation.'),
     }, async (args, exec) => {
       // A status read is also the supported recovery edge for an accepted first start
@@ -94,7 +94,7 @@ export function cardTools(app: KanbanApp, activity: TaskActivitySource = { activ
       const { task, hub, hubId } = located;
       // A card whose first start is still running reports activity from facts the host
       // already resolved: its own durable read must not wait on that startup I/O.
-      const ownActivity = await readActivity(activity, task, { wait: task.firstStart?.status !== 'pending' });
+      const ownActivity = await readActivity(activity, task, { wait: false });
       return detailCard({
         task,
         hub,
