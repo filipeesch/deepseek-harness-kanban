@@ -54,6 +54,8 @@ import { registerHeldMessageBatch } from './host/held-message-batch.js';
 import { createSessionHistory } from './host/session-history.js';
 import { HubTeamSkills } from './host/hub-skills/mount.js';
 import { resolveHubSkillScope, type HubSkillLineageFacts } from './host/hub-skill-scope.js';
+import { authorizeStandaloneSend, authorizeTranscript, type ConversationAccessPorts } from './host/conversation-access.js';
+import { conversationAgent } from './domain/conversation-role.js';
 import { createHostSessionRepair } from './host/session-repair-host.js';
 import { openScheduleRunStorage } from './host/schedule-run-storage.js';
 import { ScheduleRunRegistry } from './host/schedule-runs.js';
@@ -285,6 +287,15 @@ export async function apply(ctx:Context):Promise<void>{
    };
   }catch{return undefined;}
  };
+ // The verified Hub scope a passive read, a standalone send, and Hub skills share:
+ // card ownership, explicit lineage, and native workspace membership, never a guess.
+ const conversationAccess:ConversationAccessPorts={
+  bySession:id=>{const located=app.locator.bySession(id);return located===undefined?undefined:{hubId:located.hubId,taskId:located.task.id};},
+  byTask:id=>{const located=app.locator.byTask(id);return located===undefined?undefined:{hubId:located.hubId};},
+  lineage:hubSkillLineage,
+  workspaces:async()=>ctx.workspaceRegistry.list().map(workspace=>({id:String(workspace.id),sessionIds:workspace.sessionIds.map(String)})),
+  hubs:()=>hubs.list().map(hub=>({id:hub.id,projects:hub.projects.map(project=>({...(project.workspaceId===undefined?{}:{workspaceId:project.workspaceId})}))})),
+ };
  const hubSkills=new HubTeamSkills({
   scope:async sessionId=>{
    try{
@@ -428,7 +439,25 @@ const sessionOrigin=(session:unknown):string|undefined=>{
 const sessionParent=(session:unknown):string|undefined=>{
  try{const id=(session as {header?:{parentSession?:unknown}}|undefined)?.header?.parentSession;return id===undefined?undefined:String(id);}catch{return undefined;}
 };
-offTools=registerProductTools(ctx,app,taskMessages,{revisions,images:createWorkflowImagePort(ctx),plans:createPlanFilePort(ctx),sessionOrigin,sessionParent});
+offTools=registerProductTools(ctx,app,taskMessages,{revisions,images:createWorkflowImagePort(ctx),plans:createPlanFilePort(ctx),sessionOrigin,sessionParent,
+  conversations:{
+   history:async id=>(await history.read(id,{signal:AbortSignal.any([lifetime.signal,AbortSignal.timeout(30_000)])})).events,
+   authorize:(caller,target)=>authorizeTranscript(conversationAccess,caller,target),
+   conversation:id=>{const located=app.locator.bySession(id);if(located===undefined)return undefined;const agent=conversationAgent(located.task,id);return {taskId:located.task.id,...(agent===undefined?{}:{agent}),open:!located.task.closedSessionIds.includes(id),columnId:located.task.columnId};},
+   receivedSender:source=>{
+    const recordedTask=typeof source.senderTaskId==='string'&&source.senderTaskId.length>0?source.senderTaskId:undefined;
+    const senderSessionId=typeof source.senderSessionId==='string'&&source.senderSessionId.length>0?source.senderSessionId:undefined;
+    // A native agent message records only its sending session, so the card is the one
+    // that session belongs to, when it belongs to any.
+    const senderTaskId=recordedTask??(senderSessionId===undefined?undefined:app.locator.bySession(senderSessionId)?.task.id);
+    if(senderTaskId===undefined)return {kind:'standalone' as const,...(senderSessionId===undefined?{}:{sessionId:senderSessionId})};
+    const recorded=typeof source.senderAgent==='string'&&source.senderAgent.length>0?source.senderAgent:undefined;
+    const bound=senderSessionId===undefined?undefined:conversationAgent(app.hubs.findTask(senderTaskId)?.task??{sessionRoles:undefined},senderSessionId);
+    const agent=recorded??bound;
+    return {kind:'card' as const,taskId:senderTaskId,...(senderSessionId===undefined?{}:{sessionId:senderSessionId}),...(agent===undefined?{}:{agent})};
+   },
+  },
+});
  // An agent starts here for every lifecycle edge: a new conversation, a resume, and
  // a delegated child that joins its parent's preset revision.
  const offAgentCreated=ctx.on('agent/created',({agent})=>{boardToolPolicy.track(agent);confinedStartPin.track(agent);return undefined;},{global:true});

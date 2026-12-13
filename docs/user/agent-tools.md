@@ -19,6 +19,7 @@ Board and note writes require the user's explicit request; they are not an inter
 | Shared task notes | `create_note`, `list_notes`, `update_note` |
 | Hub team files | `search_team_files`, `read_team_file`, `create_team_file`, `edit_team_file`, `delete_team_file` |
 | Optional question page | `decision_request` |
+| Passive read of one card conversation | `read_conversation` |
 | Cross-card message from a task conversation | `send_task_message` |
 
 The registry is defined by [the product tool names](<../../src/host/tools/names.ts>) and the implementations live under [the host tools](<../../src/host/tools/index.ts>).
@@ -67,9 +68,19 @@ A board tool write never publishes: it saves locally and leaves a bound board a 
 
 `get_card` returns the detail payload at the top level: the compact fields plus the description, the project, the board and Hub, the relations carrying the other card's title and stage, the creation-triggered start outcome as `firstExecution`, and the epic roll-up. A listing's title-and-description search still matches a description the listing does not return. `get_cards` reports the identifiers that name no task and, above its batch limit, the identifiers it dropped.
 
-Activity is the native fact the host owns — whether an agent is running, the pending user work, the queued prompt count, the background count, and each settled conversation's last outcome — aggregated over the task's open conversations only, computed on every read, and never persisted. A durable read (`get_card`, and the delivery result) reports the activity as unavailable when a conversation cannot be read, instead of presenting an idle task; a listing uses only the facts the host already resolved, so a scan never waits on a cold native read and an unresolved card reports its activity as unavailable.
+`get_card` also lists the card's conversations by session ID, each with its agent, whether it is open or closed, and whether it currently runs the card's stage. The existing session ID and closed-session fields stay available beside that index. The index is bindings and state only: a detailed card read never fetches a message body.
+
+Activity is the native fact the host owns — whether an agent is running, the pending user work, the queued prompt count, the background count, and each settled conversation's last outcome — aggregated over the task's open conversations only, computed on every read, and never persisted. A listing and a detailed card read use only the facts the host already resolved, so neither waits on a cold native read and an unresolved card reports its activity as unavailable instead of presenting an idle task. The cross-card delivery result still performs the durable read for the target it contacted.
 
 The epic roll-up lists direct children with their title, stage, and activity, bounded at 50 with an explicit total and truncation flag; each child is read from the resolved facts for the same reason.
+
+## Reading a conversation without waking it
+
+`read_conversation` returns the latest visible messages of one card conversation by session ID, open or closed, without starting a turn, delivering a message, resuming the agent, or exporting a transcript. The caller chooses `limit` and can page backward with the `next` cursor the previous page returned; a new call without `before` reads the newest messages again. Visible messages are counted after filtering and returned oldest-first within each page.
+
+The page contains human input, displayed structured questions and their submitted answers, visible assistant text, and messages other agents addressed to the conversation, attributed to the human, the conversation's assistant, or the actual sending agent, with a card sender distinguished from a standalone one. Tool calls, arguments, and results, private reasoning, system instructions, notices, and automatic context injections never appear, and a wholly nonvisible assistant event does not count toward a page. A record too large for one response is clipped and reported under `continuations`; read it with `record_seq` and `record_offset`.
+
+A manager or a connected architect in an ordinary chat reaches the conversation only when the caller's Hub scope is verified: a task conversation belongs to its card's Hub, and an ordinary chat belongs to the one Hub whose projects recorded its native workspace. A session ID is not a grant. An unknown target and an unauthorized one receive the same refusal before any history is read, a cursor never bypasses that check, and authorization is checked again before the result is returned.
 
 ## Card deletion
 
