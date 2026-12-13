@@ -7,7 +7,7 @@ import { containsPath } from './repository-layout.js';
 
 /** One bounded Git invocation bound to a project and its conversation policies. */
 export interface RepositoryCommands {
-  run(args: string[], options?: { signal?: AbortSignal; write?: boolean; deadline?: GitDeadline }): Promise<string>;
+  run(args: string[], options?: { signal?: AbortSignal; write?: boolean; deadline?: GitDeadline; admit?: () => void | Promise<void> }): Promise<string>;
 }
 
 /** The executor, project, and conversation set one repository operation runs against. */
@@ -23,7 +23,7 @@ export function createRepositoryCommands(input: RepositoryCommandsInput): Reposi
     async run(args, options = {}) {
       const signal = options.signal;
       signal?.throwIfAborted();
-      const result = await executor.run(project, args, sessionIds, signal, options.write === true, options.deadline);
+      const result = await executor.run(project, args, sessionIds, signal, options.write === true, options.deadline, options.admit);
       if (result.exitCode !== 0) throw new KanbanError('GIT_FAILED', 'Git operation failed: ' + (result.stderr.trim() || result.stdout.trim() || 'exit ' + result.exitCode), { args, exitCode: result.exitCode, stderr: result.stderr });
       return result.stdout;
     },

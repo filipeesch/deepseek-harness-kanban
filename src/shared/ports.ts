@@ -18,7 +18,7 @@ export interface LegacyStateReader {
   close(): Promise<void>;
 }
 export interface WorkspaceInfo { id: string; path: string; title: string; sessionIds: string[]; hidden: boolean }
-export interface WorkspaceEnsureOptions { title?: string; hidden?: boolean }
+export interface WorkspaceEnsureOptions { title?: string; hidden?: boolean; admit?: () => Promise<void> }
 export interface WorkspacePort {
   /** Best-effort host capability; `setHidden` is safe to call and no-ops when the host cannot hide. */
   readonly supportsHidden: boolean;
@@ -181,7 +181,7 @@ export interface CommandResult { exitCode: number; stdout: string; stderr: strin
  */
 export type GitDeadline = 'read' | 'tree' | 'write';
 export interface GitExecutor {
-  run(project: GitProject, args: string[], sessionIds: string[], signal?: AbortSignal, write?: boolean, deadline?: GitDeadline): Promise<CommandResult>;
+  run(project: GitProject, args: string[], sessionIds: string[], signal?: AbortSignal, write?: boolean, deadline?: GitDeadline, admit?: () => void | Promise<void>): Promise<CommandResult>;
   assertPolicy(project: GitProject, paths: string[], sessionIds: string[], write: boolean): Promise<void>;
 }
 

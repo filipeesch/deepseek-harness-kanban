@@ -441,7 +441,7 @@ export function createNativePorts(ctx: Context, options: NativePortsOptions = {}
     async assertPolicy(project, paths, ids, write) {
       await checkPaths(paths, await policiesFor(project, ids, undefined, write), write);
     },
-    async run(project, args, ids, signal, write = false, deadline = 'read') {
+    async run(project, args, ids, signal, write = false, deadline = 'read', admit) {
       signal?.throwIfAborted();
       invariant(args.every((arg) => typeof arg === 'string' && !arg.includes('\0')), 'INVALID_GIT_ARGUMENT', 'Git arguments must be exact strings without NUL bytes.');
       const timeout = AbortSignal.timeout(GIT_DEADLINE_MS[deadline]);
@@ -459,6 +459,7 @@ export function createNativePorts(ctx: Context, options: NativePortsOptions = {}
           'SANDBOX_UNAVAILABLE', 'The native confinement backend returned invalid runner arguments.');
         argv = wrapped.argv;
       }
+      await admit?.();
       lifetime.throwIfAborted();
       return executeCommand(argv, cwd, wrapped, lifetime, timeout);
     },
@@ -498,6 +499,7 @@ export function createNativePorts(ctx: Context, options: NativePortsOptions = {}
         detectHiddenSupport(value);
         return { workspace: workspaceInfo(value), owned: false };
       }
+      await options.admit?.();
       if (detectHiddenSupport()) {
         const created = await optionsRegistry.create(path, {
           ...(options.title !== undefined ? { title: options.title } : {}),
@@ -511,10 +513,12 @@ export function createNativePorts(ctx: Context, options: NativePortsOptions = {}
       if (canHide && options.title !== undefined && created.title !== options.title && typeof created.setTitle === 'function') {
         // A capable registry reads a positional argument as its options object, so the
         // requested title was ignored; repair it through the entity before hiding.
+        await options.admit?.();
         try { await created.setTitle(options.title); } catch { /* keep the fallback title */ }
       }
       if (canHide && options.hidden === true && created.setHidden) {
         // The coordinator retries and reports a failed hide; creation itself still succeeds.
+        await options.admit?.();
         try { await created.setHidden(true); } catch { /* reported by WorkspaceCoordinator */ }
       }
       return { workspace: workspaceInfo(created), owned: true };

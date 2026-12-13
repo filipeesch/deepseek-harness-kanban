@@ -43,6 +43,7 @@ async function setup(options: { revokeOnRead?: boolean } = {}) {
   });
   const f = await fixture({ history });
   fixtures.push(f);
+  await f.store.saveBoardWorkflow(f.board.id, f.board.workflowYaml + '\nagents:\n  - id: reviewer\n    name: Reviewer\n');
   const target = await f.store.createTask({ projectId: f.project.id, title: 'Target', description: '' });
   await f.store.addSession(target.id, 'target-main');
   await f.store.addSession(target.id, 'target-agent', undefined, 'reviewer');

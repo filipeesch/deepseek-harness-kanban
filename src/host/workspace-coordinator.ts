@@ -50,7 +50,7 @@ export class WorkspaceCoordinator {
   /** Bind the project to a workspace for its current path even when the previous binding still resolves. */
   async rebindProject(hubId: string, project: Project, admit?: () => Promise<void>): Promise<string | undefined> {
     await admit?.();
-    const ensured = await this.options.workspaces.ensure(requireProjectPath(project), { title: project.name });
+    const ensured = await this.options.workspaces.ensure(requireProjectPath(project), { title: project.name, ...(admit === undefined ? {} : { admit }) });
     if (ensured.workspace.hidden) {
       await admit?.();
       await this.setVisibility(ensured.workspace.id, false);
@@ -67,7 +67,7 @@ export class WorkspaceCoordinator {
     if (existing && this.options.workspaces.get(existing)) return existing;
     const title = project.name + ' · ' + (task.worktree?.branch ?? path.basename(task.effectiveCwd));
     await admit?.();
-    const ensured = await this.options.workspaces.ensure(task.effectiveCwd, { title, hidden: true });
+    const ensured = await this.options.workspaces.ensure(task.effectiveCwd, { title, hidden: true, ...(admit === undefined ? {} : { admit }) });
     if (!ensured.workspace.hidden) {
       await admit?.();
       await this.setVisibility(ensured.workspace.id, true);

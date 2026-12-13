@@ -48,11 +48,9 @@ export class WorktreeWriter {
       const source = request.sourceBranch ?? repo.project.defaultBranch ?? 'HEAD';
       if (!source || /[\0\r\n]/.test(source)) throw new KanbanError('INVALID_BRANCH', 'A valid source branch is required.');
       const commit = options.sourceCommit ?? (await commands.run(['-C', repo.root, 'rev-parse', '--verify', '--end-of-options', source + '^{commit}'], { signal })).trim();
-      await options.beforeWrite?.();
-      await commands.run(['-C', repo.root, 'worktree', 'add', '-b', request.branchName, '--', target, commit], { signal, write: true, deadline: 'write' });
+      await commands.run(['-C', repo.root, 'worktree', 'add', '-b', request.branchName, '--', target, commit], { signal, write: true, deadline: 'write', ...(options.beforeWrite === undefined ? {} : { admit: options.beforeWrite }) });
     } else {
-      await options.beforeWrite?.();
-      await commands.run(['-C', repo.root, 'worktree', 'add', '--', target, request.branchName], { signal, write: true, deadline: 'write' });
+      await commands.run(['-C', repo.root, 'worktree', 'add', '--', target, request.branchName], { signal, write: true, deadline: 'write', ...(options.beforeWrite === undefined ? {} : { admit: options.beforeWrite }) });
     }
     repo.invalidate();
     // The add command created exactly this checkout; its branch is the only fact

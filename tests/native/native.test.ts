@@ -708,6 +708,17 @@ describe('confined exact-argv Git execution', () => {
     await expect(f.executor.run(project, ['status'], ['a'])).rejects.toThrow();
     expect(spawnMock).not.toHaveBeenCalled();
   });
+  it('reauthorizes a Git write after awaiting confinement without spawning on denial', async () => {
+    const f = fixture();
+    let permitted = true;
+    f.confine.mockImplementationOnce(async () => { permitted = false; return f.wrapped; });
+    const admit = vi.fn(async () => { if (!permitted) throw new Error('revoked'); });
+    await expect(f.executor.run(project, ['worktree', 'add', 'tree'], ['a'], undefined, true, 'write', admit)).rejects.toThrow('revoked');
+    expect(f.confine).toHaveBeenCalledOnce();
+    expect(admit).toHaveBeenCalledOnce();
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
   it('classifies runner failure before denial and never retries unrestricted', async () => {
     const f = fixture(); output({ code: 1, stderr: 'runner setup failed: operation not permitted' });
     await expect(f.executor.run(project, ['status'], ['a'])).rejects.toMatchObject({ code: 'SANDBOX_UNAVAILABLE' });
@@ -758,6 +769,18 @@ describe('confined exact-argv Git execution', () => {
 });
 
 describe('native workspace visibility adapter', () => {
+  it('reauthorizes first creation after an awaited workspace lookup', async () => {
+    const f = fixture();
+    let permitted = true;
+    f.resolveWorkspace.mockImplementationOnce(async () => { permitted = false; return undefined; });
+    const admit = vi.fn(async () => { if (!permitted) throw new Error('revoked'); });
+    await expect(f.workspaces.ensure('/repo/new', { admit })).rejects.toThrow('revoked');
+    expect(f.resolveWorkspace).toHaveBeenCalledOnce();
+    expect(admit).toHaveBeenCalledOnce();
+    expect(f.createWorkspace).not.toHaveBeenCalled();
+    expect(f.workspaceByPath.size).toBe(0);
+  });
+
   it('creates a hidden workspace with the options form when the host supports visibility', async () => {
     const f = fixture();
     f.workspaceByPath.set('/probe', f.makeWorkspace('/probe', 'Probe'));

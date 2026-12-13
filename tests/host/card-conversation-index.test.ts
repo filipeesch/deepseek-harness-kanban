@@ -32,6 +32,7 @@ async function setup() {
 describe('get_card conversation index', () => {
   it('lists the main, side, agent, and closed conversations by session ID without reading histories', async () => {
     const f = await setup();
+    await f.store.saveBoardWorkflow(f.board.id, f.board.workflowYaml + '\nagents:\n  - id: reviewer\n    name: Reviewer\n');
     const task = await f.store.createTask({ projectId: f.project.id, title: 'Indexed card', description: 'Body' });
     await f.store.addSession(task.id, 'main-session');
     await f.store.addSession(task.id, 'side-session');
@@ -80,10 +81,6 @@ describe('get_card conversation index', () => {
 
   it('marks only the stage specialist conversation when another specialist is open', async () => {
     const f = await setup();
-    const task = await f.store.createTask({ projectId: f.project.id, title: 'Specialist owner', description: '' });
-    await f.store.addSession(task.id, 'main-session');
-    await f.store.addSession(task.id, 'reviewer-session', undefined, 'reviewer');
-    await f.store.addSession(task.id, 'other-agent-session', undefined, 'other');
     await f.store.saveBoardWorkflow(f.board.id, [
       'name: Specialist flow',
       'initial_column: backlog',
@@ -100,6 +97,10 @@ describe('get_card conversation index', () => {
       '    label: Done',
       '',
     ].join('\n'));
+    const task = await f.store.createTask({ projectId: f.project.id, title: 'Specialist owner', description: '' });
+    await f.store.addSession(task.id, 'main-session');
+    await f.store.addSession(task.id, 'reviewer-session', undefined, 'reviewer');
+    await f.store.addSession(task.id, 'other-agent-session', undefined, 'other');
     const card = await f.run('get_card', { task_id: task.id }) as IndexedCard;
     expect(card.conversations.filter(entry => entry.currentStageOwner).map(entry => entry.sessionId)).toEqual(['reviewer-session']);
   });
