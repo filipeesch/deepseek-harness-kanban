@@ -32,7 +32,7 @@ export interface InterCardMessagingDeps {
   /** The sending task's agent conversation, created with its preset and model when missing. */
   agentConversation(taskId: string, agent: string, admit?: () => Promise<void>): Promise<string>;
   /** Specialist preparation with the resource receipt, when composed by the host. */
-  prepareAgent?(taskId: string, agent: string, admit: () => Promise<void>): Promise<TaskMessagePreparation>;
+  prepareAgent?(taskId: string, agent: string, admit?: () => Promise<void>): Promise<TaskMessagePreparation>;
   /** The open conversation the addressed specialist would run now; the exact final recipient. */
   currentAgentConversation?(taskId: string, agent: string): string | undefined;
   delivery: TaskMessageDeliveryPort;
@@ -154,10 +154,10 @@ export class InterCardMessaging {
     // so the receipt reports the conversation and stage it actually reached.
     const prepared = targetAgentId === undefined
       ? (mainConversationId(target.task) === undefined ? await this.deps.prepare(target.task.id) : undefined)
-      : undefined;
+      : await this.deps.prepareAgent?.(target.task.id, targetAgentId);
     const sessionId = targetAgentId === undefined
       ? mainConversationId(this.deps.locate(target.task.id)!.task) ?? prepared!.sessionId
-      : await this.deps.agentConversation(target.task.id, targetAgentId);
+      : prepared?.sessionId ?? await this.deps.agentConversation(target.task.id, targetAgentId);
     const current = this.deps.locate(target.task.id);
     invariant(current, 'TASK_NOT_FOUND', 'The target task no longer exists.');
     await this.deps.delivery.deliver(sessionId, delivery);
@@ -285,12 +285,12 @@ export class InterCardMessaging {
     }
     // A message to the main conversation creates it through the same preparation as
     // any other message, so the receipt reports the conversation and worktree it made.
-    const prepared = targetAgent === undefined && mainConversationId(sender.task) === undefined
-      ? await this.deps.prepare(sender.task.id)
-      : undefined;
+    const prepared = targetAgent === undefined
+      ? (mainConversationId(sender.task) === undefined ? await this.deps.prepare(sender.task.id) : undefined)
+      : await this.deps.prepareAgent?.(sender.task.id, targetAgent);
     const sessionId = targetAgent === undefined
       ? mainConversationId(this.deps.locate(sender.task.id)!.task) ?? prepared!.sessionId
-      : await this.deps.agentConversation(sender.task.id, targetAgent);
+      : prepared?.sessionId ?? await this.deps.agentConversation(sender.task.id, targetAgent);
     const current = this.deps.locate(sender.task.id);
     invariant(current, 'TASK_NOT_FOUND', 'The task no longer exists.');
     const delivery: TaskMessageDelivery = { requestId, senderSessionId: input.senderSessionId, senderTaskId: sender.task.id, senderKind: 'card', ...(senderAgentId === undefined ? {} : { senderAgent: senderAgentId }), text, summary };

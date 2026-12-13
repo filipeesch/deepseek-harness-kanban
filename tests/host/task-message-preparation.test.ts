@@ -135,27 +135,45 @@ describe('message conversation preparation', () => {
     expect(f.sessions.archived).toEqual(['session-1']);
   });
 
-  it('reports the specialist conversation and checkout created by a standalone send', async () => {
+  it.each(['standalone', 'peer', 'same-card'] as const)('reports resources created by a %s specialist send', async origin => {
     const f = await setup();
     const base = f.store.requireBoard(f.board.id).workflowYaml;
     await f.store.saveBoardWorkflow(f.board.id, base + '\nagents:\n  - id: reviewer\n    name: Reviewer\n');
-    await f.store.saveProject({ ...f.project, worktreePolicy: 'always' });
+    // Ask with no prior base choice uses the same default worktree as main messages.
     const task = await f.app.createTask({ projectId: f.project.id, title: TITLE, description: '' });
+    if (origin === 'same-card') await f.store.addSession(task.id, 'sender');
+    if (origin === 'peer') {
+      const peer = await f.app.createTask({ projectId: f.project.id, title: 'Sending card', description: '' });
+      await f.store.addSession(peer.id, 'sender');
+    }
     const steer = vi.fn();
     const service = new InterCardMessaging({
-      locateBySession: () => undefined, locate: id => f.app.locator.byTask(id),
+      locateBySession: id => f.app.locator.bySession(id), locate: id => f.app.locator.byTask(id),
       prepare: (id, admit) => f.app.prepareMessageConversation(id, admit),
       agentConversation: (id, agent, admit) => f.app.conversationForAgent(id, agent, admit),
       prepareAgent: (id, agent, admit) => f.app.prepareAgentMessageConversation(id, agent, admit),
       hold: async () => {},
       delivery: createTaskMessageDelivery({ resolveAgent: async id => ({ id }) as never, pending: () => false, events: async () => [], steer }),
     });
-    const result = await service.send({ senderSessionId: 'standalone', standalone: { hubId: f.hub.id, hubName: 'Hub' }, targetTaskId: task.id, agent: 'reviewer', body: 'Hello', callId: 'first-specialist', reauthorize: async () => true });
+    const result = await service.send({
+      ...(origin === 'standalone'
+        ? { senderSessionId: 'standalone', standalone: { hubId: f.hub.id, hubName: 'Hub' }, reauthorize: async () => true }
+        : { senderSessionId: 'sender' }),
+      ...(origin === 'same-card' ? {} : { targetTaskId: task.id }),
+      agent: 'reviewer', body: 'Hello', callId: 'first-specialist',
+    });
     const current = f.store.requireTask(task.id);
-    expect(result).toMatchObject({ delivered: true, createdConversation: true, target: { sessionId: current.sessionIds[0] }, createdWorktree: { path: current.worktree!.path, branch: current.worktree!.branch } });
-    expect(current.sessionRoles?.[current.sessionIds[0]!]?.agent).toBe('reviewer');
-    expect(f.git.created).toBe(1);
-    expect(steer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: current.sessionIds[0] }), expect.anything());
+    const specialist = current.sessionIds.find(id => current.sessionRoles?.[id]?.agent === 'reviewer');
+    expect(specialist).toBeDefined();
+    expect(result).toMatchObject({ delivered: true, createdConversation: true, target: { sessionId: specialist } });
+    if (origin === 'same-card') {
+      expect(result.createdWorktree).toBeUndefined();
+      expect(f.git.created).toBe(0);
+    } else {
+      expect(result.createdWorktree).toEqual({ path: current.worktree!.path, branch: current.worktree!.branch });
+      expect(f.git.created).toBe(1);
+    }
+    expect(steer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: specialist }), expect.anything());
   });
 
   it('creates the default worktree and then the first conversation', async () => {

@@ -1591,10 +1591,19 @@ export class KanbanApp {
  });}
  /** The sending task's agent conversation, created with its preset and model when missing. */
  async conversationForAgent(taskId:string,agent:string,admit?:()=>Promise<void>):Promise<string>{return (await this.prepareAgentMessageConversation(taskId,agent,admit)).sessionId;}
- prepareAgentMessageConversation(taskId:string,agent:string,admit?:()=>Promise<void>):Promise<TaskMessagePreparation>{return this.serial(()=>this.prepareAgentConversationNow(taskId,agent,undefined,admit===undefined?{}:{admit}));}
+ prepareAgentMessageConversation(taskId:string,agent:string,admit?:()=>Promise<void>):Promise<TaskMessagePreparation>{return this.serial(()=>this.prepareAgentConversationNow(taskId,agent,undefined,{forMessage:true,...(admit===undefined?{}:{admit})}));}
  private async prepareMessageConversationNow(taskId:string,admit?:()=>Promise<void>):Promise<TaskMessagePreparation>{
   const located=this.locatedTask(taskId);const existing=mainConversationId(located.task);
   if(existing!==undefined)return {sessionId:existing,createdConversation:false};
+  const createdWorktree=await this.prepareMessageWorktree(located,admit);
+  // A concurrent path may have created a conversation while the worktree was prepared.
+  const reopened=mainConversationId(this.locatedTask(taskId).task);
+  if(reopened!==undefined)return {sessionId:reopened,createdConversation:false,...(createdWorktree===undefined?{}:{createdWorktree})};
+  const sessionId=(await this.createConversationNow(taskId,{ensureFirst:true,...(admit===undefined?{}:{admit})})).sessionId;
+  return {sessionId,createdConversation:true,...(createdWorktree===undefined?{}:{createdWorktree})};
+ }
+ /** Apply the same non-interactive checkout policy for main and specialist messages. */
+ private async prepareMessageWorktree(located:LocatedTask,admit?:()=>Promise<void>):Promise<TaskMessagePreparation['createdWorktree']>{
   const decision=worktreeDecision(located.task,located.project);
   invariant(decision!=='blocked','WORKTREE_BINDING_UNRESOLVED','Resolve the worktree binding in the Git section before messaging this task.');
   let createdWorktree:{path:string;branch:string}|undefined;
@@ -1602,14 +1611,10 @@ export class KanbanApp {
    const defaults=await this.worktreeDefaultsFor(located.task);
    if(defaults.kind==='unavailable')throw new KanbanError(defaults.reason.code,defaults.reason.message,defaults.reason.details);
    await this.worktrees.request(located.task.id,{kind:'create',mode:'new',path:defaults.path,branchName:defaults.branchName,...(defaults.sourceBranch===undefined?{}:{sourceBranch:defaults.sourceBranch})},admit===undefined?{}:{admit});
-   const current=this.locatedTask(taskId);
+   const current=this.locatedTask(located.task.id);
    createdWorktree=current.task.worktree?{path:current.task.worktree.path,branch:current.task.worktree.branch}:{path:defaults.path,branch:defaults.branchName};
   }
-  // A concurrent path may have created a conversation while the worktree was prepared.
-  const reopened=mainConversationId(this.locatedTask(taskId).task);
-  if(reopened!==undefined)return {sessionId:reopened,createdConversation:false,...(createdWorktree===undefined?{}:{createdWorktree})};
-  const sessionId=(await this.createConversationNow(taskId,{ensureFirst:true,...(admit===undefined?{}:{admit})})).sessionId;
-  return {sessionId,createdConversation:true,...(createdWorktree===undefined?{}:{createdWorktree})};
+  return createdWorktree;
  }
  /** The visible native workspace of one Hub project, provisioned on demand. */
  async ensureProjectWorkspace(hubId:string,projectId:string):Promise<string|undefined>{
@@ -2019,7 +2024,7 @@ export class KanbanApp {
  private async ensureAgentConversation(taskId:string,agentId:string,columnId?:string,options:{outsideLane?:boolean;admit?:()=>Promise<void>}={}):Promise<string>{
   return (await this.prepareAgentConversationNow(taskId,agentId,columnId,options)).sessionId;
  }
- private async prepareAgentConversationNow(taskId:string,agentId:string,columnId?:string,options:{outsideLane?:boolean;admit?:()=>Promise<void>}={}):Promise<TaskMessagePreparation>{
+ private async prepareAgentConversationNow(taskId:string,agentId:string,columnId?:string,options:{outsideLane?:boolean;forMessage?:boolean;admit?:()=>Promise<void>}={}):Promise<TaskMessagePreparation>{
   const located=this.locatedTask(taskId);
   const open=agentConversationId(located.task,agentId);
   if(open!==undefined)return {sessionId:open,createdConversation:false};
@@ -2028,8 +2033,10 @@ export class KanbanApp {
   const agent=agentFor(located.board.workflow,agentId);
   invariant(agent!==undefined,'AGENT_NOT_FOUND','The workflow does not declare that agent.');
   try{
+   const createdForMessage=options.forMessage===true?await this.prepareMessageWorktree(located,options.admit):undefined;
    const created=await this.createConversationNow(taskId,{allowUndecided:true,agent,...(options.admit===undefined?{}:{admit:options.admit}),...(columnId===undefined?{}:{columnId}),...(options.outsideLane===true?{outsideLane:true}:{})});
-   return {sessionId:created.sessionId,createdConversation:true,...(created.createdWorktree===undefined?{}:{createdWorktree:created.createdWorktree})};
+   const createdWorktree=createdForMessage??created.createdWorktree;
+   return {sessionId:created.sessionId,createdConversation:true,...(createdWorktree===undefined?{}:{createdWorktree})};
   }catch(error){
    if(error instanceof KanbanError&&error.code==='AGENT_PRESET_UNAVAILABLE'&&columnId!==undefined)await this.recordAgentPresetHold(taskId,columnId,agent);
    throw error;
