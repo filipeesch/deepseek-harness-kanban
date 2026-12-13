@@ -65,16 +65,32 @@ export interface StageInstructionUpdateProviderDeps {
   readonly locator: Pick<TaskLocator, 'bySession'>;
 }
 
+/** One in-process publication: the notice and the admission signal that received it. */
+interface PublishedNotice {
+  readonly notice: InstructionUpdateNotice;
+  readonly signal?: AbortSignal;
+}
+
+export interface InstructionUpdateProvider {
+  /** The admission-only section text for the current request, or an empty string. */
+  readonly text: (context: InstructionUpdateContext) => string;
+  /** Stop suppressing a version, so the next eligible request renders it again. */
+  forget(sessionId: string): void;
+  /** Whether this process already published some version for the conversation. */
+  published(sessionId: string): PublishedNotice | undefined;
+}
+
 /**
  * Build the context provider. It renders only for the responsible open conversation
  * of a task whose committed entry still matches the pending version, and only while a
- * request is being admitted. A rendered notice stays for the rest of that entry so a
- * later request in the same process does not churn the runtime snapshot; an aborted
- * admission forgets it, because nothing reached the log.
+ * request is being admitted. A version is published once per admitted request: a retry
+ * of the same request (same signal) sees the text again, while a later request in the
+ * same process contributes nothing, so an unrelated context refresh cannot republish
+ * a notice. An aborted admission forgets it, because nothing reached the log.
  */
-export function createInstructionUpdateContext(deps: StageInstructionUpdateProviderDeps): (context: InstructionUpdateContext) => string {
-  const rendered = new Map<string, InstructionUpdateNotice>();
-  return (context: InstructionUpdateContext): string => {
+export function createInstructionUpdateProvider(deps: StageInstructionUpdateProviderDeps): InstructionUpdateProvider {
+  const rendered = new Map<string, PublishedNotice>();
+  const text = (context: InstructionUpdateContext): string => {
     // Assembly, a catalog read, or any other non-request path contributes nothing.
     if (context.toolSet !== undefined) return '';
     const raw = context.agent?.id;
@@ -89,22 +105,31 @@ export function createInstructionUpdateContext(deps: StageInstructionUpdateProvi
     }
     const pending = noticeFor(located.task, located.board.workflow);
     if (pending === undefined) {
-      // Keep the delivered section stable while the entry it announced is current.
-      const existing = rendered.get(sessionId);
-      if (existing !== undefined && existing.entryId === entryId) return existing.text;
+      // The pending version is durably acknowledged, so the notice is not reprinted on
+      // an unrelated context refresh; the delivered text stays in the transcript.
       rendered.delete(sessionId);
       return '';
     }
     const existing = rendered.get(sessionId);
-    if (existing !== undefined && existing.entryId === pending.entryId && existing.version === pending.version) return existing.text;
-    rendered.set(sessionId, pending);
+    if (existing !== undefined && existing.notice.entryId === pending.entryId && existing.notice.version === pending.version) {
+      // The same admission retry gets the same text; a later request contributes nothing.
+      if (existing.signal !== undefined && existing.signal === context.signal) return existing.notice.text;
+      return '';
+    }
+    rendered.set(sessionId, { notice: pending, ...(context.signal === undefined ? {} : { signal: context.signal }) });
     // A request that aborts before the append persists nothing, so the next eligible
     // request must render the same version again.
     context.signal?.addEventListener('abort', () => {
-      if (rendered.get(sessionId) === pending) rendered.delete(sessionId);
+      if (rendered.get(sessionId)?.notice === pending) rendered.delete(sessionId);
     }, { once: true });
     return pending.text;
   };
+  return { text, forget: sessionId => rendered.delete(sessionId), published: sessionId => rendered.get(sessionId) };
+}
+
+/** Backward-compatible provider shape for callers that only need the section text. */
+export function createInstructionUpdateContext(deps: StageInstructionUpdateProviderDeps): (context: InstructionUpdateContext) => string {
+  return createInstructionUpdateProvider(deps).text;
 }
 
 /** The instruction-update section text one runtime-context message recorded, if any. */
@@ -149,12 +174,14 @@ export function recordedInstructionUpdates(events: readonly unknown[]): Array<{ 
 
 /** The prompt-registry surface this contribution needs; the host owns the real service. */
 export interface PromptContextPort {
-  context(input: { readonly name: string; readonly order: number; readonly required?: boolean; readonly text: (context: InstructionUpdateContext) => string }): () => void;
+  context(input: { readonly name: string; readonly order: number; readonly required?: boolean; readonly interpolate?: boolean; readonly text: (context: InstructionUpdateContext) => string }): () => void;
 }
 
 export interface StageInstructionUpdateDeps extends StageInstructionUpdateProviderDeps {
   /** The conversation's durable events, for restart reconciliation. */
   readonly history?: SessionEventsReader;
+  /** The persisted log, the only proof that a notice reached the transcript. */
+  readonly durableEvents?: SessionEventsReader;
   /** Clear the pending version once a durable append proves it reached the log. */
   readonly clear: (taskId: string, entryId: string, version: number) => Promise<void>;
   readonly report?: (error: unknown) => void;
@@ -177,37 +204,59 @@ export function registerStageInstructionUpdate(ctx: Context, deps: StageInstruct
   try { service = ctx.get('systemPrompt') as unknown as PromptContextPort | undefined; }
   catch { service = undefined; }
   if (service === undefined || typeof service.context !== 'function') return () => {};
-  const provider = createInstructionUpdateContext(deps);
+  const provider = createInstructionUpdateProvider(deps);
   const offContext = service.context({
     name: STAGE_INSTRUCTION_UPDATE_SECTION,
     order: STAGE_INSTRUCTION_UPDATE_ORDER,
     // Operational: a person who disabled optional runtime context still needs it.
     required: true,
-    text: provider,
+    // The notice is literal authored text; the registry must not template it.
+    interpolate: false,
+    text: provider.text,
   });
-  const reconcile = (sessionId: string, events: readonly unknown[]): void => {
+  const reader = deps.durableEvents ?? deps.history;
+  // A clear needs proof in the persisted log, not an in-memory append: the checkpoint
+  // may still be pending, or may have failed. The in-process publication suppresses a
+  // duplicate meanwhile; when the proof never arrives the next request redelivers.
+  const reconcile = async (sessionId: string): Promise<void> => {
     const located = deps.locator.bySession(sessionId);
     if (located === undefined) return;
     const pending = located.task.instructionUpdate;
-    if (pending === undefined) return;
-    for (const found of recordedInstructionUpdates(events)) {
-      if (found.entryId !== pending.entryId || found.version > pending.version) continue;
-      void deps.clear(located.task.id, found.entryId, found.version).catch(report);
+    if (pending === undefined) { provider.forget(sessionId); return; }
+    let recorded: Array<{ entryId: string; version: number }> = [];
+    // A turn boundary can precede the checkpoint that makes the turn durable; retry a
+    // few short intervals before concluding that nothing reached the persisted log.
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      let events: readonly unknown[] | undefined;
+      try { events = reader === undefined ? undefined : (await reader.read(sessionId)).events; }
+      catch { events = undefined; }
+      recorded = recordedInstructionUpdates(events ?? []).filter(found => found.entryId === pending.entryId);
+      if (recorded.some(found => found.version >= pending.version)) break;
+      if (attempt < 3) await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    const latest = recorded.reduce((max, found) => Math.max(max, found.version), 0);
+    if (latest >= pending.version) {
+      provider.forget(sessionId);
+      await deps.clear(located.task.id, pending.entryId, pending.version).catch(report);
       return;
     }
+    // A persistent failure must not silently acknowledge: the pending version stays and
+    // the next eligible request renders it again.
+    if (provider.published(sessionId) !== undefined) provider.forget(sessionId);
+  };
+  const schedule = (sessionId: string): void => {
+    void reconcile(sessionId).catch(report);
   };
   const offEvent = ctx.on('session/event', (session, event) => {
-    if (!carriesInstructionUpdate(event)) return;
-    reconcile(String(session.id), [event]);
+    // The turn boundary follows the context append; it is the first point where a
+    // durable read can prove delivery without observing every streaming event.
+    if (!record(event) || event.type !== 'turn/end') return;
+    schedule(String(session.id));
   });
   const offCreated = ctx.on('agent/created', ({ agent }) => {
     const sessionId = String(agent.id);
     if (deps.locator.bySession(sessionId) === undefined) return undefined;
-    const history = deps.history;
-    if (history === undefined) return undefined;
-    void history.read(sessionId)
-      .then(found => reconcile(sessionId, found.events))
-      .catch(report);
+    schedule(sessionId);
     return undefined;
   });
   return () => { offContext(); offEvent(); offCreated(); };

@@ -8,6 +8,7 @@ import {
   selectTranscriptPage,
   type TranscriptSender,
 } from '../../src/domain/transcript.js';
+import { questionIdForCall, questionRevisionRequestId } from '../../src/shared/question-revision.js';
 
 const SESSION = 'session-1';
 
@@ -109,19 +110,98 @@ describe('backward paging over the visible transcript', () => {
 });
 
 describe('bounded response content', () => {
-  it('clips a large record and reports the continuation instead of skipping it', () => {
+  it('clips a large record and reports the recoverable continuation instead of skipping it', () => {
     const huge = projectTranscript(SESSION, [user(1, 'm', { kind: 'user' }, 'x'.repeat(9000))], received);
     const clipped = clipTranscriptPage(huge, 1000);
     expect(clipped.records).toHaveLength(1);
     expect(clipped.records[0]!.text.length).toBeLessThan(9000);
-    expect(clipped.continuations).toEqual([{ seq: 1, offset: 0, nextOffset: clipped.records[0]!.text.length, characters: 9000 }]);
+    expect(clipped.continuations).toEqual([{ seq: 1, field: 'text', offset: 0, nextOffset: clipped.records[0]!.text.length, characters: 9000 }]);
+    expect(clipped.dropped).toBe(0);
   });
 
-  it('drops older records that cannot fit and leaves them for the next page', () => {
+  it('drops older records that cannot fit and reports how many left the page', () => {
     const many = projectTranscript(SESSION, [1, 2, 3, 4].map(seq => user(seq, 'm' + seq, { kind: 'user' }, 'y'.repeat(400))), received);
     const clipped = clipTranscriptPage(many, 900);
     expect(clipped.records.length).toBeGreaterThanOrEqual(1);
     expect(clipped.records.length).toBeLessThan(4);
     expect(clipped.records[clipped.records.length - 1]!.seq).toBe(4);
+    expect(clipped.dropped).toBeGreaterThan(0);
+  });
+
+  it('recovers a clipped structured display field', () => {
+    const context = 'c'.repeat(4000);
+    const events = [
+      { type: 'turn/start', seq: 1, data: { turn: 1 } },
+      { type: 'tool/call', seq: 2, data: { turn: 1, step: 1, callId: 'q', name: 'decision_request' } },
+      { type: 'tool/result', seq: 3, data: { turn: 1, step: 1, message: { role: 'tool', toolCallId: 'q', isError: false, source: { kind: 'tool', callId: 'q' }, content: [] }, meta: { kind: 'kanban.question-page', version: 1, page: { question: 'Q?', type: 'exclusive', context, options: [{ title: 'A', description: 'd'.repeat(3000) }, { title: 'B', description: 'short' }] } } } },
+      { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+    ];
+    const records = projectTranscript(SESSION, events, received);
+    const clipped = clipTranscriptPage(records, 2000);
+    const fields = clipped.continuations.map(value => value.field + ':' + (value.option ?? ''));
+    expect(fields).toContain('context:');
+    expect(fields).toContain('option:0');
+    const contextFragment = clipped.continuations.find(value => value.field === 'context')!;
+    expect(contextFragment.characters).toBe(4000);
+    expect(clipped.records[0]!.question!.context!.length).toBe(contextFragment.nextOffset);
+    expect(clipped.records[0]!.question!.options![0]!.description!.length).toBe(clipped.continuations.find(value => value.field === 'option')!.nextOffset);
+  });
+});
+
+describe('frozen form revisions', () => {
+  const page = (question: string, callId: string, turn: number) => ({
+    type: 'tool/result',
+    data: {
+      turn, step: 1,
+      message: { role: 'tool', toolCallId: callId, isError: false, source: { kind: 'tool', callId }, content: [] },
+      meta: { kind: 'kanban.question-page', version: 1, page: { question, type: 'exclusive', options: [{ title: 'A', description: 'a' }, { title: 'B', description: 'b' }] } },
+    },
+  });
+  const call = (seq: number, callId: string, turn: number) => ({ type: 'tool/call', seq, data: { turn, step: 1, callId, name: 'decision_request' } });
+
+  function beforeRevision() {
+    return [
+      { type: 'turn/start', seq: 1, data: { turn: 1 } },
+      user(2, 'human-1', { kind: 'user' }, 'first'),
+      call(3, 'q1', 1),
+      { ...page('Original question?', 'q1', 1), seq: 4 },
+      { type: 'turn/end', seq: 5, data: { turn: 1, reason: { kind: 'completed' } } },
+      { type: 'turn/start', seq: 6, data: { turn: 2 } },
+      user(7, 'human-2', { kind: 'user' }, 'second'),
+      { type: 'turn/end', seq: 8, data: { turn: 2, reason: { kind: 'completed' } } },
+    ];
+  }
+  function revisionEvents() {
+    const questionId = questionIdForCall('q1');
+    const revised = page('Revised question?', 'q2', 3);
+    return [
+      { type: 'turn/start', seq: 9, data: { turn: 3 } },
+      user(10, 'revision-request', { kind: 'user', rpcId: questionRevisionRequestId('question-round:' + SESSION + ':1', questionId, '0123456789abcdef') }, 'Please revise the question.'),
+      call(11, 'q2', 3),
+      { ...revised, seq: 12, data: { ...revised.data, meta: { ...revised.data.meta, replaces: questionId } } },
+      { type: 'turn/end', seq: 13, data: { turn: 3, reason: { kind: 'completed' } } },
+    ];
+  }
+
+  it('keeps an older page on the original revision while a new tail sees the revision', () => {
+    const events = beforeRevision();
+    const old = projectTranscript(SESSION, events, received);
+    expect(old.find(value => value.kind === 'question')!.text).toBe('Original question?');
+    const cursor = selectTranscriptPage(SESSION, old, { limit: 1 }).next!;
+    expect(cursor.before).toBe(7);
+    events.push(...revisionEvents());
+    const frozen = projectTranscript(SESSION, events, received, { cut: cursor.tail });
+    const continued = selectTranscriptPage(SESSION, frozen, { limit: 5, cursor });
+    expect(continued.records.find(value => value.kind === 'question')!.text).toBe('Original question?');
+    const fresh = projectTranscript(SESSION, events, received);
+    expect(fresh.find(value => value.kind === 'question')!.text).toBe('Revised question?');
+  });
+
+  it('orders same-position records by key so a boundary cannot skip one', () => {
+    const records = projectTranscript(SESSION, beforeRevision(), received);
+    const question = records.find(value => value.kind === 'question')!;
+    const cursor = { v: 1 as const, sessionId: SESSION, before: question.seq, beforeKey: question.key, tail: question.seq, tailKey: question.key };
+    const page = selectTranscriptPage(SESSION, records, { limit: 5, cursor });
+    expect(page.records.map(value => value.kind)).toEqual(['text']);
   });
 });

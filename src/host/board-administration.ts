@@ -429,9 +429,8 @@ export class BoardAdministration {
         if (input.restorePresetMode.value === undefined) delete board.defaultPresetMode;
         else board.defaultPresetMode = input.restorePresetMode.value;
       }
-      // Authoring the main agent makes the document the one source of its preset and
-      // model, so the legacy metadata stops deciding even without an explicit choice.
-      if (authoredMainAgent(board.workflow) !== undefined) delete board.defaultPresetMode;
+      // The implicit normalization lives at the one write boundary, shared with the
+      // coordinated commit; explicit choices above still decide for this save.
       return board;
     }, input.expectedRevision);
     // The revision this write committed. A transaction refuses a revision mismatch and

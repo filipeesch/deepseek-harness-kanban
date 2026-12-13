@@ -114,10 +114,11 @@ describe('admission-only notice rendering', () => {
 
   it('renders the labeled notice only during request admission', () => {
     const render = providerWith(pendingTask());
-    expect(render({ agent: { id: 'session' } })).toContain('Kanban notice: the stage instruction changed.');
-    expect(render({ agent: { id: 'session' } })).toContain('Stage: Backlog (backlog).');
-    expect(render({ agent: { id: 'session' } })).toContain('supersedes the earlier instruction');
-    expect(render({ agent: { id: 'session' } })).toContain('Deliver the thing.');
+    const text = render({ agent: { id: 'session' } });
+    expect(text).toContain('Kanban notice: the stage instruction changed.');
+    expect(text).toContain('Stage: Backlog (backlog).');
+    expect(text).toContain('supersedes the earlier instruction');
+    expect(text).toContain('Deliver the thing.');
     // Assembly and any catalog read contribute nothing, so nothing is appended by them.
     expect(render({ agent: { id: 'session' }, toolSet: {} })).toBe('');
   });
@@ -131,19 +132,45 @@ describe('admission-only notice rendering', () => {
     expect(clear({ agent: { id: 'session' } })).toBe('');
   });
 
-  it('keeps the delivered section stable for the entry and replaces it on a newer version', () => {
+  it('publishes once per admitted request, retries with the same signal, and replaces on a newer version', () => {
     const card = pendingTask();
     const render = providerWith(card);
-    const first = render({ agent: { id: 'session' } });
-    expect(first).toContain('version 7');
-    // The pending state is cleared after durable admission; the section must not churn.
+    const first = new AbortController();
+    const shown = render({ agent: { id: 'session' }, signal: first.signal });
+    expect(shown).toContain('version 7');
+    // A retry of the same admission sees the same text, so the model still gets it.
+    expect(render({ agent: { id: 'session' }, signal: first.signal })).toBe(shown);
+    // A later request in the same process contributes nothing; unrelated context refresh
+    // cannot republish the notice.
+    expect(render({ agent: { id: 'session' }, signal: new AbortController().signal })).toBe('');
+    // Once the pending version is durably acknowledged the section is gone entirely.
     card.instructionUpdate = undefined;
-    expect(render({ agent: { id: 'session' } })).toBe(first);
-    // A newer commit renders the newer text.
+    expect(render({ agent: { id: 'session' }, signal: new AbortController().signal })).toBe('');
+    // A newer commit renders the newer text in the request that admits it.
     card.instructionUpdate = { entryId: 'entry-1', columnId: 'backlog', boardId: 'board', version: 8, instruction: 'Deliver the other thing.' };
-    const next = render({ agent: { id: 'session' } });
+    const next = render({ agent: { id: 'session' }, signal: new AbortController().signal });
     expect(next).toContain('version 8');
     expect(next).toContain('Deliver the other thing.');
+  });
+
+  it('renders for an already-admitted request in a paused or moved card without lifting anything', () => {
+    const paused = pendingTask({ autoMode: { enabled: true, pause: { reason: 'turn-blocked', at: NOW } } });
+    const before = structuredClone(paused);
+    const render = providerWith(paused);
+    expect(render({ agent: { id: 'session' }, signal: new AbortController().signal })).toContain('Deliver the thing.');
+    // The provider is read-only: an eligible notice never clears the pause or moves a card.
+    expect(paused).toEqual(before);
+    const moved = pendingTask({ columnId: 'done', stageEntry: { id: 'entry-2', columnId: 'done', stageIdentity: 'done', enteredAt: NOW } });
+    expect(providerWith(moved)({ agent: { id: 'session' }, signal: new AbortController().signal })).toBe('');
+  });
+
+  it('forgets an aborted attempt so the next request renders the same version again', () => {
+    const card = pendingTask();
+    const render = providerWith(card);
+    const aborted = new AbortController();
+    expect(render({ agent: { id: 'session' }, signal: aborted.signal })).toContain('version 7');
+    aborted.abort();
+    expect(render({ agent: { id: 'session' }, signal: new AbortController().signal })).toContain('version 7');
   });
 
   it('states a removal explicitly', () => {

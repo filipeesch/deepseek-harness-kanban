@@ -68,6 +68,9 @@ export function conversationIndex(
   workflow: Pick<Workflow, 'columns'>,
 ): ConversationIndexEntry[] {
   const main = mainConversationId({ sessionIds: scope.sessionIds, closedSessionIds: scope.closedSessionIds, sessionRoles: scope.sessionRoles });
+  // The index reports the same singular recipient the stage actually uses, so a close
+  // or reopen moves the marker with the owner instead of leaving it on a closed tab.
+  const owner = ownerConversationId({ ...scope, sessionIds: scope.sessionIds, closedSessionIds: scope.closedSessionIds }, workflow);
   return scope.sessionIds.map(sessionId => {
     const agent = conversationAgent(scope, sessionId);
     const open = !scope.closedSessionIds.includes(sessionId);
@@ -76,8 +79,7 @@ export function conversationIndex(
       open,
       ...(agent === undefined ? {} : { agent }),
       role: agent === undefined ? (sessionId === main ? 'main' : 'side') : 'agent',
-      // Only an open conversation can run the current stage; a closed one owns nothing now.
-      currentStageOwner: open && ownsStage(scope, workflow, scope.columnId, sessionId),
+      currentStageOwner: open && sessionId === owner,
     };
   });
 }

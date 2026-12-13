@@ -4,6 +4,7 @@ import { productToolDefinitions } from '../../src/host/tools.js';
 import { authorizeTranscript, type ConversationAccessPorts } from '../../src/host/conversation-access.js';
 import type { ConversationTranscriptPorts } from '../../src/host/tools/conversation.js';
 import { conversationAgent } from '../../src/domain/conversation-role.js';
+import { questionIdForCall, questionRevisionRequestId } from '../../src/shared/question-revision.js';
 import { fixture } from './helpers.js';
 
 const fixtures: Array<Awaited<ReturnType<typeof fixture>>> = [];
@@ -149,4 +150,68 @@ describe('read_conversation', () => {
     await expect(read({ session_id: 'target-closed', before: first.next })).rejects.toMatchObject({ code: 'CURSOR_SESSION_MISMATCH' });
     await expect(read({ session_id: 'target-main', before: 'nonsense' })).rejects.toMatchObject({ code: 'INVALID_CURSOR' });
   });
+  it('does not skip a long record or its escaped text at the output limit', async () => {
+    const { events, read } = await setup();
+    const long = 'start-"quoted"-back\\slash\\n' + 'x'.repeat(6300);
+    events.set('target-main', [
+      user(1, 'a', { kind: 'user' }, 'one'),
+      user(2, 'b', { kind: 'user' }, 'two'),
+      user(3, 'c', { kind: 'user' }, long),
+    ]);
+    const bySeq = new Map<number, string>();
+    let page = await read({ session_id: 'target-main', limit: 2 }) as { messages: Array<{ seq: number; text: string }>; continuations: Array<{ seq: number; field: string; option?: number; offset: number; nextOffset: number; characters: number; cut: number }>; next?: string };
+    let guard = 0;
+    for (;;) {
+      for (const message of page.messages) bySeq.set(message.seq, message.text);
+      for (const continuation of page.continuations) {
+        let offset = continuation.offset;
+        let full = '';
+        for (;;) {
+          const recovered = await read({ session_id: 'target-main', record_seq: continuation.seq, record_field: continuation.field, ...(continuation.option === undefined ? {} : { record_option: continuation.option }), record_offset: offset, record_cut: continuation.cut }) as { text: string; nextOffset?: number };
+          full += recovered.text;
+          if (recovered.nextOffset === undefined) break;
+          offset = recovered.nextOffset;
+        }
+        if (continuation.field === 'text') bySeq.set(continuation.seq, full);
+      }
+      if (page.next === undefined) break;
+      if (guard++ > 10) throw new Error('page chain did not terminate');
+      page = await read({ session_id: 'target-main', limit: 2, before: page.next }) as typeof page;
+    }
+    expect([...bySeq.entries()].sort((left, right) => left[0] - right[0]).map(([, value]) => value)).toEqual(['one', 'two', long]);
+    expect([...bySeq.keys()]).toHaveLength(3);
+  });
+
+  it('keeps a continued form page on the revision at its own cut and shows the revision in a new tail', async () => {
+    const { events, read } = await setup();
+    const questionId = questionIdForCall('q1');
+    const pageOf = (question: string, callId: string, turn: number) => ({
+      type: 'tool/result',
+      data: { turn, step: 1, message: { role: 'tool', toolCallId: callId, isError: false, source: { kind: 'tool', callId }, content: [] }, meta: { kind: 'kanban.question-page', version: 1, page: { question, type: 'exclusive', options: [{ title: 'A', description: 'a' }, { title: 'B', description: 'b' }] } } },
+    });
+    events.set('target-main', [
+      { type: 'turn/start', seq: 1, data: { turn: 1 } },
+      user(2, 'h1', { kind: 'user' }, 'first'),
+      { type: 'tool/call', seq: 3, data: { turn: 1, step: 1, callId: 'q1', name: 'decision_request' } },
+      { ...pageOf('Original question?', 'q1', 1), seq: 4 },
+      { type: 'turn/end', seq: 5, data: { turn: 1, reason: { kind: 'completed' } } },
+      { type: 'turn/start', seq: 6, data: { turn: 2 } },
+      user(7, 'h2', { kind: 'user' }, 'second'),
+      { type: 'turn/end', seq: 8, data: { turn: 2, reason: { kind: 'completed' } } },
+    ]);
+    const first = await read({ session_id: 'target-main', limit: 1 }) as { next: string };
+    const revised = pageOf('Revised question?', 'q2', 3);
+    events.get('target-main')!.push(
+      { type: 'turn/start', seq: 9, data: { turn: 3 } },
+      user(10, 'revision', { kind: 'user', rpcId: questionRevisionRequestId('question-round:target-main:1', questionId, '0123456789abcdef') }, 'Please revise the question.'),
+      { type: 'tool/call', seq: 11, data: { turn: 3, step: 1, callId: 'q2', name: 'decision_request' } },
+      { ...revised, seq: 12, data: { ...revised.data, meta: { ...revised.data.meta, replaces: questionId } } },
+      { type: 'turn/end', seq: 13, data: { turn: 3, reason: { kind: 'completed' } } },
+    );
+    const continued = await read({ session_id: 'target-main', limit: 5, before: first.next }) as { messages: Array<{ text: string; kind: string }> };
+    expect(continued.messages.find(message => message.kind === 'question')!.text).toBe('Original question?');
+    const fresh = await read({ session_id: 'target-main', limit: 5 }) as { messages: Array<{ text: string; kind: string }> };
+    expect(fresh.messages.find(message => message.kind === 'question')!.text).toBe('Revised question?');
+  });
+
 });

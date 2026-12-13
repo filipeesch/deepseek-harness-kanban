@@ -31,14 +31,24 @@ export interface AuthorizedConversation {
  * native workspace. An unverifiable lineage, an ambiguous workspace, or an absent
  * answer fails closed instead of guessing.
  */
-export async function callerHub(ports: ConversationAccessPorts, sessionId: string): Promise<string | undefined> {
+export interface CallerHubScope {
+  readonly hubId: string;
+  /**
+   * How the Hub was proven: card ownership, an explicit delegated lineage, or the
+   * caller's own native workspace. Only `workspace` is standalone provenance.
+   */
+  readonly via: 'card' | 'lineage' | 'workspace';
+}
+
+/** The verified Hub of the actual calling conversation, with the evidence that named it. */
+export async function callerScope(ports: ConversationAccessPorts, sessionId: string): Promise<CallerHubScope | undefined> {
   const scope = await resolveHubSkillScope({
     locator: { bySession: id => ports.bySession(id) },
     lineage: id => ports.lineage(id),
     workspaces: () => ports.workspaces(),
     hubs: () => ports.hubs(),
   }, sessionId);
-  return scope?.hubId;
+  return scope === undefined ? undefined : { hubId: scope.hubId, via: scope.via };
 }
 
 /**
@@ -57,8 +67,8 @@ export async function authorizeTranscript(
   if (callerSessionId.length === 0 || targetSessionId.length === 0) return undefined;
   const target = ports.bySession(targetSessionId);
   if (target === undefined) return undefined;
-  const hubId = await callerHub(ports, callerSessionId);
-  if (hubId === undefined || hubId !== target.hubId) return undefined;
+  const scope = await callerScope(ports, callerSessionId);
+  if (scope === undefined || scope.hubId !== target.hubId) return undefined;
   return { hubId: target.hubId, taskId: target.taskId };
 }
 
@@ -76,10 +86,14 @@ export async function authorizeStandaloneSend(
   targetTaskId: string,
 ): Promise<AuthorizedConversation | undefined> {
   if (callerSessionId.length === 0 || targetTaskId.length === 0) return undefined;
+  // A card conversation, and every verified descendant of one, keeps the card route.
   if (ports.bySession(callerSessionId) !== undefined) return undefined;
   const resolved = ports.byTask?.(targetTaskId);
   if (resolved === undefined) return undefined;
-  const hubId = await callerHub(ports, callerSessionId);
-  if (hubId === undefined || hubId !== resolved.hubId) return undefined;
+  const scope = await callerScope(ports, callerSessionId);
+  // Standalone provenance is the caller's own workspace membership only. A lineage that
+  // resolves through a card proves inherited card scope, not a standalone chat, so the
+  // previous task-descendant refusal is preserved instead of widened.
+  if (scope === undefined || scope.via !== 'workspace' || scope.hubId !== resolved.hubId) return undefined;
   return { hubId: resolved.hubId, taskId: targetTaskId };
 }

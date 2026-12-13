@@ -13,6 +13,7 @@ import { newEnglishPage } from './support.ts';
 
 const KANBAN_ROOT = process.env.KANBAN_ROOT!;
 const OVERRIDE = process.env.KANBAN_COORDINATION_OVERRIDE;
+const READS_OVERRIDE = process.env.KANBAN_COORDINATION_READS_OVERRIDE;
 const SEND_OVERRIDE = process.env.KANBAN_COORDINATION_SEND_OVERRIDE;
 const ORDINARY_FIXTURE = process.env.KANBAN_ORDINARY_CHAT_FIXTURE!;
 
@@ -87,6 +88,56 @@ async function prompt(scaffold: WebScaffold, sessionId: string, text: string, re
   await agent.whenIdle();
 }
 
+async function beginPrompt(scaffold: WebScaffold, sessionId: string, text: string, requestId: string): Promise<void> {
+  const value = await scaffold.ctx.sessionController.prompt(
+    { sessionId: SessionId(sessionId), requestId: requestId as never, mode: 'queue', content: [{ type: 'text', text }] },
+    new AbortController().signal,
+  );
+  expect(value).toEqual({ accepted: true });
+}
+
+async function settleTurn(scaffold: WebScaffold, sessionId: string): Promise<void> {
+  expect(String(await scaffold.whenTurnSettled(60_000))).toBe(sessionId);
+  const agent = scaffold.ctx.agents.get(SessionId(sessionId));
+  if (agent === undefined) throw new Error('the conversation has no live agent');
+  await agent.whenIdle();
+}
+
+/**
+ * A barrier tool the deterministic replay calls: the turn is running and parked in
+ * the tool when the test commits the workflow edit, so the next natural request of
+ * the same turn is the one that must carry the notice.
+ */
+function installBarrier(scaffold: WebScaffold): { entered: Promise<void>; release: () => void } {
+  let release = (): void => {};
+  let entered = (): void => {};
+  const enteredGate = new Promise<void>(resolve => { entered = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  scaffold.ctx.tools.register({
+    name: 'e2e-barrier',
+    description: 'Test-only barrier that keeps the current turn running.',
+    parameters: { type: 'object', additionalProperties: false, properties: {} },
+    output: {
+      schema: { type: 'object', additionalProperties: false, properties: { released: { type: 'boolean' } }, required: ['released'] },
+      render: (_args: unknown, value: unknown) => [{ type: 'text', text: JSON.stringify(value) }],
+    },
+    execute: async () => { entered(); await gate; return { released: true }; },
+  } as unknown as ToolDefinition);
+  return { entered: enteredGate, release: () => release() };
+}
+
+/** Dispatch one tool call through the host pipeline, not the definition directly. */
+async function dispatch(scaffold: WebScaffold, name: string, args: Record<string, unknown>, sessionId: string) {
+  // A live agent supplies the real scope; an idle standalone conversation still reaches
+  // the dispatch pipeline, which is what a denied call must prove.
+  const live = scaffold.ctx.agents.get(SessionId(sessionId));
+  return scaffold.ctx.tools.execute({
+    calls: [{ type: 'tool-call', id: 'e2e-dispatch-' + name, name, arguments: JSON.stringify(args) } as never],
+    signal: new AbortController().signal,
+    agent: (live ?? { id: SessionId(sessionId) }) as never,
+  });
+}
+
 async function modelledScaffold(override: string | undefined = OVERRIDE, label = 'coordination') {
   if (override === undefined) throw new Error('KANBAN_COORDINATION_OVERRIDE is required');
   const replayDir = await mkdtemp(join(tmpdir(), 'dsh-kanban-' + label + '-'));
@@ -107,7 +158,7 @@ async function silentScaffold() {
 }
 
 it('reads an executor conversation passively from another card, two pages across an append, with no new turn', { timeout: 180_000 }, async () => {
-  const scaffold = await modelledScaffold();
+  const scaffold = await modelledScaffold(READS_OVERRIDE, 'coordination-reads');
   const { command, card, events } = services(scaffold);
   const scope = await projectAndBoard(scaffold);
   const manager = await taskWithConversation(scaffold, { ...scope, title: 'Coordination manager' });
@@ -213,13 +264,21 @@ it('delivers one passive instruction notice in an already-admitted turn and neve
   });
 
   // The control run has the same deterministic input and replay with no committed edit.
+  // Both runs call a barrier tool, so the edit is committed while the turn is running
+  // and the next natural request of that same turn is the one that can carry a notice.
   const control = await modelledScaffold();
   const controlScope = await projectAndBoard(control);
   await services(control).command({ type: 'board.workflow.save', hubId: controlScope.hubId, boardId: controlScope.boardId, yaml: workflow('First instruction.') });
   const controlTask = await taskWithConversation(control, { ...controlScope, title: 'Notice control' });
-  await prompt(control, controlTask.sessionId, 'Continue the work.', 'e2e-notice-control-1');
+  const controlBarrier = installBarrier(control);
+  const controlFirstTurn = beginPrompt(control, controlTask.sessionId, 'Continue the work.', 'e2e-notice-control-1');
+  await controlBarrier.entered;
+  controlBarrier.release();
+  await controlFirstTurn;
+  await settleTurn(control, controlTask.sessionId);
   const controlEvents = services(control).events(controlTask.sessionId);
   const controlFirst = counts(controlEvents);
+  expect(controlFirst.steps).toBe(2);
   await prompt(control, controlTask.sessionId, 'Continue again.', 'e2e-notice-control-2');
   const controlTotal = counts(services(control).events(controlTask.sessionId));
   expect(noticeSection(controlEvents)).toHaveLength(0);
@@ -229,6 +288,9 @@ it('delivers one passive instruction notice in an already-admitted turn and neve
   const scope = await projectAndBoard(scaffold);
   await command({ type: 'board.workflow.save', hubId: scope.hubId, boardId: scope.boardId, yaml: workflow('First instruction.') });
   const task = await taskWithConversation(scaffold, { ...scope, title: 'Notice executor' });
+  const barrier = installBarrier(scaffold);
+  const firstTurn = beginPrompt(scaffold, task.sessionId, 'Continue the work.', 'e2e-notice-1');
+  await barrier.entered;
   const revision = (await snapshot()).state.hubs[0].revision;
   const preview = await runTool<{ previewed: boolean; previewId: string; sha256: string }>(scaffold, 'preview_workflow_batch', {
     board_id: scope.boardId, expected_revision: revision,
@@ -248,8 +310,9 @@ it('delivers one passive instruction notice in an already-admitted turn and neve
   const removed = await runTool<{ saved: boolean }>(scaffold, 'apply_workflow_batch', { preview_id: removal.previewId, expect_sha256: removal.sha256 }, 'e2e-architect');
   expect(removed.saved).toBe(true);
   expect((await card('Notice executor')).instructionUpdate).toMatchObject({ instruction: null, version: removalRevision + 1 });
-
-  await prompt(scaffold, task.sessionId, 'Continue the work.', 'e2e-notice-1');
+  barrier.release();
+  await firstTurn;
+  await settleTurn(scaffold, task.sessionId);
   // The notice rode the admitted turn instead of adding a turn, step, or model request.
   expect(counts(events(task.sessionId))).toEqual(controlFirst);
   const firstNotices = noticeSection(events(task.sessionId));
@@ -260,7 +323,7 @@ it('delivers one passive instruction notice in an already-admitted turn and neve
   expect(firstNotices[0]!.text).toContain('The earlier instruction was removed and no longer applies.');
   expect(firstNotices[0]!.text).not.toContain('Second instruction.');
   // The durable append clears the pending version, and the card did not move or pause.
-  await expect.poll(async () => (await card('Notice executor')).instructionUpdate).toBeUndefined();
+  await expect.poll(async () => (await card('Notice executor')).instructionUpdate, { timeout: 15_000 }).toBeUndefined();
   expect((await card('Notice executor')).columnId).toBe('todo');
   await prompt(scaffold, task.sessionId, 'Continue again.', 'e2e-notice-2');
   expect(noticeSection(events(task.sessionId))).toHaveLength(1);
@@ -333,6 +396,25 @@ it('delivers one task message from a verified standalone chat and refuses an unv
   expect(JSON.stringify(received()[0]!.content)).toContain('standalone DSH agent conversation');
   expect(JSON.stringify(received()[0]!.content)).toContain('no task to reply to');
   expect(JSON.stringify(received()[0]!.content)).toContain('Please report the handoff.');
+
+  // The same read and send paths run through the host dispatch pipeline. A restricted
+  // mask is refused before any side effect; the authorized call returns its value.
+  const readOk = await dispatch(scaffold, 'read_conversation', { session_id: target.sessionId, limit: 3 }, target.sessionId);
+  expect((readOk.results[0]!.result as unknown as { isError: boolean }).isError).toBe(false);
+  // A restriction is agent-scoped, so the denial applies to the same live agent the
+  // authorized call used, and the model would have seen the tool removed.
+  const deniedAgent = scaffold.ctx.agents.get(SessionId(target.sessionId))!;
+  const liftRead = deniedAgent.ctx.tools.restrict({ deny: ['read_conversation'] });
+  try {
+    const readDenied = await dispatch(scaffold, 'read_conversation', { session_id: target.sessionId, limit: 3 }, target.sessionId);
+    expect((readDenied.results[0]!.result as unknown as { isError: boolean }).isError).toBe(true);
+  } finally { liftRead(); }
+  const liftSend = deniedAgent.ctx.tools.restrict({ deny: ['send_task_message'] });
+  try {
+    const sendDenied = await dispatch(scaffold, 'send_task_message', { task_id: target.taskId, message: 'Never delivered.' }, target.sessionId);
+    expect((sendDenied.results[0]!.result as unknown as { isError: boolean }).isError).toBe(true);
+  } finally { liftSend(); }
+  expect(received()).toHaveLength(1);
 
   // A verified standalone chat also reads the same conversation passively.
   const read = await runTool<{ messages: Array<{ text: string }>; conversation: { taskId: string } }>(scaffold, 'read_conversation', { session_id: target.sessionId, limit: 5 }, standalone);

@@ -228,6 +228,9 @@ export async function apply(ctx:Context):Promise<void>{
  try{questions=await openQuestionStorage(ctx);}catch(error){await storage.close();throw error;}
  const lifetime=new AbortController();
  const history=createSessionHistory(ctx);
+ // Persisted-log reader: the notice acknowledgement must rest on disk evidence, not on
+ // an in-memory append that a failed checkpoint could still drop.
+ const durableEvents={read:async(sessionId:string)=>({events:(await ctx.sessionQuery.readSession(SessionId(sessionId))).events})};
  let conversationFacts!:Awaited<ReturnType<typeof registerConversationFacts>>;
  try{conversationFacts=await registerConversationFacts(ctx);ctx.effect(()=>()=>conversationFacts.dispose());}catch(error){conversationFacts?.dispose();await questions.close().catch(()=>undefined);await storage.close().catch(()=>undefined);throw error;}
  const native=createNativePorts(ctx,{conversationFacts,history});const hubs=await HubRepository.open(opened.storage);
@@ -488,7 +491,7 @@ offTools=registerProductTools(ctx,app,taskMessages,{revisions,images:createWorkf
  // A committed instruction change reaches the responsible conversation at its next
  // already-admitted request; the truthful log append clears the pending version.
  offStageUpdate=registerStageInstructionUpdate(ctx,{
-  locator:app.locator,history,report,
+  locator:app.locator,history,durableEvents,report,
   clear:async(taskId,entryId,version)=>{
    const located=app.locator.byTask(taskId);
    if(located===undefined)return;

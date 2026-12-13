@@ -2094,24 +2094,10 @@ export class KanbanApp {
   const stranded=(task:HubTask):boolean=>(task.heldMessages??[]).some(message=>!columns.has(message.columnId));
   const detached=(task:HubTask):boolean=>task.sessionRoles!==undefined
     &&Object.entries(task.sessionRoles).some(([,role])=>role.agent!==MAIN_AGENT_ID&&agentFor(board.workflow,role.agent)===undefined);
-  // A workflow write is not a task write: an edit that strands nothing must not bump
-  // the Hub revision, or a second board save would conflict with it.
+  // The workflow write reconciled its own draft; this post-commit repair stays only for
+  // older paths, and a board with nothing to repair never bumps the revision.
   if(!hub.tasks.some(task=>task.boardId===boardId&&(stranded(task)||detached(task))))return;
-  await this.hubs.hub(hubId).transact(draft=>{
-   const current=draft.boards.find(value=>value.id===boardId);if(current===undefined)return;
-   const defined=new Set(current.workflow.columns.map(column=>column.id));
-   for(const task of draft.tasks){
-    if(task.boardId!==boardId)continue;
-    if(task.sessionRoles!==undefined){
-     for(const [sessionId,role] of Object.entries(task.sessionRoles)){
-      if(role.agent!==MAIN_AGENT_ID&&agentFor(current.workflow,role.agent)===undefined)delete task.sessionRoles[sessionId];
-     }
-     if(Object.keys(task.sessionRoles).length===0)delete task.sessionRoles;
-    }
-    if(task.heldMessages===undefined)continue;
-    for(const message of dropHeldMessages(task,value=>!defined.has(value.columnId)))recordHeldMessageDiscard(task,{at:new Date().toISOString(),action:'discarded',columnId:message.columnId,reason:'stage-removed',...(message.agent===undefined?{}:{agent:message.agent})});
-   }
-  });
+  await this.hubs.hub(hubId).transact(draft=>operations.reconcileBoardWorkflow(draft,boardId,this.hubs.operationDeps()));
  }
  /** Run the stage-entry consequences of one placement: release or discard held messages. */
  private async onStagePlaced(taskId:string,columnId:string):Promise<void>{

@@ -60,4 +60,67 @@ describe('get_card conversation index', () => {
     expect(description).toContain('never fetches message bodies');
     expect(description).toContain('session ID');
   });
+  it('keeps exactly the singular open stage recipient across close and reopen', async () => {
+    const f = await setup();
+    const task = await f.store.createTask({ projectId: f.project.id, title: 'Owner change', description: '' });
+    await f.store.addSession(task.id, 'main-session');
+    await f.store.addSession(task.id, 'other-open');
+    const first = await f.run('get_card', { task_id: task.id }) as IndexedCard;
+    expect(first.conversations.filter(entry => entry.currentStageOwner).map(entry => entry.sessionId)).toEqual(['main-session']);
+
+    await f.store.closeSession(task.id, 'main-session');
+    const closedMain = await f.run('get_card', { task_id: task.id }) as IndexedCard;
+    expect(closedMain.conversations.filter(entry => entry.currentStageOwner).map(entry => entry.sessionId)).toEqual(['other-open']);
+
+    await f.store.reopenSession(task.id, 'main-session');
+    await f.store.closeSession(task.id, 'other-open');
+    const reopened = await f.run('get_card', { task_id: task.id }) as IndexedCard;
+    expect(reopened.conversations.filter(entry => entry.currentStageOwner).map(entry => entry.sessionId)).toEqual(['main-session']);
+  });
+
+  it('marks only the stage specialist conversation when another specialist is open', async () => {
+    const f = await setup();
+    const task = await f.store.createTask({ projectId: f.project.id, title: 'Specialist owner', description: '' });
+    await f.store.addSession(task.id, 'main-session');
+    await f.store.addSession(task.id, 'reviewer-session', undefined, 'reviewer');
+    await f.store.addSession(task.id, 'other-agent-session', undefined, 'other');
+    await f.store.saveBoardWorkflow(f.board.id, [
+      'name: Specialist flow',
+      'initial_column: backlog',
+      'agents:',
+      '  - id: reviewer',
+      '    name: Reviewer',
+      '  - id: other',
+      '    name: Other',
+      'columns:',
+      '  - id: backlog',
+      '    label: Backlog',
+      '    agent: reviewer',
+      '  - id: done',
+      '    label: Done',
+      '',
+    ].join('\n'));
+    const card = await f.run('get_card', { task_id: task.id }) as IndexedCard;
+    expect(card.conversations.filter(entry => entry.currentStageOwner).map(entry => entry.sessionId)).toEqual(['reviewer-session']);
+  });
+
+  it('keeps the pending notice payload out of every card tool', async () => {
+    const f = await setup();
+    const task = await f.store.createTask({ projectId: f.project.id, title: 'Notice payload', description: '' });
+    await f.store.addSession(task.id, 'main-session');
+    const now = new Date().toISOString();
+    await f.hubs.hub(f.hub.id).transact(draft => {
+      const stored = draft.tasks.find(value => value.id === task.id)!;
+      stored.stageEntry = { id: 'entry-1', columnId: stored.columnId, stageIdentity: stored.columnId, enteredAt: now };
+      stored.instructionUpdate = { entryId: 'entry-1', columnId: stored.columnId, boardId: stored.boardId, version: 9, instruction: 'PENDING NOTICE SECRET' };
+    });
+    const detail = await f.run('get_card', { task_id: task.id });
+    const listed = await f.run('list_cards', { board_id: f.board.id }) as unknown[];
+    const batch = await f.run('get_cards', { task_ids: [task.id] }) as unknown[];
+    for (const value of [detail, listed, batch]) {
+      expect(JSON.stringify(value)).not.toContain('PENDING NOTICE SECRET');
+      expect(JSON.stringify(value)).not.toContain('instructionUpdate');
+    }
+  });
+
 });

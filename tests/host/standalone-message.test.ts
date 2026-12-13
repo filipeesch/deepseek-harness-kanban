@@ -17,12 +17,14 @@ function tool(tools: ToolDefinition[], name: string): ToolDefinition {
 }
 
 function fixture(input: { targetHubId?: string; targetOpen?: string[] } = {}) {
-  const target = fakeLocatedTask({ taskId: 'target', title: 'Target', hubId: input.targetHubId ?? 'hub', open: input.targetOpen ?? ['target-session'] });
+  const opens = (): string[] => input.targetOpen ?? ['target-session'];
+  let preparedSession: string | undefined;
+  const target = () => fakeLocatedTask({ taskId: 'target', title: 'Target', hubId: input.targetHubId ?? 'hub', open: preparedSession === undefined ? opens() : [...opens(), preparedSession] });
   const delivery = { deliver: vi.fn(async (_sessionId: string, _delivery: unknown) => {}) };
-  const prepare = vi.fn(async () => ({ sessionId: 'prepared-session', createdConversation: true }));
+  const prepare = vi.fn(async () => { preparedSession = 'prepared-session'; return { sessionId: 'prepared-session', createdConversation: true }; });
   const service = new InterCardMessaging({
     locateBySession: () => undefined,
-    locate: id => id === 'target' ? target : undefined,
+    locate: id => id === 'target' ? target() : undefined,
     prepare,
     hold: vi.fn(async () => {}),
     agentConversation: vi.fn(async () => 'agent-session'),
@@ -56,6 +58,25 @@ describe('send_task_message from a standalone DSH chat', () => {
     expect(f.prepare).toHaveBeenCalledTimes(1);
     expect(value.createdConversation).toBe(true);
     expect(value.target.sessionId).toBe('prepared-session');
+  });
+
+  it('rechecks authorization at the final awaited edge and refuses with zero deliveries', async () => {
+    const target = fakeLocatedTask({ taskId: 'target', title: 'Target', open: ['target-session'] });
+    const delivery = { deliver: vi.fn(async () => {}) };
+    const service = new InterCardMessaging({
+      locateBySession: () => undefined,
+      locate: id => id === 'target' ? target : undefined,
+      prepare: vi.fn(async () => ({ sessionId: 'prepared-session', createdConversation: true })),
+      hold: vi.fn(async () => {}),
+      agentConversation: vi.fn(async () => 'agent-session'),
+      delivery,
+    });
+    await expect(service.send({
+      senderSessionId: 'standalone-session', targetTaskId: 'target',
+      standalone: { hubId: 'hub', hubName: 'Hub' }, body: 'Hello', callId: 'call-revoked',
+      reauthorize: async () => false,
+    })).rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+    expect(delivery.deliver).not.toHaveBeenCalled();
   });
 
   it('refuses an unauthorized target before preparing or delivering anything', async () => {

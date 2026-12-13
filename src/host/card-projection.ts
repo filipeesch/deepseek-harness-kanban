@@ -13,8 +13,8 @@ import { EPIC_ROLLUP_LIMIT, epicChildren, otherEndpoint, relationReference, type
  * The stored task without the fields a tool payload never carries. The first-start
  * record is host state: a detailed read reports its outcome instead of the record.
  */
-export function plainCard(task: HubTask): Omit<HubTask, 'history' | 'scripted' | 'firstStart'> {
-  const { history: _history, scripted: _ledger, firstStart: _firstStart, ...rest } = task;
+export function plainCard(task: HubTask): Omit<HubTask, 'history' | 'scripted' | 'firstStart' | 'instructionUpdate'> {
+  const { history: _history, scripted: _ledger, firstStart: _firstStart, instructionUpdate: _instructionUpdate, ...rest } = task;
   return rest;
 }
 

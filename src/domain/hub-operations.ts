@@ -1,4 +1,8 @@
 import { establishStageEntry, ownsScriptedEntry } from './scripted-state.js';
+import { agentFor, authoredMainAgent } from './agents.js';
+import { MAIN_AGENT_ID } from '../shared/types.js';
+import { dropHeldMessages } from './held-message.js';
+import { recordHeldMessageDiscard } from './task-history/record.js';
 import { captureStageTargets, ensureLocalStageIdentity, reconcileLocalStageIdentities } from './stage-identity.js';
 import { openSessionIds } from '../shared/conversations.js';
 import { declaredParameterNames, validateParameterValues } from './scripted-parameters.js';
@@ -215,8 +219,38 @@ export function deleteBoard(hub: HubState, boardId: string, deps: OperationDeps,
 
 /** One stage's effective entry instruction; absent and whitespace-only are the same removal. */
 function normalizedInstruction(column: { readonly onEnterPrompt?: string }): string | undefined {
-  const value = column.onEnterPrompt?.trim();
-  return value === undefined || value.length === 0 ? undefined : value;
+  const value = column.onEnterPrompt;
+  // The authored bytes are preserved; only a blank instruction means removal.
+  return value === undefined || value.trim().length === 0 ? undefined : value;
+}
+
+/** Authoring the main agent makes the document the one source of its preset and model. */
+export function normalizeBoardPresetMetadata(board: Board): void {
+  if (authoredMainAgent(board.workflow) !== undefined) delete board.defaultPresetMode;
+}
+
+/**
+ * Reconcile the task state a workflow edit affects, in the same draft as that edit:
+ * a conversation bound to an agent the board stopped declaring becomes ordinary
+ * again, and a held message waiting for a stage the board stopped defining is
+ * discarded. Both are part of the committed image, never a later repair.
+ */
+export function reconcileBoardWorkflow(hub: HubState, boardId: string, deps: OperationDeps): void {
+  const board = requireBoard(hub, boardId);
+  const columns = new Set(board.workflow.columns.map(column => column.id));
+  for (const task of hub.tasks) {
+    if (task.boardId !== boardId) continue;
+    if (task.sessionRoles !== undefined) {
+      for (const [sessionId, role] of Object.entries(task.sessionRoles)) {
+        if (role.agent !== MAIN_AGENT_ID && agentFor(board.workflow, role.agent) === undefined) delete task.sessionRoles[sessionId];
+      }
+      if (Object.keys(task.sessionRoles).length === 0) delete task.sessionRoles;
+    }
+    if (task.heldMessages === undefined) continue;
+    for (const message of dropHeldMessages(task, value => !columns.has(value.columnId))) {
+      recordHeldMessageDiscard(task, { at: deps.now(), action: 'discarded', columnId: message.columnId, reason: 'stage-removed', ...(message.agent === undefined ? {} : { agent: message.agent }) });
+    }
+  }
 }
 
 export function saveBoardWorkflow(hub: HubState, boardId: string, yaml: string, deps: OperationDeps): Workflow {
@@ -242,6 +276,8 @@ export function saveBoardWorkflow(hub: HubState, boardId: string, yaml: string, 
   reconcileLocalStageIdentities(board, workflow);
   board.workflowYaml = yaml;
   board.workflow = workflow;
+  normalizeBoardPresetMetadata(board);
+  reconcileBoardWorkflow(hub, boardId, deps);
   // A saved scripted stage can be reviewed before any card enters, so the
   // write freezes its stable identity and its destinations' identities.
   for (const column of workflow.columns) {

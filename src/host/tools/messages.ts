@@ -42,6 +42,7 @@ export function messageTools(messaging: InterCardMessaging, standalone?: Standal
           ...(args.agent === undefined ? {} : { agent: args.agent }),
           ...(args.deliver_at === undefined ? {} : { deliverAt: args.deliver_at }),
           ...(verified === undefined ? {} : { standalone: verified }),
+          ...(verified === undefined ? {} : { reauthorize: async () => (await standalone!.authorize(senderSessionId, args.task_id!.trim())) !== undefined }),
           body: args.message,
           callId: String(exec.callId),
         });

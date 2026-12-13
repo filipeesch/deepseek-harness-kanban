@@ -204,7 +204,7 @@ try {
       KANBAN_QUESTION_SCROLL_FIXTURE: join(root, 'tests/e2e-dsh/question-scroll.jsonl'),
       KANBAN_QUESTION_SCROLL_OVERRIDE: join(root, 'tests/e2e-dsh/question-scroll.replay.override.json'),
       KANBAN_MESSAGES_OVERRIDE: join(root, 'tests/e2e-dsh/messages-stage-entry.replay.override.json'),
-      KANBAN_COORDINATION_OVERRIDE: join(root, 'tests/e2e-dsh/coordination.replay.override.json'),
+      KANBAN_COORDINATION_OVERRIDE: join(root, 'tests/e2e-dsh/coordination.replay.override.json'), KANBAN_COORDINATION_READS_OVERRIDE: join(root, 'tests/e2e-dsh/coordination-reads.replay.override.json'),
       KANBAN_COORDINATION_SEND_OVERRIDE: join(root, 'tests/e2e-dsh/coordination-send.replay.override.json'),
       // The deletion measurement lane names its run and where its evidence goes.
       ...Object.fromEntries(['KANBAN_PERF_LABEL', 'KANBAN_PERF_BUILD', 'KANBAN_PERF_REPORT_DIR', 'KANBAN_PERF_REPEATS', 'KANBAN_PERF_BATCH', 'KANBAN_PERF_INVENTORY', 'KANBAN_PERF_STALE', 'KANBAN_PERF_RETAINED',
