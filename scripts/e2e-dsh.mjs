@@ -17,7 +17,7 @@ if (args.includes('--only') && only === undefined) {
   process.exit(2);
 }
 if (!checkoutArg) {
-  console.error('Usage: node scripts/e2e-dsh.mjs --checkout /path/to/deepseek-harness [--check] [--only background-delete|board|conversation|decision|question-notice|question-revision|question-scroll|deletion|hubs|schedules|override|native-drawer|sidebar|auto-run|auto-mode|declared|create-start|prepare|board-model|project|messages|history|workflow-architect|scripted|sharing|team-skills|transit] [--skip-build]');
+  console.error('Usage: node scripts/e2e-dsh.mjs --checkout /path/to/deepseek-harness [--check] [--only background-delete|board|conversation|decision|question-notice|question-revision|question-scroll|deletion|hubs|schedules|override|native-drawer|sidebar|auto-run|auto-mode|declared|create-start|prepare|board-model|project|messages|coordination|history|workflow-architect|scripted|sharing|team-skills|transit] [--skip-build]');
   process.exit(2);
 }
 const checkout = resolve(checkoutArg);
@@ -59,6 +59,8 @@ function verify() {
   if (!existsSync(join(root, 'tests/e2e-dsh/question-notice.replay.override.json'))) fail('missing question-notice replay override');
   if (!existsSync(join(root, 'tests/e2e-dsh/question-revision.replay.override.json'))) fail('missing question-revision replay override');
   if (!existsSync(join(root, 'tests/e2e-dsh/messages-stage-entry.replay.override.json'))) fail('missing messages stage-entry replay override');
+  if (!existsSync(join(root, 'tests/e2e-dsh/coordination.replay.override.json'))) fail('missing coordination replay override');
+  if (!existsSync(join(root, 'tests/e2e-dsh/coordination-send.replay.override.json'))) fail('missing coordination standalone-send replay override');
   const pinned = pluginDshVersion();
   if (pinned !== undefined && version !== 'unknown' && !semver.satisfies(version, pinned, { includePrerelease: true })) {
     console.warn('e2e-dsh: the plugin expects DSH ' + pinned + ' but the checkout reports ' + version + '; continuing with the checkout as requested.');
@@ -90,6 +92,7 @@ const scenarioTemplates = new Map([
   ['board-model', ['kanban-board-model.e2e.template.ts', 'kanban-board-model.e2e.ts']],
   ['project', ['kanban-project-management.e2e.template.ts', 'kanban-project-management.e2e.ts']],
   ['messages', ['kanban-messages.e2e.template.ts', 'kanban-messages.e2e.ts']],
+  ['coordination', ['kanban-conversation-coordination.e2e.template.ts', 'kanban-conversation-coordination.e2e.ts']],
   ['history', ['kanban-history.e2e.template.ts', 'kanban-history.e2e.ts']],
   ['workflow-architect', ['kanban-workflow-architect.e2e.template.ts', 'kanban-workflow-architect.e2e.ts']],
   ['scripted', ['kanban-scripted.e2e.template.ts', 'kanban-scripted.e2e.ts']],
@@ -201,6 +204,8 @@ try {
       KANBAN_QUESTION_SCROLL_FIXTURE: join(root, 'tests/e2e-dsh/question-scroll.jsonl'),
       KANBAN_QUESTION_SCROLL_OVERRIDE: join(root, 'tests/e2e-dsh/question-scroll.replay.override.json'),
       KANBAN_MESSAGES_OVERRIDE: join(root, 'tests/e2e-dsh/messages-stage-entry.replay.override.json'),
+      KANBAN_COORDINATION_OVERRIDE: join(root, 'tests/e2e-dsh/coordination.replay.override.json'),
+      KANBAN_COORDINATION_SEND_OVERRIDE: join(root, 'tests/e2e-dsh/coordination-send.replay.override.json'),
       // The deletion measurement lane names its run and where its evidence goes.
       ...Object.fromEntries(['KANBAN_PERF_LABEL', 'KANBAN_PERF_BUILD', 'KANBAN_PERF_REPORT_DIR', 'KANBAN_PERF_REPEATS', 'KANBAN_PERF_BATCH', 'KANBAN_PERF_INVENTORY', 'KANBAN_PERF_STALE', 'KANBAN_PERF_RETAINED',
         ]
