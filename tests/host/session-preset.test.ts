@@ -7,6 +7,8 @@ interface HarnessOptions {
   presets?: boolean;
   /** What the registry's select does. */
   select?: (agent: unknown, presetId: string) => Promise<string>;
+  /** Read-only preset metadata. */
+  resolvePreset?: () => Promise<{ id: string; broken?: string }>;
   /** What resolveAgent answers. */
   resolve?: () => Promise<{ agent?: unknown; error?: unknown }>;
 }
@@ -15,11 +17,12 @@ function harness(options: HarnessOptions = {}) {
   const agent = { id: 'agent' };
   const select = vi.fn(options.select ?? (async () => 'standard'));
   const resolveAgent = vi.fn(options.resolve ?? (async () => ({ agent })));
+  const resolve = vi.fn<NonNullable<HarnessOptions['resolvePreset']>>(options.resolvePreset ?? (async () => ({ id: 'standard' })));
   const ctx = {
-    get: (name: string) => (name === 'agentPresets' && options.presets !== false ? { select } : undefined),
+    get: (name: string) => (name === 'agentPresets' && options.presets !== false ? { select, resolve } : undefined),
     sessionController: { resolveAgent },
   } as unknown as Context;
-  return { ctx, agent, select, resolveAgent };
+  return { ctx, agent, select, resolveAgent, resolve };
 }
 
 function refusal(code: string): unknown {
@@ -27,6 +30,18 @@ function refusal(code: string): unknown {
 }
 
 describe('session preset port', () => {
+  it('reads availability without resolving a session or selecting a preset', async () => {
+    const f = harness();
+    const check = createSessionPresetPort(f.ctx).checkAvailability!;
+    await expect(check('standard')).resolves.toEqual({ applied: true });
+    f.resolve.mockResolvedValueOnce({ id: 'broken', broken: 'Invalid declaration' });
+    await expect(check('broken')).resolves.toEqual({ applied: false, reason: 'unavailable' });
+    f.resolve.mockRejectedValueOnce(refusal('agent-preset/not-found'));
+    await expect(check('missing')).resolves.toEqual({ applied: false, reason: 'unavailable' });
+    expect(f.select).not.toHaveBeenCalled();
+    expect(f.resolveAgent).not.toHaveBeenCalled();
+  });
+
   it('selects the preset on the conversation Agent and never touches the installation default', async () => {
     const harnessed = harness();
     const port = createSessionPresetPort(harnessed.ctx);

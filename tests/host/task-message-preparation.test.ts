@@ -12,6 +12,33 @@ async function setup() { const value = await fixture(); active.push(value); retu
 const TITLE = 'Message target';
 
 describe('message conversation preparation', () => {
+  it.each(['ask', 'always'] as const)('refuses an unavailable cold specialist preset without provisioning under %s', async worktreePolicy => {
+    const checkAvailability = vi.fn(async () => ({ applied: false, reason: 'unavailable' } as const));
+    const apply = vi.fn(async () => ({ applied: false, reason: 'unavailable' } as const));
+    const f = await fixture({ presets: { checkAvailability, apply } });
+    active.push(f);
+    await f.store.saveProject({ ...f.project, worktreePolicy });
+    await f.store.saveBoardWorkflow(f.board.id, f.board.workflowYaml + '\nagents:\n  - id: reviewer\n    name: Reviewer\n    preset: missing-preset\n');
+    const task = await f.app.createTask({ projectId: f.project.id, title: TITLE, description: '' });
+    const before = f.store.requireTask(task.id);
+    const deliver = vi.fn(async () => {});
+    const service = new InterCardMessaging({
+      locateBySession: () => undefined, locate: id => f.app.locator.byTask(id),
+      prepare: (id, admit) => f.app.prepareMessageConversation(id, admit),
+      agentConversation: (id, agent, admit) => f.app.conversationForAgent(id, agent, admit),
+      prepareAgent: (id, agent, admit) => f.app.prepareAgentMessageConversation(id, agent, admit),
+      hold: async () => {}, delivery: { deliver },
+    });
+    await expect(service.send({ senderSessionId: 'standalone', standalone: { hubId: f.hub.id, hubName: 'Hub' }, targetTaskId: task.id, agent: 'reviewer', body: 'Hello', callId: 'missing-preset', reauthorize: async () => true }))
+      .rejects.toMatchObject({ code: 'AGENT_PRESET_UNAVAILABLE' });
+    expect(checkAvailability).toHaveBeenCalledExactlyOnceWith('missing-preset');
+    expect(f.store.requireTask(task.id)).toEqual(before);
+    expect(f.git.created).toBe(0);
+    expect(f.sessions.dirs.size).toBe(0);
+    expect(apply).not.toHaveBeenCalled();
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
   it('uses the first open conversation without preparing anything', async () => {
     const f = await setup();
     const task = await taskWithConversation(f.app, { projectId: f.project.id, title: TITLE, description: '' });

@@ -2033,6 +2033,10 @@ export class KanbanApp {
   const agent=agentFor(located.board.workflow,agentId);
   invariant(agent!==undefined,'AGENT_NOT_FOUND','The workflow does not declare that agent.');
   try{
+   if(options.forMessage===true&&agent.preset!==undefined){
+    const availability=await this.options.presets?.checkAvailability?.(agent.preset);
+    if(availability?.applied!==true)throw new KanbanError('AGENT_PRESET_UNAVAILABLE','Verify that the specialist preset is available on this host before sending.',{agent:agent.id,preset:agent.preset,reason:availability?.reason??'unsupported'});
+   }
    const createdForMessage=options.forMessage===true?await this.prepareMessageWorktree(located,options.admit):undefined;
    const created=await this.createConversationNow(taskId,{allowUndecided:true,agent,...(options.admit===undefined?{}:{admit:options.admit}),...(columnId===undefined?{}:{columnId}),...(options.outsideLane===true?{outsideLane:true}:{})});
    const createdWorktree=createdForMessage??created.createdWorktree;

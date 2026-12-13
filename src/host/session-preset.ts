@@ -20,11 +20,14 @@ export interface SessionPresetPort {
    * each caller chooses the cost of that reason instead of catching it.
    */
   apply(sessionId: string, presetId: string): Promise<PresetApplyOutcome>;
+  /** Inspect a declared preset without creating or changing any conversation. */
+  checkAvailability?(presetId: string): Promise<PresetApplyOutcome>;
 }
 
 /** The optional native registry face this port reads; absent keeps the host surface. */
 interface AgentPresetsFace {
   select(agent: unknown, presetId: string): Promise<string>;
+  resolve?(presetId: string): Promise<{ id: string; broken?: string }>;
 }
 
 /** The host's Agent resolution face; a refusal arrives as a plain object. */
@@ -68,6 +71,18 @@ export async function resolveSessionAgent(ctx: Context, sessionId: string): Prom
 
 export function createSessionPresetPort(ctx: Context): SessionPresetPort {
   return {
+    async checkAvailability(presetId) {
+      const presets = presetsOf(ctx);
+      if (typeof presets?.resolve !== 'function') return { applied: false, reason: 'unsupported' };
+      try {
+        const preset = await presets.resolve(presetId);
+        return preset.id === presetId && preset.broken === undefined
+          ? { applied: true }
+          : { applied: false, reason: 'unavailable' };
+      } catch (error) {
+        return { applied: false, reason: unavailableReason(refusalCode(error)) };
+      }
+    },
     async apply(sessionId, presetId) {
       const presets = presetsOf(ctx);
       if (presets === undefined) return { applied: false, reason: 'unsupported' };
