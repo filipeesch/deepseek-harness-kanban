@@ -38,9 +38,10 @@ function fixture(input: { targetHubId?: string; targetOpen?: string[] } = {}) {
     delivery,
   });
   const authorize = vi.fn(async (_caller: string, targetId: string) => targetId === 'target' ? { hubId: 'hub', hubName: 'Hub' } : undefined);
-  const access: StandaloneMessageAccess = { hasTask: () => false, authorize };
+  const executable = vi.fn<StandaloneMessageAccess['executable']>(() => send);
+  const access: StandaloneMessageAccess = { hasTask: () => false, authorize, executable };
   const send = tool(messageTools(service, access), 'send_task_message');
-  return { send, delivery, prepare, authorize };
+  return { send, delivery, prepare, authorize, executable };
 }
 
 describe('send_task_message from a standalone DSH chat', () => {
@@ -110,6 +111,18 @@ describe('send_task_message from a standalone DSH chat', () => {
     expect(steer).not.toHaveBeenCalled();
   });
 
+  it('does not prepare a cold target when the tool is restricted during access verification', async () => {
+    const f = fixture({ targetOpen: [] });
+    f.authorize.mockImplementationOnce(async () => {
+      f.executable.mockReturnValue(undefined);
+      return { hubId: 'hub', hubName: 'Hub' };
+    });
+    await expect(f.send.execute({ task_id: 'target', message: 'Hello' }, execution('standalone-session')))
+      .rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+    expect(f.prepare).not.toHaveBeenCalled();
+    expect(f.delivery.deliver).not.toHaveBeenCalled();
+  });
+
   it('refuses an unauthorized target before preparing or delivering anything', async () => {
     const f = fixture();
     await expect(f.send.execute({ task_id: 'other', message: 'Hello' }, execution('standalone-session'))).rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
@@ -137,7 +150,7 @@ describe('send_task_message from a standalone DSH chat', () => {
       agentConversation: vi.fn(async () => 'agent-session'),
       delivery,
     });
-    const access: StandaloneMessageAccess = { hasTask: () => true, authorize: vi.fn(async () => undefined) };
+    const access: StandaloneMessageAccess = { hasTask: () => true, authorize: vi.fn(async () => undefined), executable: () => undefined };
     const send = tool(messageTools(service, access), 'send_task_message');
     const value = await send.execute({ task_id: 'target', message: 'Hello' }, execution('task-session')) as { senderTaskId?: string };
     expect(value.senderTaskId).toBe('sender');

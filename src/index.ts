@@ -497,6 +497,7 @@ offTools=registerProductTools(ctx,app,taskMessages,{revisions,images:createWorkf
    },
   },
   standaloneMessages:{
+   executable:agent=>ctx.tools.executable('send_task_message',agent),
    hasTask:id=>app.locator.bySession(id)!==undefined,
    authorize:async(caller,target)=>{
     const value=await authorizeStandaloneSend(conversationAccess,caller,target);

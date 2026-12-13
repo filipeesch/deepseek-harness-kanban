@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools';
 import { SessionId } from '@deepseek-ai/dsh-session';
 import { chromium } from 'playwright';
-import { expect, it, onTestFinished } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { launchWebScaffold, seedSession, type WebScaffold } from './scaffold.ts';
 import { newEnglishPage } from './support.ts';
 
@@ -417,6 +417,29 @@ it('delivers one task message from a verified standalone chat and refuses an unv
   // agent dispatches the tool rather than a stub.
   const resolvedStandalone = await scaffold.ctx.sessionController.resolveAgent(SessionId(standalone));
   if ('error' in resolvedStandalone) throw resolvedStandalone.error;
+  // Let the real call enter native recipient resolution, then revoke only the
+  // sender's tool mask. Workspace affiliation and the execution signal remain valid.
+  const controller = scaffold.ctx.sessionController;
+  const resolveAgent = controller.resolveAgent.bind(controller);
+  let releaseMask: (() => void) | undefined;
+  const resolveSpy = vi.spyOn(controller, 'resolveAgent').mockImplementation(async id => {
+    if (id === target.sessionId && releaseMask === undefined) {
+      releaseMask = resolvedStandalone.agent.ctx.tools.restrict({ deny: ['send_task_message'] });
+    }
+    return resolveAgent(id);
+  });
+  try {
+    const denied = await dispatch(scaffold, 'send_task_message', { task_id: target.taskId, message: 'Permission revoked during delivery.' }, standalone);
+    expect(releaseMask).toBeTypeOf('function');
+    expect(denied.results[0]!.result).toMatchObject({ isError: true, error: { message: 'This standalone conversation no longer has permission to send task messages.' } });
+    const recipient = scaffold.ctx.agents.get(SessionId(target.sessionId))!;
+    expect(recipient.inbox.nextStep).toEqual([]);
+    expect(recipient.inbox.nextTurn).toEqual([]);
+    expect(events(target.sessionId).filter(event => event.type === 'turn/start')).toEqual([]);
+  } finally {
+    resolveSpy.mockRestore();
+    releaseMask?.();
+  }
   const sent = await dispatch(scaffold, 'send_task_message', { task_id: target.taskId, message: 'Please report the handoff.' }, standalone);
   const sentResult = sent.results[0]!.result as { isError: boolean; value?: { delivered: boolean; senderTaskId?: string; target: { sessionId: string; taskId: string } } };
   expect(sentResult.isError).toBe(false);
