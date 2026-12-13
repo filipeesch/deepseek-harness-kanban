@@ -818,6 +818,10 @@ export function addSession(hub: HubState, taskId: string, sessionId: string, dep
   const task = requireTask(hub, taskId);
   invariant(!task.operation, 'TASK_BUSY', 'Cannot add a conversation during a context operation.');
   invariant(expectedEffectiveCwd === undefined || task.effectiveCwd === expectedEffectiveCwd, 'CONTEXT_CHANGED', 'The task directory changed before the conversation was attached.');
+  if (agent !== undefined) {
+    const board = requireBoard(hub, task.boardId);
+    invariant(agentFor(board.workflow, agent) !== undefined, 'AGENT_NOT_FOUND', 'The workflow no longer declares the agent for this conversation.');
+  }
   assertAvailableSession(hub, sessionId);
   task.sessionIds.push(sessionId);
   // The agent binding is part of the attachment: a conversation never joins a task

@@ -73,6 +73,68 @@ describe('message conversation preparation', () => {
     expect(steer).not.toHaveBeenCalled();
   });
 
+  it('does not begin the Git write after revocation during worktree preflight', async () => {
+    const f = await setup();
+    const task = await f.app.createTask({ projectId: f.project.id, title: TITLE, description: '' });
+    let hasAccess = true;
+    const create = f.git.create.bind(f.git);
+    f.git.create = async (...args) => {
+      hasAccess = false;
+      return create(...args);
+    };
+    await expect(f.app.prepareMessageConversation(task.id, async () => {
+      if (!hasAccess) throw new KanbanError('CONVERSATION_ACCESS_DENIED', 'Workspace access was revoked.');
+    })).rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+    expect(f.git.created).toBe(0);
+    expect(f.store.requireTask(task.id).worktree).toBeNull();
+    expect(f.store.requireTask(task.id).sessionIds).toEqual([]);
+    expect(f.sessions.dirs.size).toBe(0);
+  });
+
+  it('does not create or bind a session after revocation during workspace provisioning', async () => {
+    const f = await setup();
+    const projectPath = path.join(f.root, 'folder');
+    await mkdir(projectPath, { recursive: true });
+    const project = await f.store.saveProject({ name: 'Folder', projectPath });
+    const task = await f.app.createTask({ projectId: project.id, title: TITLE, description: '' });
+    let hasAccess = true;
+    const ensure = f.workspaces.ensure.bind(f.workspaces);
+    f.workspaces.ensure = async (...args) => {
+      const workspace = await ensure(...args);
+      hasAccess = false;
+      return workspace;
+    };
+    const nativeCreate = vi.spyOn(f.sessions, 'create');
+    await expect(f.app.prepareMessageConversation(task.id, async () => {
+      if (!hasAccess) throw new KanbanError('CONVERSATION_ACCESS_DENIED', 'Workspace access was revoked.');
+    })).rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+    expect(nativeCreate).not.toHaveBeenCalled();
+    expect(f.store.requireTask(task.id).sessionIds).toEqual([]);
+    expect(f.store.requireProject(project.id).workspaceId).toBeUndefined();
+  });
+
+  it('does not bind a specialist removed while its native session is being created', async () => {
+    const f = await setup();
+    const boardId = f.board.id;
+    const hubId = f.hub.id;
+    const base = f.store.requireBoard(boardId).workflowYaml;
+    const withSpecialist = base + '\nagents:\n  - id: reviewer\n    name: Reviewer\n';
+    await f.app.boards.update({ hubId, boardId, workflowYaml: withSpecialist });
+    const task = await f.app.createTask({ projectId: f.project.id, title: TITLE, description: '' });
+    const create = f.sessions.create.bind(f.sessions);
+    f.sessions.create = async (...args) => {
+      const id = await create(...args);
+      await f.app.boards.update({ hubId, boardId, workflowYaml: base });
+      return id;
+    };
+    await expect(f.app.conversationForAgent(task.id, 'reviewer', async () => {}))
+      .rejects.toMatchObject({ code: 'AGENT_NOT_FOUND' });
+    const current = f.store.requireTask(task.id);
+    expect(current.sessionIds).toEqual([]);
+    expect(current.sessionRoles).toBeUndefined();
+    expect(f.sessions.archived).toEqual(['session-1']);
+  });
+
   it('creates the default worktree and then the first conversation', async () => {
     const f = await setup();
     const task = await f.app.createTask({ projectId: f.project.id, title: TITLE, description: '' });

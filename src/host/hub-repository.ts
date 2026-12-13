@@ -681,11 +681,17 @@ export class HubStore {
     return this.transact(draft => operations.dismissProject(draft, projectId, dismissed, this.deps()), expectedRevision);
   }
 
-  async setProjectWorkspace(projectId: string, workspaceId: string, owned: boolean): Promise<Project> {
-    return this.transact(draft => operations.setProjectWorkspace(draft, projectId, workspaceId, owned, this.deps()));
+  async setProjectWorkspace(projectId: string, workspaceId: string, owned: boolean, admit?: () => Promise<void>): Promise<Project> {
+    return this.transact(async draft => {
+      await admit?.();
+      return operations.setProjectWorkspace(draft, projectId, workspaceId, owned, this.deps());
+    });
   }
-  async setTaskWorktreeWorkspace(taskId: string, workspaceId: string, owned: boolean): Promise<HubTask> {
-    return this.transact(draft => operations.setTaskWorktreeWorkspace(draft, taskId, workspaceId, owned, this.deps()));
+  async setTaskWorktreeWorkspace(taskId: string, workspaceId: string, owned: boolean, admit?: () => Promise<void>): Promise<HubTask> {
+    return this.transact(async draft => {
+      await admit?.();
+      return operations.setTaskWorktreeWorkspace(draft, taskId, workspaceId, owned, this.deps());
+    });
   }
   /**
    * Create one task. `id` and `attachments` are supplied by a caller that already
@@ -765,8 +771,11 @@ export class HubStore {
   async recordTransition(taskId: string, columnId: string | undefined, reason: unknown, parameters?: unknown): Promise<HubTask> {
     return this.transact(draft => operations.recordTransition(draft, taskId, columnId, reason, parameters, this.deps()));
   }
-  async addSession(taskId: string, sessionId: string, expectedEffectiveCwd?: string, agent?: string, fallback?: AgentModelFallback): Promise<HubTask> {
-    return this.transact(draft => operations.addSession(draft, taskId, sessionId, this.deps(), expectedEffectiveCwd, agent, fallback));
+  async addSession(taskId: string, sessionId: string, expectedEffectiveCwd?: string, agent?: string, fallback?: AgentModelFallback, admit?: () => Promise<void>): Promise<HubTask> {
+    return this.transact(async draft => {
+      await admit?.();
+      return operations.addSession(draft, taskId, sessionId, this.deps(), expectedEffectiveCwd, agent, fallback);
+    });
   }
   async closeSession(taskId: string, sessionId: string): Promise<HubTask> {
     return this.transact(draft => operations.closeSession(draft, taskId, sessionId, this.deps()));

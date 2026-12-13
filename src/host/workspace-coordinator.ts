@@ -14,8 +14,8 @@ export interface WorkspaceTaskRef {
 /** Durable workspace bindings owned by the Kanban state. */
 export interface WorkspaceBindingStore {
   all(): WorkspaceTaskRef[];
-  setProjectWorkspace(hubId: string, projectId: string, workspaceId: string, owned: boolean): Promise<void>;
-  setTaskWorktreeWorkspace(hubId: string, taskId: string, workspaceId: string, owned: boolean): Promise<void>;
+  setProjectWorkspace(hubId: string, projectId: string, workspaceId: string, owned: boolean, admit?: () => Promise<void>): Promise<void>;
+  setTaskWorktreeWorkspace(hubId: string, taskId: string, workspaceId: string, owned: boolean, admit?: () => Promise<void>): Promise<void>;
 }
 
 export interface WorkspaceCoordinatorOptions {
@@ -32,37 +32,48 @@ export interface WorkspaceCoordinatorOptions {
 export class WorkspaceCoordinator {
   constructor(private readonly options: WorkspaceCoordinatorOptions) {}
 
-  async ensureProject(hubId: string, project: Project): Promise<string | undefined> {
+  async ensureProject(hubId: string, project: Project, admit?: () => Promise<void>): Promise<string | undefined> {
     const existing = project.workspaceId;
     if (existing) {
       const info = this.options.workspaces.get(existing);
       if (info) {
-        if (info.hidden) await this.setVisibility(existing, false);
+        if (info.hidden) {
+          await admit?.();
+          await this.setVisibility(existing, false);
+        }
         return existing;
       }
     }
-    return this.rebindProject(hubId, project);
+    return this.rebindProject(hubId, project, admit);
   }
 
   /** Bind the project to a workspace for its current path even when the previous binding still resolves. */
-  async rebindProject(hubId: string, project: Project): Promise<string | undefined> {
+  async rebindProject(hubId: string, project: Project, admit?: () => Promise<void>): Promise<string | undefined> {
+    await admit?.();
     const ensured = await this.options.workspaces.ensure(requireProjectPath(project), { title: project.name });
-    if (ensured.workspace.hidden) await this.setVisibility(ensured.workspace.id, false);
+    if (ensured.workspace.hidden) {
+      await admit?.();
+      await this.setVisibility(ensured.workspace.id, false);
+    }
     if (project.workspaceId !== ensured.workspace.id || project.workspaceOwned !== ensured.owned) {
-      await this.options.store.setProjectWorkspace(hubId, project.id, ensured.workspace.id, ensured.owned);
+      await this.options.store.setProjectWorkspace(hubId, project.id, ensured.workspace.id, ensured.owned, admit);
     }
     return ensured.workspace.id;
   }
 
-  async ensureTaskWorkspace(hubId: string, task: HubTask, project: Project): Promise<string | undefined> {
-    if (task.effectiveCwd === requireProjectPath(project)) return this.ensureProject(hubId, project);
+  async ensureTaskWorkspace(hubId: string, task: HubTask, project: Project, admit?: () => Promise<void>): Promise<string | undefined> {
+    if (task.effectiveCwd === requireProjectPath(project)) return this.ensureProject(hubId, project, admit);
     const existing = task.worktreeWorkspaceId;
     if (existing && this.options.workspaces.get(existing)) return existing;
     const title = project.name + ' · ' + (task.worktree?.branch ?? path.basename(task.effectiveCwd));
+    await admit?.();
     const ensured = await this.options.workspaces.ensure(task.effectiveCwd, { title, hidden: true });
-    if (!ensured.workspace.hidden) await this.setVisibility(ensured.workspace.id, true);
+    if (!ensured.workspace.hidden) {
+      await admit?.();
+      await this.setVisibility(ensured.workspace.id, true);
+    }
     if (task.worktreeWorkspaceId !== ensured.workspace.id || task.worktreeWorkspaceOwned !== ensured.owned) {
-      await this.options.store.setTaskWorktreeWorkspace(hubId, task.id, ensured.workspace.id, ensured.owned);
+      await this.options.store.setTaskWorktreeWorkspace(hubId, task.id, ensured.workspace.id, ensured.owned, admit);
     }
     return ensured.workspace.id;
   }

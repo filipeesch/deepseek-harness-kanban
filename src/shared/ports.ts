@@ -78,7 +78,7 @@ export type HumanPromptPart =
 export type HumanPromptContent = readonly HumanPromptPart[];
 
 export interface SessionPort extends SessionTopologyPort {
-  create(projectPath: string, workspaceId?: string): Promise<string>;
+  create(projectPath: string, workspaceId?: string, admit?: () => Promise<void>): Promise<string>;
   /** Raw recorded native directory; recovery must still see a missing current worktree. */
   directory(sessionId: string): Promise<string>;
   /** Fail closed unless the expected canonical directory exists and the native effective directory resolves to it. Never recover or grant access. */
@@ -162,7 +162,7 @@ export interface GitPort {
    * refusal a destructive operation decides before it mutates anything else.
    */
   assertRemovable(project: GitProject, path: string, sessionIds: string[], repository?: GitRepository): Promise<void>;
-  create(project: GitProject, request: CreateWorktree, sessionIds: string[], signal?: AbortSignal, repository?: GitRepository, options?: { sourceCommit?: string; beforeWrite?: () => void }): Promise<GitTree>;
+  create(project: GitProject, request: CreateWorktree, sessionIds: string[], signal?: AbortSignal, repository?: GitRepository, options?: { sourceCommit?: string; beforeWrite?: () => void | Promise<void> }): Promise<GitTree>;
   remove(project: GitProject, path: string, discardChanges: boolean, sessionIds: string[], signal?: AbortSignal, repository?: GitRepository, options?: { verifiedClean?: boolean }): Promise<void>;
   /** Best-effort repair of moved linked worktrees; returns after the repository admin files were repaired. */
   repair(project: GitProject, worktreePaths: string[], sessionIds: string[], signal?: AbortSignal, repository?: GitRepository): Promise<void>;

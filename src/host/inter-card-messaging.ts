@@ -76,10 +76,9 @@ export class InterCardMessaging {
 
   /** The exact open specialist conversation selection would use now, not any stored role. */
   private currentAgentRecipient(taskId: string, agentId: string): string | undefined {
-    const current = this.deps.currentAgentConversation?.(taskId, agentId);
-    if (current !== undefined) return current;
     const located = this.deps.locate(taskId);
-    if (located === undefined) return undefined;
+    if (located === undefined || agentFor(located.board.workflow, agentId) === undefined) return undefined;
+    if (this.deps.currentAgentConversation !== undefined) return this.deps.currentAgentConversation(taskId, agentId);
     return located.task.sessionIds.find(id => !located.task.closedSessionIds.includes(id) && located.task.sessionRoles?.[id]?.agent === agentId);
   }
 

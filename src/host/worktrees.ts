@@ -250,7 +250,7 @@ export class WorktreeCoordinator {
       } else {
         // Reusing a leftover branch is a retry behavior: a fresh request never
         // silently adopts a branch the user already had.
-        await this.drive(taskId, { allowBranchReuse: task.operation !== null });
+        await this.drive(taskId, { allowBranchReuse: task.operation !== null, ...(options.admit === undefined ? {} : { admit: options.admit }) });
       }
       return this.hubAfter(taskId, before);
     });
@@ -672,7 +672,7 @@ export class WorktreeCoordinator {
     } catch { /* the operation was replaced or the task is gone */ }
   }
 
-  private async drive(taskId: string, options: { allowBranchReuse?: boolean } = {}): Promise<'waiting' | 'done'> {
+  private async drive(taskId: string, options: { allowBranchReuse?: boolean; admit?: () => Promise<void> } = {}): Promise<'waiting' | 'done'> {
     const initial = this.read(taskId);
     const op = initial.task.operation;
     if (!op) return 'done';
@@ -705,7 +705,7 @@ export class WorktreeCoordinator {
           }
           const repository = await this.git.resolve(gitRepo, task.sessionIds, signal);
           const route = await this.recovery.decide({ operation, project: gitRepo, repository, sessionIds: task.sessionIds, allowBranchReuse: options.allowBranchReuse === true });
-          tree = await this.applyCreateRoute(taskId, operationId, gitRepo, repository, route, () => { createInvoked = true; }, signal);
+          tree = await this.applyCreateRoute(taskId, operationId, gitRepo, repository, route, async () => { await options.admit?.(); signal.throwIfAborted(); createInvoked = true; }, signal);
           this.assertRecoveredBranch(request, tree);
         } else tree = await this.git.inspect(gitRepo, request.path, task.sessionIds, await this.git.resolve(gitRepo, task.sessionIds, signal));
         await this.update(taskId, operationId, (draft, operation) => {
@@ -793,7 +793,7 @@ export class WorktreeCoordinator {
   }
 
   /** Execute the route the recovery decided, in the pass that already resolved the repository. */
-  private async applyCreateRoute(taskId: string, operationId: string, project: GitProject, repository: GitRepository, route: CreateRoute, beforeWrite: () => void, signal: AbortSignal): Promise<GitTree> {
+  private async applyCreateRoute(taskId: string, operationId: string, project: GitProject, repository: GitRepository, route: CreateRoute, beforeWrite: () => Promise<void>, signal: AbortSignal): Promise<GitTree> {
     const operation = this.read(taskId).task.operation;
     if (!operation || operation.request.kind !== 'create') throw unverifiedAttempt();
     const request = operation.request;

@@ -36,7 +36,7 @@ export class WorktreeWriter {
    * attempt's proof, so the write checks out exactly what was proven rather than
    * resolving the source a second time.
    */
-  async create(repo: GitRepository, request: CreateWorktree, sessionIds: string[], signal?: AbortSignal, options: { sourceCommit?: string; beforeWrite?: () => void } = {}): Promise<GitTree> {
+  async create(repo: GitRepository, request: CreateWorktree, sessionIds: string[], signal?: AbortSignal, options: { sourceCommit?: string; beforeWrite?: () => void | Promise<void> } = {}): Promise<GitTree> {
     const commands = this.commands(repo, sessionIds);
     const target = await resolveCanonicalPath(request.path, true);
     assertWorktreeTarget(repo, target);
@@ -48,10 +48,10 @@ export class WorktreeWriter {
       const source = request.sourceBranch ?? repo.project.defaultBranch ?? 'HEAD';
       if (!source || /[\0\r\n]/.test(source)) throw new KanbanError('INVALID_BRANCH', 'A valid source branch is required.');
       const commit = options.sourceCommit ?? (await commands.run(['-C', repo.root, 'rev-parse', '--verify', '--end-of-options', source + '^{commit}'], { signal })).trim();
-      options.beforeWrite?.();
+      await options.beforeWrite?.();
       await commands.run(['-C', repo.root, 'worktree', 'add', '-b', request.branchName, '--', target, commit], { signal, write: true, deadline: 'write' });
     } else {
-      options.beforeWrite?.();
+      await options.beforeWrite?.();
       await commands.run(['-C', repo.root, 'worktree', 'add', '--', target, request.branchName], { signal, write: true, deadline: 'write' });
     }
     repo.invalidate();

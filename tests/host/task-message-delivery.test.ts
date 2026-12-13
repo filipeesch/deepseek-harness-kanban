@@ -46,3 +46,29 @@ describe('native task message delivery seam', () => {
     expect(steer).not.toHaveBeenCalled();
   });
 });
+
+describe('existing native admission guarantees', () => {
+  it('does not repeat a canceled inbox insertion after a restart', async () => {
+    const steer = vi.fn();
+    const message = delivery();
+    const port = createTaskMessageDelivery({
+      resolveAgent: async () => agent,
+      pending: () => false,
+      events: async () => [{ type: 'agent/inbox/spliced', data: {
+        target: 'next-step', start: 0, outcome: 'canceled',
+        inserted: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'Body' }], source: { kind: 'task-message', requestId: message.requestId } }],
+      } }],
+      steer,
+    });
+    await port.deliver('target', message);
+    expect(steer).not.toHaveBeenCalled();
+  });
+
+  it('does not remember a failed steer as a successful delivery', async () => {
+    const steer = vi.fn().mockImplementationOnce(() => { throw new Error('admission failed'); });
+    const port = createTaskMessageDelivery({ resolveAgent: async () => agent, pending: () => false, events: async () => [], steer });
+    await expect(port.deliver('target', delivery())).rejects.toThrow('admission failed');
+    await port.deliver('target', delivery());
+    expect(steer).toHaveBeenCalledTimes(2);
+  });
+});

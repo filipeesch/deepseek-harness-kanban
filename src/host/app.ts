@@ -310,8 +310,8 @@ export class KanbanApp {
   if(workspaces)this.workspaceCoordinator=new WorkspaceCoordinator({
    workspaces,sessions,store:{
     all:()=>this.locator.all().map(located=>({hubId:located.hubId,task:located.task,project:located.project})),
-    setProjectWorkspace:async(hubId,projectId,workspaceId,owned)=>{await this.hubs.hub(hubId).setProjectWorkspace(projectId,workspaceId,owned);},
-    setTaskWorktreeWorkspace:async(hubId,taskId,workspaceId,owned)=>{await this.hubs.hub(hubId).setTaskWorktreeWorkspace(taskId,workspaceId,owned);},
+    setProjectWorkspace:async(hubId,projectId,workspaceId,owned,admit)=>{await this.hubs.hub(hubId).setProjectWorkspace(projectId,workspaceId,owned,admit);},
+    setTaskWorktreeWorkspace:async(hubId,taskId,workspaceId,owned,admit)=>{await this.hubs.hub(hubId).setTaskWorktreeWorkspace(taskId,workspaceId,owned,admit);},
    },
    ...(options.report?{report:options.report}:{}),
   });
@@ -1904,7 +1904,9 @@ export class KanbanApp {
   }
   const projectDirectory=requireProjectPath(project);
   await options.admit?.();
-  const workspaceId=await this.workspaceCoordinator?.ensureTaskWorkspace(located.hubId,before,project);const id=await this.sessions.create(projectDirectory,workspaceId);
+  const workspaceId=await this.workspaceCoordinator?.ensureTaskWorkspace(located.hubId,before,project,options.admit);
+  await options.admit?.();
+  const id=await this.sessions.create(projectDirectory,workspaceId,options.admit);
   try{
    if(before.effectiveCwd!==projectDirectory)await this.sessions.setDirectory(id,before.effectiveCwd);
    const agent=options.agent;
@@ -1925,7 +1927,7 @@ export class KanbanApp {
     // The binding and the route it fell back from are one durable record, written with
     // the attachment; the card and the instruction read it instead of a second field.
     const fallback=agent!==undefined&&model!==undefined&&!model.applied?{requested:model.requested,...(model.inUse===undefined?{}:{inUse:model.inUse})}:undefined;
-    await store.addSession(taskId,id,undefined,agent?.id,fallback);return {};
+    await store.addSession(taskId,id,undefined,agent?.id,fallback,options.admit);return {};
    };
    const committed=options.outsideLane===true?await this.serial(commit):await commit();
    if(committed.winner!==undefined){

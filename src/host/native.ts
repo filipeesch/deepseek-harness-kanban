@@ -297,8 +297,9 @@ export function createNativePorts(ctx: Context, options: NativePortsOptions = {}
   };
 
   const sessions: SessionPort = {
-    async create(projectPath, workspaceId) {
+    async create(projectPath, workspaceId, admit) {
       const cwd = await directoryPath(projectPath);
+      await admit?.();
       // Omitting sessionId is essential: explicit IDs can reuse blank conversations.
       const created = await ctx.sessionController.create(workspaceId ? { workspaceId: workspaceId as never } : { cwd });
       return created.sessionId;
