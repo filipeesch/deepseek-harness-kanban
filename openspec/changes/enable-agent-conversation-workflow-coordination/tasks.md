@@ -33,6 +33,6 @@
 
 ## Workflow follow-up
 
-- Owner-approved deferrals: revalidate authorization inside DSH workspace registration, working-directory changes, and preset selection when the host exposes supported commit-time integration. This release retains pre-submission and pre-delivery checks; already-submitted operations may complete after access is revoked. Do not treat the deferred checks as passed.
+- Owner-approved deferrals: revalidate authorization inside DSH workspace registration, session attachment to a workspace, working-directory changes, and preset selection when the host exposes supported commit-time integration. This release retains pre-submission and pre-delivery checks; already-submitted operations may complete after access is revoked. Do not treat the deferred checks as passed.
 
 - Obtain independent Code Review before archive and merge; preserve the normal release gates and do not imply a separate UX design was approved.
