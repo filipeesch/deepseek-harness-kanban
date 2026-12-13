@@ -50,9 +50,10 @@ export class LocalExecutor implements GitExecutor {
   fail: ((args: string[]) => CommandResult | undefined) | undefined;
   /** A hold the test can release or abort, used to observe cancellation. */
   gate: ((args: string[], signal?: AbortSignal) => Promise<void>) | undefined;
-  async run(project: GitProject, args: string[], _ids: string[], signal?: AbortSignal, write = false, deadline?: string): Promise<CommandResult> {
+  async run(project: GitProject, args: string[], _ids: string[], signal?: AbortSignal, write = false, deadline?: string, admit?: () => void | Promise<void>): Promise<CommandResult> {
     this.calls.push([...args]); this.writes.push(write); this.deadlines.push(deadline);
     await this.gate?.(args, signal);
+    await admit?.();
     return this.fail?.(args) ?? git(project.gitRootPath, args, signal);
   }
   async assertPolicy(_project: GitProject, paths: string[], ids: string[], write: boolean): Promise<void> {
