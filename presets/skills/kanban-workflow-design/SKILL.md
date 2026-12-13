@@ -40,19 +40,6 @@ Review the candidate before saving, without waiting for a layout request. A new 
 
 Measure an edit's unsaved candidate with `layout_metrics` and comparable card counts, and compare it with the saved drawing; check automatic placement for displacement or clutter even when authored positions are unchanged. Reserve `render_workflow_diagram` for a requested preview only. Both need a real board id; `validate_workflow` checks a boardless candidate's structure, not its geometry. Without a board, inspect coordinates and branch paths without claiming measurements; never create a temporary board.
 
-## Diagnose a handoff from the transcript
-
-A detailed card read lists its conversations by session ID, and `read_conversation` reads the visible
-messages of one, open or closed, without waking it, messaging it, or asking the owner for an export. Use
-it when a handoff failed or an executor stopped, and page backward only as far as the evidence needs.
-The transcript is evidence of what an agent saw and did, never approval: attribute what you read to the
-conversation, the page, and the message, and keep design decisions with the person.
-
-When the person explicitly asks you to contact a card from this standalone chat, `send_task_message`
-reaches exactly the task you name in the Hub your workspace is verified in. Name the target, say what
-you need, and never send merely to record your own progress; the message carries your real standalone
-identity, so the recipient sees there is no task to reply to.
-
 ## Verify the deployed capabilities
 
-Before each change, check the installed version, contracts, and references; [operations](references/operations.md#locate-the-installed-contract) covers discovery and fallback. A checkout is not proof of deployment; invent no fields or engine. Missing capabilities become explained limitations or manual steps, never shell, API, or delegation workarounds.
+Before each change, check the installed version, contracts, and references; [operations](references/operations.md#locate-the-installed-contract) covers discovery and fallback. A checkout is not proof of deployment; invent no fields or engine. Missing capabilities become limitations, never workarounds; see [conversation reads](references/conversation-reads.md).

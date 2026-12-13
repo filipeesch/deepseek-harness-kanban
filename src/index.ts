@@ -55,6 +55,7 @@ import { createSessionHistory } from './host/session-history.js';
 import { HubTeamSkills } from './host/hub-skills/mount.js';
 import { resolveHubSkillScope, type HubSkillLineageFacts } from './host/hub-skill-scope.js';
 import { authorizeStandaloneSend, authorizeTranscript, type ConversationAccessPorts } from './host/conversation-access.js';
+import { registerStageInstructionUpdate } from './host/stage-instruction-update.js';
 import { conversationAgent } from './domain/conversation-role.js';
 import { createHostSessionRepair } from './host/session-repair-host.js';
 import { openScheduleRunStorage } from './host/schedule-run-storage.js';
@@ -398,9 +399,9 @@ export async function apply(ctx:Context):Promise<void>{
   runtime:()=>scheduleRuns.runtimeByHub(),
   modelCatalog:refresh=>sessionModels.catalog(refresh),
  });
- let offTools:(()=>void)|undefined;let offWire:(()=>void)|undefined;let offDownload:(()=>Promise<void>)|undefined;let offGuards:(()=>void)|undefined;let offContext:(()=>void)|undefined;let offStageNotice:(()=>void)|undefined;let offQuestionNotice:(()=>void)|undefined;let offHandoff:(()=>void)|undefined;let offHeldBatch:(()=>void)|undefined;let offSignals:(()=>void)|undefined;let offAdoption:(()=>void)|undefined;let offScheduleStatus:(()=>void)|undefined;let offBoardPolicy:(()=>void)|undefined;let offHubSkills:(()=>void)|undefined;
+ let offTools:(()=>void)|undefined;let offWire:(()=>void)|undefined;let offDownload:(()=>Promise<void>)|undefined;let offGuards:(()=>void)|undefined;let offContext:(()=>void)|undefined;let offStageNotice:(()=>void)|undefined;let offStageUpdate:(()=>void)|undefined;let offQuestionNotice:(()=>void)|undefined;let offHandoff:(()=>void)|undefined;let offHeldBatch:(()=>void)|undefined;let offSignals:(()=>void)|undefined;let offAdoption:(()=>void)|undefined;let offScheduleStatus:(()=>void)|undefined;let offBoardPolicy:(()=>void)|undefined;let offHubSkills:(()=>void)|undefined;
  ctx.effect(()=>async()=>{
-  lifetime.abort();offBoardPolicy?.();offHubSkills?.();offHubSkillWorkspace();await hubSkills.dispose();boardToolPolicy.dispose();offTools?.();offWire?.();void offDownload?.();offGuards?.();offContext?.();offStageNotice?.();offQuestionNotice?.();offHandoff?.();offHeldBatch?.();offSignals?.();offAdoption?.();offScheduleStatus?.();offSchedules();
+  lifetime.abort();offBoardPolicy?.();offHubSkills?.();offHubSkillWorkspace();await hubSkills.dispose();boardToolPolicy.dispose();offTools?.();offWire?.();void offDownload?.();offGuards?.();offContext?.();offStageNotice?.();offStageUpdate?.();offQuestionNotice?.();offHandoff?.();offHeldBatch?.();offSignals?.();offAdoption?.();offScheduleStatus?.();offSchedules();
   scheduleCoordinator.dispose();
   try{await scheduleCoordinator.settle();}finally{
    scheduleWatcher.dispose();
@@ -484,6 +485,20 @@ offTools=registerProductTools(ctx,app,taskMessages,{revisions,images:createWorkf
  offContext=registerTaskContextInjection(ctx,app.locator,{history,report,sharingView:hubId=>app.boards.sharingView(hubId),conversationFacts:id=>app.conversationFacts(id),attachments:task=>app.taskAttachmentPaths(task).map(entry=>({name:entry.attachment.name,bytes:entry.attachment.bytes,path:entry.path}))});
  // Registered after the first-contact injection so the notice sees the context message it just prepended.
  offStageNotice=registerStageNotice(ctx,app.locator,{history,report});
+ // A committed instruction change reaches the responsible conversation at its next
+ // already-admitted request; the truthful log append clears the pending version.
+ offStageUpdate=registerStageInstructionUpdate(ctx,{
+  locator:app.locator,history,report,
+  clear:async(taskId,entryId,version)=>{
+   const located=app.locator.byTask(taskId);
+   if(located===undefined)return;
+   await app.hubs.hub(located.hubId).transact(draft=>{
+    const task=draft.tasks.find(value=>value.id===taskId);
+    const pending=task?.instructionUpdate;
+    if(pending!==undefined&&pending.entryId===entryId&&pending.version<=version)delete task!.instructionUpdate;
+   });
+  },
+ });
  // The agent is told which rounds are open before it plans the step, so it neither repeats
  // them nor treats a steering message as their answer.
  offQuestionNotice=registerQuestionNotice(ctx,{rounds:id=>app.questions.getRounds(id)});

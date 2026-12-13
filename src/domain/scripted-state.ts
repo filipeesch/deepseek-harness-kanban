@@ -56,6 +56,8 @@ export function scriptedActive(control: Pick<ScriptedControl, 'phase'> | undefin
 export function establishStageEntry(task: Task, column: Column, stageIdentity: string, at: string, allocate: () => string, targets?: Record<string, ScriptedTarget>, parameters?: Readonly<Record<string, string>>): void {
   const entryId = allocate();
   task.stageEntry = { id: entryId, columnId: column.id, stageIdentity, enteredAt: at };
+  // A new entry supersedes any instruction update prepared for the previous one.
+  delete task.instructionUpdate;
   delete task.scriptedHandoff;
   if (column.scripted === undefined) { delete task.scripted; return; }
   task.scripted = { entryId, executionId: allocate(), stageIdentity, definition: structuredClone(column.scripted), ...(targets === undefined ? {} : { targets }), ...(parameters === undefined ? {} : { parameters: { ...parameters } }), phase: 'capture-pending', startedAt: at, attempt: 0, restartCount: 0 };

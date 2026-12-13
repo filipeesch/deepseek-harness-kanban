@@ -18,7 +18,7 @@ export function messageTools(messaging: InterCardMessaging, standalone?: Standal
       {
         task_id: text('Target task ID. Omit it to address this task inside a task conversation; an explicitly blank ID is refused rather than treated as that omission. A different task must belong to the same Hub, and it may then be addressed together with agent but never with deliver_at. A standalone DSH chat must supply it explicitly.'),
         agent: text('Agent identifier, resolved from the target task\'s workflow. It names an agent conversation of this task, or of another task of the same Hub, which is how a reply reaches a specialist. An agent the workflow does not declare is refused.'),
-        deliver_at: text('Stage identifier of this task, which must be the addressee. The host holds the message and delivers it when the task first enters that stage; with another task or a standalone sender it is refused.'),
+        deliver_at: text('Stage identifier of this task, which must be the addressee. The host holds the message and delivers it when the task first enters that stage; with another task it is refused, and a standalone sender is refused it too.'),
         message: text('Message body. Required and nonblank. Include an explicit reply request only when the user, the stage instruction that directed the message, or the need for the transition outcome requires one.', true),
       },
       async (args, exec) => {

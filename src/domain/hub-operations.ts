@@ -3,7 +3,7 @@ import { captureStageTargets, ensureLocalStageIdentity, reconcileLocalStageIdent
 import { openSessionIds } from '../shared/conversations.js';
 import { declaredParameterNames, validateParameterValues } from './scripted-parameters.js';
 import { KanbanError, invariant } from '../shared/errors.js';
-import type { AgentModelFallback, AutoModePause, AutoModeState, Board, BoardSettings, HubRelation, HubRelationType, HubSchedule, HubState, HubTask, Note, Project, ProjectInput, ModelSelection, StagePatch, TaskAttachment, Workflow } from '../shared/types.js';
+import type { AgentModelFallback, AutoModePause, AutoModeState, Board, BoardSettings, Column, HubRelation, HubRelationType, HubSchedule, HubState, HubTask, Note, Project, ProjectInput, ModelSelection, StagePatch, TaskAttachment, Workflow } from '../shared/types.js';
 import { assertId, isAbsolutePath } from './validation.js';
 import { assertSchedulable } from './cron.js';
 import { isPublishedProject, requireProjectPath } from '../shared/project.js';
@@ -213,11 +213,32 @@ export function deleteBoard(hub: HubState, boardId: string, deps: OperationDeps,
   return board;
 }
 
+/** One stage's effective entry instruction; absent and whitespace-only are the same removal. */
+function normalizedInstruction(column: { readonly onEnterPrompt?: string }): string | undefined {
+  const value = column.onEnterPrompt?.trim();
+  return value === undefined || value.length === 0 ? undefined : value;
+}
+
 export function saveBoardWorkflow(hub: HubState, boardId: string, yaml: string, deps: OperationDeps): Workflow {
   const board = requireBoard(hub, boardId);
   const workflow = parseWorkflow(yaml);
   const orphaned = orphanedStageReferences(workflow, hub.tasks.filter(task => task.boardId === board.id));
   invariant(orphaned.length === 0, 'WORKFLOW_ORPHAN_COLUMNS', 'Workflow update would orphan existing task columns: ' + orphaned.join(', ') + '.');
+  // A committed instruction change becomes one pending notice for every card still in
+  // that stage entry. A later commit replaces the version, so only the latest text is
+  // ever delivered; nothing here starts a turn, moves a card, or unpauses one.
+  const instructions = new Map<string, string | undefined>();
+  for (const column of board.workflow.columns) instructions.set(column.id, normalizedInstruction(column));
+  for (const column of workflow.columns) {
+    const next = normalizedInstruction(column);
+    if (instructions.get(column.id) === next) continue;
+    for (const task of hub.tasks) {
+      if (task.boardId !== board.id || task.columnId !== column.id) continue;
+      const entry = task.stageEntry;
+      if (entry === undefined || entry.columnId !== column.id) continue;
+      task.instructionUpdate = { entryId: entry.id, columnId: column.id, boardId: board.id, version: hub.revision + 1, instruction: next === undefined ? null : next };
+    }
+  }
   reconcileLocalStageIdentities(board, workflow);
   board.workflowYaml = yaml;
   board.workflow = workflow;
