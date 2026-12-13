@@ -5,6 +5,7 @@ import { establishStageEntry } from '../../src/domain/scripted-state.js';
 import {
   carriesInstructionUpdate,
   createInstructionUpdateContext,
+  createInstructionUpdateProvider,
   instructionUpdateText,
   parseInstructionUpdateSection,
   recordedInstructionUpdates,
@@ -132,23 +133,22 @@ describe('admission-only notice rendering', () => {
     expect(clear({ agent: { id: 'session' } })).toBe('');
   });
 
-  it('publishes once per admitted request, retries with the same signal, and replaces on a newer version', () => {
+  it('renders until the native append is observed, and replaces on a newer version', () => {
     const card = pendingTask();
-    const render = providerWith(card);
-    const first = new AbortController();
-    const shown = render({ agent: { id: 'session' }, signal: first.signal });
+    const provider = createInstructionUpdateProvider({
+      locator: { bySession: (id: string) => id === 'session' ? { hubId: 'hub', hub: { name: 'Hub' }, board, project: {} as never, task: card } as never : undefined },
+    });
+    const shown = provider.text({ agent: { id: 'session' } });
     expect(shown).toContain('version 7');
-    // A retry of the same admission sees the same text, so the model still gets it.
-    expect(render({ agent: { id: 'session' }, signal: first.signal })).toBe(shown);
-    // A later request in the same process contributes nothing; unrelated context refresh
-    // cannot republish the notice.
-    expect(render({ agent: { id: 'session' }, signal: new AbortController().signal })).toBe('');
-    // Once the pending version is durably acknowledged the section is gone entirely.
-    card.instructionUpdate = undefined;
-    expect(render({ agent: { id: 'session' }, signal: new AbortController().signal })).toBe('');
-    // A newer commit renders the newer text in the request that admits it.
+    // A retry before the append still carries the notice, even in the same turn.
+    expect(provider.text({ agent: { id: 'session' } })).toBe(shown);
+    // Once the native append carries the exact version, a changed unrelated section in
+    // the same turn or a later request must not print a second copy.
+    provider.observe('session', 'entry-1', 7);
+    expect(provider.text({ agent: { id: 'session' } })).toBe('');
+    // A newer commit renders the newer text; the old observation does not cover it.
     card.instructionUpdate = { entryId: 'entry-1', columnId: 'backlog', boardId: 'board', version: 8, instruction: 'Deliver the other thing.' };
-    const next = render({ agent: { id: 'session' }, signal: new AbortController().signal });
+    const next = provider.text({ agent: { id: 'session' } });
     expect(next).toContain('version 8');
     expect(next).toContain('Deliver the other thing.');
   });
@@ -164,13 +164,11 @@ describe('admission-only notice rendering', () => {
     expect(providerWith(moved)({ agent: { id: 'session' }, signal: new AbortController().signal })).toBe('');
   });
 
-  it('forgets an aborted attempt so the next request renders the same version again', () => {
+  it('keeps the notice until the append is observed, so an uncommitted attempt renders again', () => {
     const card = pendingTask();
     const render = providerWith(card);
-    const aborted = new AbortController();
-    expect(render({ agent: { id: 'session' }, signal: aborted.signal })).toContain('version 7');
-    aborted.abort();
-    expect(render({ agent: { id: 'session' }, signal: new AbortController().signal })).toContain('version 7');
+    expect(render({ agent: { id: 'session' } })).toContain('version 7');
+    expect(render({ agent: { id: 'session' } })).toContain('version 7');
   });
 
   it('states a removal explicitly', () => {

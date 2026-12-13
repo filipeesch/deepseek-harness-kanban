@@ -14,6 +14,8 @@ export interface PluginMessageEntry {
 /** An entry that can compose its content again from live state once its authority is confirmed. */
 export interface RefreshableEntry<D> extends PluginMessageEntry {
   readonly refresh?: () => D;
+  /** Host policy awaited at the seam after resolve/dedupe and before the final check. */
+  readonly verify?: () => Promise<void>;
 }
 
 /**
@@ -134,6 +136,10 @@ export function createPluginMessageDelivery<T extends PluginMessageTarget, D ext
       // The awaited read may let a concurrent admission land; the target is
       // authoritative immediately before the synchronous delivery.
       if (target.pending(delivery.requestId)) return;
+      // Host policy that must await runs here, after resolution and dedupe, so a
+      // revoked scope or a moved binding cannot pass on an earlier snapshot.
+      await delivery.verify?.();
+      // The synchronous authority check runs after that await, against live facts.
       delivery.assertCurrent?.();
       // The content is composed again here, synchronously, so no await separates it from the enqueue.
       await deps.deliver(target, delivery.refresh?.() ?? delivery);

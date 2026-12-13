@@ -16,6 +16,13 @@ export interface TaskMessageDelivery {
   readonly text: string;
   /** One-line account the collapsed context row shows. */
   readonly summary: string;
+  /**
+   * Host policy awaited at the native delivery seam after dedupe/resolve, before the
+   * synchronous recipient check and the steer. Never serialized.
+   */
+  readonly verify?: () => Promise<void>;
+  /** Final synchronous authority check immediately before the native enqueue. Never serialized. */
+  readonly assertCurrent?: () => void;
 }
 
 /** The sending task fields the model-facing header names. */

@@ -106,7 +106,26 @@ export class InterCardMessaging {
     }, body);
     const summary = buildTaskMessageSummary(sender.task.title);
     const requestId = taskMessageIdentity(input.senderSessionId, input.callId);
-    const delivery: TaskMessageDelivery = { requestId, senderSessionId: input.senderSessionId, senderTaskId: sender.task.id, senderKind: 'card', ...(senderAgentId === undefined ? {} : { senderAgent: senderAgentId }), text, summary };
+    // The authoritative guards run inside the native delivery seam, after its own
+    // resolve/dedupe awaits: the sender still owns its card, the target is still in the
+    // same Hub, and the addressed conversation is still the open exact recipient.
+    const verify = async (): Promise<void> => {
+      const still = this.deps.locateBySession(input.senderSessionId);
+      invariant(still !== undefined && still.task.id === sender.task.id && still.hubId === sender.hubId,
+        'CONVERSATION_ACCESS_DENIED', 'The sending conversation lost its task before delivery; nothing was sent.');
+    };
+    const assertCurrent = (): void => {
+      const currentTask = this.deps.locate(target.task.id);
+      invariant(currentTask !== undefined && currentTask.hubId === sender.hubId,
+        'CONVERSATION_ACCESS_DENIED', 'The target task left the Hub before delivery; nothing was sent.');
+      invariant(currentTask.task.sessionIds.includes(sessionId) && !currentTask.task.closedSessionIds.includes(sessionId),
+        'CONVERSATION_ACCESS_DENIED', 'The addressed conversation is no longer open in the target task; nothing was sent.');
+      const stillRecipient = targetAgentId === undefined
+        ? mainConversationId(currentTask.task) === sessionId
+        : currentTask.task.sessionRoles?.[sessionId]?.agent === targetAgentId;
+      invariant(stillRecipient, 'CONVERSATION_ACCESS_DENIED', 'The target recipient changed before delivery; nothing was sent.');
+    };
+    const delivery: TaskMessageDelivery = { requestId, senderSessionId: input.senderSessionId, senderTaskId: sender.task.id, senderKind: 'card', ...(senderAgentId === undefined ? {} : { senderAgent: senderAgentId }), text, summary, verify, assertCurrent };
 
     // Prepare the addressed conversation of the target task, then re-read the target
     // so the receipt reports the conversation and stage it actually reached.
@@ -118,15 +137,6 @@ export class InterCardMessaging {
       : await this.deps.agentConversation(target.task.id, targetAgentId);
     const current = this.deps.locate(target.task.id);
     invariant(current, 'TASK_NOT_FOUND', 'The target task no longer exists.');
-    // The awaited preparation is an authorization edge: the sender and the target may
-    // have moved, and a stale grant must not steer anything.
-    invariant(current.hubId === sender.hubId, 'CONVERSATION_ACCESS_DENIED', 'The target task left the Hub before delivery; nothing was sent.');
-    const stillSender = this.deps.locateBySession(input.senderSessionId);
-    invariant(stillSender !== undefined && stillSender.task.id === sender.task.id && stillSender.hubId === sender.hubId,
-      'CONVERSATION_ACCESS_DENIED', 'The sending conversation lost its task before delivery; nothing was sent.');
-    if (input.reauthorize !== undefined) {
-      invariant(await input.reauthorize(), 'CONVERSATION_ACCESS_DENIED', 'The caller is no longer authorized for this target; nothing was sent.');
-    }
     await this.deps.delivery.deliver(sessionId, delivery);
     const deliveredActivity = await this.activityOf(current.task);
     return {
@@ -156,7 +166,23 @@ export class InterCardMessaging {
     const text = buildStandaloneMessageText({ hubName: standalone.hubName, sessionId: input.senderSessionId }, body);
     const summary = buildStandaloneMessageSummary();
     const requestId = taskMessageIdentity(input.senderSessionId, input.callId);
-    const delivery: TaskMessageDelivery = { requestId, senderSessionId: input.senderSessionId, senderKind: 'standalone', text, summary };
+    // The authoritative guards run inside the native delivery seam, after its own
+    // resolve/dedupe awaits, and the recipient is re-read after the awaited policy.
+    const verify = async (): Promise<void> => {
+      if (input.reauthorize !== undefined) {
+        invariant(await input.reauthorize(), 'CONVERSATION_ACCESS_DENIED', 'The caller is no longer authorized for this target; nothing was sent.');
+      }
+    };
+    const assertCurrent = (): void => {
+      const live = this.deps.locate(target.task.id);
+      invariant(live !== undefined && live.hubId === standalone.hubId, 'CONVERSATION_ACCESS_DENIED', 'The target task left the Hub before delivery; nothing was sent.');
+      invariant(live.task.sessionIds.includes(sessionId) && !live.task.closedSessionIds.includes(sessionId), 'CONVERSATION_ACCESS_DENIED', 'The addressed conversation is no longer open in the target task; nothing was sent.');
+      const recipient = targetAgentId === undefined
+        ? mainConversationId(live.task) === sessionId
+        : live.task.sessionRoles?.[sessionId]?.agent === targetAgentId;
+      invariant(recipient, 'CONVERSATION_ACCESS_DENIED', 'The target recipient changed before delivery; nothing was sent.');
+    };
+    const delivery: TaskMessageDelivery = { requestId, senderSessionId: input.senderSessionId, senderKind: 'standalone', text, summary, verify, assertCurrent };
     // The addressed conversation is prepared exactly as a card sender would prepare it,
     // so a target that needs a first conversation still receives one.
     const prepared = targetAgentId === undefined
@@ -167,17 +193,6 @@ export class InterCardMessaging {
       : await this.deps.agentConversation(target.task.id, targetAgentId);
     const current = this.deps.locate(target.task.id);
     invariant(current, 'TASK_NOT_FOUND', 'The target task no longer exists.');
-    // Recheck the caller's verified scope and the exact recipient at the final awaited
-    // edge, before any delivery or avoidable side effect.
-    invariant(current.hubId === standalone.hubId, 'CONVERSATION_ACCESS_DENIED', 'The target task left the Hub before delivery; nothing was sent.');
-    invariant(current.task.sessionIds.includes(sessionId), 'CONVERSATION_ACCESS_DENIED', 'The addressed conversation is no longer part of the target task; nothing was sent.');
-    const stillRecipient = targetAgentId === undefined
-      ? mainConversationId(current.task) === sessionId
-      : current.task.sessionRoles?.[sessionId]?.agent === targetAgentId;
-    invariant(stillRecipient, 'CONVERSATION_ACCESS_DENIED', 'The target recipient changed before delivery; nothing was sent.');
-    if (input.reauthorize !== undefined) {
-      invariant(await input.reauthorize(), 'CONVERSATION_ACCESS_DENIED', 'The caller is no longer authorized for this target; nothing was sent.');
-    }
     await this.deps.delivery.deliver(sessionId, delivery);
     const activity = await this.activityOf(current.task);
     return {

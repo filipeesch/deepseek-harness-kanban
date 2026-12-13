@@ -68,7 +68,8 @@ export interface StageInstructionUpdateProviderDeps {
 /** One in-process publication: the notice and the admission signal that received it. */
 interface PublishedNotice {
   readonly notice: InstructionUpdateNotice;
-  readonly signal?: AbortSignal;
+  /** True once the native append carried this exact version. */
+  readonly observed: boolean;
 }
 
 export interface InstructionUpdateProvider {
@@ -78,6 +79,8 @@ export interface InstructionUpdateProvider {
   forget(sessionId: string): void;
   /** Whether this process already published some version for the conversation. */
   published(sessionId: string): PublishedNotice | undefined;
+  /** Mark the exact version observed on a durable append; later requests do not reprint it. */
+  observe(sessionId: string, entryId: string, version: number): void;
 }
 
 /**
@@ -90,6 +93,8 @@ export interface InstructionUpdateProvider {
  */
 export function createInstructionUpdateProvider(deps: StageInstructionUpdateProviderDeps): InstructionUpdateProvider {
   const rendered = new Map<string, PublishedNotice>();
+  // The provider renders until the native append is observed; the append event, not the
+  // turn-shared abort signal, is the one-shot boundary.
   const text = (context: InstructionUpdateContext): string => {
     // Assembly, a catalog read, or any other non-request path contributes nothing.
     if (context.toolSet !== undefined) return '';
@@ -111,20 +116,27 @@ export function createInstructionUpdateProvider(deps: StageInstructionUpdateProv
       return '';
     }
     const existing = rendered.get(sessionId);
-    if (existing !== undefined && existing.notice.entryId === pending.entryId && existing.notice.version === pending.version) {
-      // The same admission retry gets the same text; a later request contributes nothing.
-      if (existing.signal !== undefined && existing.signal === context.signal) return existing.notice.text;
-      return '';
-    }
-    rendered.set(sessionId, { notice: pending, ...(context.signal === undefined ? {} : { signal: context.signal }) });
-    // A request that aborts before the append persists nothing, so the next eligible
-    // request must render the same version again.
-    context.signal?.addEventListener('abort', () => {
-      if (rendered.get(sessionId)?.notice === pending) rendered.delete(sessionId);
-    }, { once: true });
+    // Only the append for this exact version suppresses a later render. A retry before
+    // the append sees the text again, and an aborted request persisted nothing.
+    if (existing !== undefined && existing.observed && existing.notice.entryId === pending.entryId && existing.notice.version === pending.version) return '';
+    rendered.set(sessionId, { notice: pending, observed: false });
     return pending.text;
   };
-  return { text, forget: sessionId => rendered.delete(sessionId), published: sessionId => rendered.get(sessionId) };
+  return {
+    text,
+    forget: sessionId => rendered.delete(sessionId),
+    published: sessionId => rendered.get(sessionId),
+    observe: (sessionId, entryId, version) => {
+      const existing = rendered.get(sessionId);
+      if (existing !== undefined && existing.notice.entryId === entryId && existing.notice.version === version) {
+        rendered.set(sessionId, { notice: existing.notice, observed: true });
+        return;
+      }
+      // A resumed lifecycle observes persistence before it renders, so the marker may
+      // have no prior publication to update.
+      rendered.set(sessionId, { notice: { entryId, version, text: '' }, observed: true });
+    },
+  };
 }
 
 /** Backward-compatible provider shape for callers that only need the section text. */
@@ -182,6 +194,10 @@ export interface StageInstructionUpdateDeps extends StageInstructionUpdateProvid
   readonly history?: SessionEventsReader;
   /** The persisted log, the only proof that a notice reached the transcript. */
   readonly durableEvents?: SessionEventsReader;
+  /** The native durability barrier; a successful flush makes the append durable. */
+  readonly flush?: (sessionId: string) => Promise<boolean>;
+  /** The events a resumed conversation loaded from persisted storage, read synchronously. */
+  readonly loadedEvents?: (sessionId: string) => readonly unknown[] | undefined;
   /** Clear the pending version once a durable append proves it reached the log. */
   readonly clear: (taskId: string, entryId: string, version: number) => Promise<void>;
   readonly report?: (error: unknown) => void;
@@ -215,48 +231,58 @@ export function registerStageInstructionUpdate(ctx: Context, deps: StageInstruct
     text: provider.text,
   });
   const reader = deps.durableEvents ?? deps.history;
-  // A clear needs proof in the persisted log, not an in-memory append: the checkpoint
-  // may still be pending, or may have failed. The in-process publication suppresses a
-  // duplicate meanwhile; when the proof never arrives the next request redelivers.
+  const exactRecorded = (events: readonly unknown[], pending: { entryId: string; version: number }): boolean =>
+    recordedInstructionUpdates(events).some(found => found.entryId === pending.entryId && found.version >= pending.version);
+  // A clear needs the native durability barrier and the persisted log, never the live
+  // observer, which prefers memory. A failed or absent checkpoint keeps the version
+  // pending while the observed append keeps the live lifecycle from repeating it.
   const reconcile = async (sessionId: string): Promise<void> => {
     const located = deps.locator.bySession(sessionId);
     if (located === undefined) return;
     const pending = located.task.instructionUpdate;
     if (pending === undefined) { provider.forget(sessionId); return; }
-    let recorded: Array<{ entryId: string; version: number }> = [];
-    // A turn boundary can precede the checkpoint that makes the turn durable; retry a
-    // few short intervals before concluding that nothing reached the persisted log.
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      let events: readonly unknown[] | undefined;
-      try { events = reader === undefined ? undefined : (await reader.read(sessionId)).events; }
-      catch { events = undefined; }
-      recorded = recordedInstructionUpdates(events ?? []).filter(found => found.entryId === pending.entryId);
-      if (recorded.some(found => found.version >= pending.version)) break;
-      if (attempt < 3) await new Promise(resolve => setTimeout(resolve, 25));
+    if (deps.flush !== undefined) {
+      try { await deps.flush(sessionId); }
+      catch (error) { report(error); return; }
     }
-    const latest = recorded.reduce((max, found) => Math.max(max, found.version), 0);
-    if (latest >= pending.version) {
-      provider.forget(sessionId);
-      await deps.clear(located.task.id, pending.entryId, pending.version).catch(report);
-      return;
-    }
-    // A persistent failure must not silently acknowledge: the pending version stays and
-    // the next eligible request renders it again.
-    if (provider.published(sessionId) !== undefined) provider.forget(sessionId);
-  };
-  const schedule = (sessionId: string): void => {
-    void reconcile(sessionId).catch(report);
+    if (reader === undefined) return;
+    let events: readonly unknown[];
+    try { events = (await reader.read(sessionId)).events; }
+    catch (error) { report(error); return; }
+    if (!exactRecorded(events, pending)) return;
+    await deps.clear(located.task.id, pending.entryId, pending.version).catch(report);
   };
   const offEvent = ctx.on('session/event', (session, event) => {
-    // The turn boundary follows the context append; it is the first point where a
-    // durable read can prove delivery without observing every streaming event.
-    if (!record(event) || event.type !== 'turn/end') return;
-    schedule(String(session.id));
+    if (!record(event)) return;
+    const sessionId = String(session.id);
+    if (event.type === 'user/message') {
+      const text = instructionUpdateSection(event.data);
+      const parsed = text === undefined ? undefined : parseInstructionUpdateSection(text);
+      // The append is the one-shot boundary in the live lifecycle; the Hub version is
+      // acknowledged only by the durable checkpoint below.
+      if (parsed !== undefined) provider.observe(sessionId, parsed.entryId, parsed.version);
+      return;
+    }
+    // The turn boundary is the first point where the checkpoint can be awaited.
+    if (event.type === 'turn/end') void reconcile(sessionId).catch(report);
   });
   const offCreated = ctx.on('agent/created', ({ agent }) => {
     const sessionId = String(agent.id);
-    if (deps.locator.bySession(sessionId) === undefined) return undefined;
-    schedule(sessionId);
+    const located = deps.locator.bySession(sessionId);
+    if (located === undefined) return undefined;
+    // A resumed conversation was loaded from persisted storage. Reconcile that exact
+    // evidence before its first queued request is admitted, without an I/O wait.
+    const loaded = deps.loadedEvents?.(sessionId);
+    if (loaded !== undefined) {
+      const pending = located.task.instructionUpdate;
+      if (pending === undefined) return undefined;
+      if (exactRecorded(loaded, pending)) {
+        provider.observe(sessionId, pending.entryId, pending.version);
+        void deps.clear(located.task.id, pending.entryId, pending.version).catch(report);
+      }
+      return undefined;
+    }
+    void reconcile(sessionId).catch(report);
     return undefined;
   });
   return () => { offContext(); offEvent(); offCreated(); };

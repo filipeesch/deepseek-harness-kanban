@@ -260,6 +260,7 @@ it('delivers one passive instruction notice in an already-admitted turn and neve
   const counts = (events: Array<{ type: string }>) => ({
     turns: events.filter(event => event.type === 'turn/start').length,
     steps: events.filter(event => event.type === 'step/start').length,
+    requests: events.filter(event => event.type === 'request/header').length,
     replies: events.filter(event => event.type === 'assistant/message').length,
   });
 
@@ -328,6 +329,10 @@ it('delivers one passive instruction notice in an already-admitted turn and neve
   await prompt(scaffold, task.sessionId, 'Continue again.', 'e2e-notice-2');
   expect(noticeSection(events(task.sessionId))).toHaveLength(1);
   expect(counts(events(task.sessionId))).toEqual(controlTotal);
+  // Terminal: after the natural answer the conversation makes no further request or turn.
+  const terminal = counts(events(task.sessionId));
+  await new Promise(resolve => setTimeout(resolve, 300));
+  expect(counts(events(task.sessionId))).toEqual(terminal);
   // The notice reuses the native context row where the person reads the conversation.
   const browser = await chromium.launch();
   onTestFinished(async () => { await browser.close(); });
@@ -379,8 +384,14 @@ it('delivers one task message from a verified standalone chat and refuses an unv
   const workspace = await scaffold.ctx.workspaceRegistry.create(scaffold.workspaceCwd);
   await workspace.attachSession(SessionId(standalone));
 
-  const value = await runTool<{ delivered: boolean; senderTaskId?: string; target: { sessionId: string; taskId: string } }>(
-    scaffold, 'send_task_message', { task_id: target.taskId, message: 'Please report the handoff.' }, standalone, 'e2e-standalone-send');
+  // Load the standalone conversation as a live agent without a model turn, so a real
+  // agent dispatches the tool rather than a stub.
+  const resolvedStandalone = await scaffold.ctx.sessionController.resolveAgent(SessionId(standalone));
+  if ('error' in resolvedStandalone) throw resolvedStandalone.error;
+  const sent = await dispatch(scaffold, 'send_task_message', { task_id: target.taskId, message: 'Please report the handoff.' }, standalone);
+  const sentResult = sent.results[0]!.result as { isError: boolean; value?: { delivered: boolean; senderTaskId?: string; target: { sessionId: string; taskId: string } } };
+  expect(sentResult.isError).toBe(false);
+  const value = sentResult.value!;
   expect(value.delivered).toBe(true);
   expect(value.senderTaskId).toBeUndefined();
   expect(value.target.sessionId).toBe(target.sessionId);
@@ -417,9 +428,10 @@ it('delivers one task message from a verified standalone chat and refuses an unv
   expect(received()).toHaveLength(1);
 
   // A verified standalone chat also reads the same conversation passively.
-  const read = await runTool<{ messages: Array<{ text: string }>; conversation: { taskId: string } }>(scaffold, 'read_conversation', { session_id: target.sessionId, limit: 5 }, standalone);
+  const read = await runTool<{ messages: Array<{ text: string; sender: { kind: string } }>; conversation: { taskId: string } }>(scaffold, 'read_conversation', { session_id: target.sessionId, limit: 5 }, standalone);
   expect(read.conversation.taskId).toBe(target.taskId);
   expect(read.messages.some(message => message.text.includes('Please report the handoff.'))).toBe(true);
+
 
   // A caller with no verified Hub membership is refused before any delivery or turn.
   const turnsBefore = events(target.sessionId).filter(event => event.type === 'turn/start').length;

@@ -214,4 +214,99 @@ describe('read_conversation', () => {
     expect(fresh.messages.find(message => message.kind === 'question')!.text).toBe('Revised question?');
   });
 
+  it('keeps every recovery fragment under the host result ceiling and reconstructs a long escaped message', async () => {
+    const { events, read } = await setup();
+    const long = 'quote\"' + 'x'.repeat(4000) + '\n' + 'back\\slash '.repeat(500) + 'end';
+    events.set('target-main', [user(1, 'a', { kind: 'user' }, 'one'), user(2, 'b', { kind: 'user' }, long)]);
+    const page = await read({ session_id: 'target-main', limit: 5 }) as { messages: Array<{ seq: number; text: string }>; continuations: Array<{ seq: number; field: string; offset: number; nextOffset: number; cut: number }>; next?: string };
+    const continuation = page.continuations.find(value => value.seq === 2 && value.field === 'text');
+    expect(continuation).toBeDefined();
+    let offset = continuation!.offset;
+    let full = '';
+    let fragments = 0;
+    for (;;) {
+      const recovered = await read({ session_id: 'target-main', record_seq: 2, record_field: 'text', record_offset: offset, record_cut: continuation!.cut });
+      // The native transport renders the pretty-printed value; a fragment must fit the
+      // 8,192-character prune ceiling with the whole envelope, not only its text.
+      expect(JSON.stringify(recovered, null, 2).length).toBeLessThan(8192);
+      full += (recovered as { text: string }).text;
+      fragments += 1;
+      const nextOffset = (recovered as { nextOffset?: number }).nextOffset;
+      if (nextOffset === undefined) break;
+      offset = nextOffset;
+      if (fragments > 30) throw new Error('fragments did not terminate');
+    }
+    expect(fragments).toBeGreaterThanOrEqual(3);
+    expect(full).toBe(long);
+    // The page envelope itself stays under the same ceiling.
+    expect(JSON.stringify(page, null, 2).length).toBeLessThan(8192);
+  });
+
+  it('bounds and recovers a large question title, option title, description, and context', async () => {
+    const { events, read } = await setup();
+    const huge = 'q'.repeat(9000);
+    const pageOf = (question: string) => ({
+      type: 'tool/result',
+      data: { turn: 1, step: 1, message: { role: 'tool', toolCallId: 'q1', isError: false, source: { kind: 'tool', callId: 'q1' }, content: [] }, meta: { kind: 'kanban.question-page', version: 1, page: { question, type: 'exclusive', context: 'c'.repeat(9000), options: [{ title: 'T'.repeat(9000), description: 'd'.repeat(9000) }, { title: 'short', description: 's' }] } } },
+    });
+    events.set('target-main', [
+      { type: 'turn/start', seq: 1, data: { turn: 1 } },
+      user(2, 'h0', { kind: 'user' }, 'ask me'),
+      { type: 'tool/call', seq: 3, data: { turn: 1, step: 1, callId: 'q1', name: 'decision_request' } },
+      { ...pageOf(huge), seq: 4 },
+      { type: 'turn/end', seq: 5, data: { turn: 1, reason: { kind: 'completed' } } },
+    ]);
+    const page = await read({ session_id: 'target-main', limit: 5 }) as { messages: Array<{ seq: number; kind: string; text: string; question?: { context?: string; options?: Array<{ title: string; description?: string }> } }>; continuations: Array<{ seq: number; field: string; option?: number; cut: number }> };
+    expect(JSON.stringify(page, null, 2).length).toBeLessThan(8192);
+    expect(page.continuations.map(value => value.field)).toEqual(expect.arrayContaining(['text', 'context', 'option-title', 'option']));
+    const fields: Array<{ field: string; option?: number; expected: string }> = [
+      { field: 'text', expected: huge },
+      { field: 'context', expected: 'c'.repeat(9000) },
+      { field: 'option-title', option: 0, expected: 'T'.repeat(9000) },
+      { field: 'option', option: 0, expected: 'd'.repeat(9000) },
+    ];
+    for (const field of fields) {
+      let offset = 0;
+      let full = '';
+      for (;;) {
+        const recovered = await read({ session_id: 'target-main', record_seq: 3, record_field: field.field, ...(field.option === undefined ? {} : { record_option: field.option }), record_offset: offset, record_cut: page.continuations[0]!.cut }) as { text: string; nextOffset?: number };
+        expect(JSON.stringify(recovered, null, 2).length).toBeLessThan(8192);
+        full += recovered.text;
+        if (recovered.nextOffset === undefined) break;
+        offset = recovered.nextOffset;
+      }
+      expect(full).toBe(field.expected);
+    }
+  });
+
+  it('reads a fresh revision whose turn-end is newer than its visible record and keeps its cursor valid', async () => {
+    const { events, read } = await setup();
+    const questionId = questionIdForCall('q1');
+    const pageOf = (question: string, callId = 'q1') => ({
+      type: 'tool/result',
+      data: { turn: 1, step: 1, message: { role: 'tool', toolCallId: callId, isError: false, source: { kind: 'tool', callId }, content: [] }, meta: { kind: 'kanban.question-page', version: 1, page: { question, type: 'exclusive', options: [{ title: 'A', description: 'a' }, { title: 'B', description: 'b' }] } } },
+    });
+    events.set('target-main', [
+      { type: 'turn/start', seq: 1, data: { turn: 1 } },
+      user(2, 'h1', { kind: 'user' }, 'first'),
+      { type: 'tool/call', seq: 3, data: { turn: 1, step: 1, callId: 'q1', name: 'decision_request' } },
+      { ...pageOf('Original question?'), seq: 4 },
+      { type: 'turn/end', seq: 5, data: { turn: 1, reason: { kind: 'completed' } } },
+      { type: 'turn/start', seq: 6, data: { turn: 2 } },
+      user(7, 'h2', { kind: 'user' }, 'second'),
+      { type: 'turn/end', seq: 8, data: { turn: 2, reason: { kind: 'completed' } } },
+      { type: 'turn/start', seq: 9, data: { turn: 3 } },
+      user(10, 'revision', { kind: 'user', rpcId: questionRevisionRequestId('question-round:target-main:1', questionId, '0123456789abcdef') }, 'Please revise the question.'),
+      { type: 'tool/call', seq: 11, data: { turn: 3, step: 1, callId: 'q2', name: 'decision_request' } },
+      { ...pageOf('Revised question?', 'q2'), seq: 12 },
+      { type: 'turn/end', seq: 13, data: { turn: 3, reason: { kind: 'completed' } } },
+    ]);
+    const fresh = await read({ session_id: 'target-main', limit: 1 }) as { messages: Array<{ text: string; kind: string }>; next: string };
+    // The raw cut includes the revision turn-end (13), which is newer than its visible record.
+    expect(fresh.messages[0]).toMatchObject({ kind: 'question', text: 'Revised question?' });
+    // The fresh cursor stays valid for the older page and does not invalidate itself.
+    const continued = await read({ session_id: 'target-main', limit: 5, before: fresh.next }) as { messages: Array<{ text: string; kind: string }> };
+    expect(continued.messages.map(message => message.text)).toEqual(expect.arrayContaining(['first', 'second']));
+  });
+
 });

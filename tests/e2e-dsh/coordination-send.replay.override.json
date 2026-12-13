@@ -2,11 +2,38 @@
   {
     "kind": "chunks",
     "chunks": [
-      { "type": "block-start", "index": 0, "blockType": "text" },
-      { "type": "text-delta", "index": 0, "text": "Standalone message received." },
-      { "type": "block-end", "index": 0, "block": { "type": "text", "text": "Standalone message received." } },
-      { "type": "usage", "usage": { "inputTokens": 64, "outputTokens": 8, "totalTokens": 72 } },
-      { "type": "finish", "reason": { "kind": "stop" } }
+      {
+        "type": "block-start",
+        "index": 0,
+        "blockType": "text"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "Message received."
+      },
+      {
+        "type": "block-end",
+        "index": 0,
+        "block": {
+          "type": "text",
+          "text": "Message received."
+        }
+      },
+      {
+        "type": "usage",
+        "usage": {
+          "inputTokens": 64,
+          "outputTokens": 8,
+          "totalTokens": 72
+        }
+      },
+      {
+        "type": "finish",
+        "reason": {
+          "kind": "stop"
+        }
+      }
     ]
   }
 ]

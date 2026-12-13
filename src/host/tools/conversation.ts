@@ -21,9 +21,13 @@ export const MAX_TRANSCRIPT_MESSAGES = 50;
 /** The default page size, small enough for two diagnosis pages to read quickly. */
 export const DEFAULT_TRANSCRIPT_MESSAGES = 20;
 /** How many serialized characters the visible records of one response may carry. */
-export const TRANSCRIPT_RESPONSE_CHARACTERS = 6000;
+export const TRANSCRIPT_RESPONSE_CHARACTERS = 4800;
+/** The whole rendered response must stay under the host's 8 KiB result prune threshold. */
+export const TRANSCRIPT_FRAGMENT_CHARACTERS = 1200;
+/** The whole pretty-printed response stays below the host's 8 KiB result ceiling. */
+export const TRANSCRIPT_RENDER_BUDGET = 7600;
 /** How many characters one recovered field continuation returns. */
-export const TRANSCRIPT_CONTINUATION_CHARACTERS = 4000;
+
 
 /** The conversation metadata a read reports beside the messages, without any message body. */
 export interface TranscriptConversationView {
@@ -51,16 +55,8 @@ function record(value: unknown): value is Record<string, unknown> {
 function fieldValue(message: TranscriptRecord, field: TranscriptField, option: number | undefined): string | undefined {
   if (field === 'text') return message.text;
   if (field === 'context') return message.question?.context;
+  if (field === 'option-title') return message.question?.options?.[option ?? -1]?.title;
   return message.question?.options?.[option ?? -1]?.description;
-}
-
-function clipField(message: TranscriptRecord, field: TranscriptField, option: number | undefined, keep: number): TranscriptRecord {
-  if (field === 'text') return { ...message, text: message.text.slice(0, keep) };
-  const question = message.question;
-  if (question === undefined) return message;
-  if (field === 'context') return { ...message, question: { ...question, context: (question.context ?? '').slice(0, keep) } };
-  const options = (question.options ?? []).map((value, index) => index === option ? { ...value, description: (value.description ?? '').slice(0, keep) } : value);
-  return { ...message, question: { ...question, options } };
 }
 
 /** One conversation a caller can read without waking it, and without exporting it. */
@@ -103,16 +99,19 @@ export function conversationReadTools(ports: ConversationTranscriptPorts): ToolD
           const records = projectTranscript(sessionId, events, ports.receivedSender, cut === undefined ? {} : { cut });
           const found = transcriptRecordAt(records, args.record_seq);
           if (found === undefined) throw new KanbanError('RECORD_NOT_FOUND', 'No visible record has that sequence in this conversation at that cut.');
-          const field: TranscriptField = args.record_field === 'context' || args.record_field === 'option' ? args.record_field : 'text';
-          const option = field === 'option' ? Math.trunc(args.record_option ?? 0) : undefined;
+          const field: TranscriptField = args.record_field === 'context'
+            ? 'context'
+            : args.record_field === 'option' ? 'option' : args.record_field === 'option-title' ? 'option-title' : 'text';
+          const option = field === 'option' || field === 'option-title' ? Math.trunc(args.record_option ?? 0) : undefined;
           const value = fieldValue(found, field, option);
           if (value === undefined) throw new KanbanError('RECORD_NOT_FOUND', 'That record has no such bounded field at that cut.');
           const offset = Math.min(Math.max(Math.trunc(args.record_offset ?? 0), 0), value.length);
-          const end = Math.min(value.length, offset + TRANSCRIPT_CONTINUATION_CHARACTERS);
+          const end = Math.min(value.length, offset + TRANSCRIPT_FRAGMENT_CHARACTERS);
+          // The fragment is the only payload: the caller already knows the field, and
+          // shipping the whole record again would exceed the host's result budget.
           return {
             sessionId,conversation,
-            message: clipField(found, field, option, end),
-            record: { seq: found.seq, field, ...(option === undefined ? {} : { option }), offset, characters: value.length },
+            record: { seq: found.seq, field, ...(option === undefined ? {} : { option }), offset, characters: value.length, cut: cut ?? null },
             text: value.slice(offset, end),
             ...(end < value.length ? { nextOffset: end } : {}),
           };
@@ -120,10 +119,13 @@ export function conversationReadTools(ports: ConversationTranscriptPorts): ToolD
         const cursor = args.before === undefined ? undefined : decodeTranscriptCursor(args.before);
         if (args.before !== undefined && cursor === undefined) throw new KanbanError('INVALID_CURSOR', 'The before cursor is malformed; read the newest page again.');
         if (cursor !== undefined && cursor.sessionId !== sessionId) throw new KanbanError('CURSOR_SESSION_MISMATCH', 'The cursor belongs to another conversation.');
-        // A continuation folds the log at the cursor's own cut, so a form revision or a
-        // newer append cannot change the anchors or content the reader already paged through.
-        const cut = cursor?.tail;
-        const records = projectTranscript(sessionId, events, ports.receivedSender, cut === undefined ? {} : { cut });
+        // A continuation folds the log at the cursor's raw observation cut, so a form
+        // revision completed after that cut cannot change anchors or recovered text.
+        const rawCut = cursor?.cut ?? events.reduce<number>((max, event) => {
+          const seq = record(event) && typeof event.seq === 'number' ? event.seq : 0;
+          return Math.max(max, seq);
+        }, 0);
+        const records = projectTranscript(sessionId, events, ports.receivedSender, rawCut === 0 ? {} : { cut: rawCut });
         if (cursor !== undefined) {
           const failure = checkTranscriptCursor(records, cursor);
           if (failure !== undefined) throw new KanbanError('CURSOR_INVALIDATED', 'The conversation log changed since that cursor was issued; read the newest page again.');
@@ -131,13 +133,25 @@ export function conversationReadTools(ports: ConversationTranscriptPorts): ToolD
         const limit = Math.min(Math.max(Math.trunc(args.limit ?? DEFAULT_TRANSCRIPT_MESSAGES), 1), MAX_TRANSCRIPT_MESSAGES);
         const page = selectTranscriptPage(sessionId, records, { limit, ...(cursor === undefined ? {} : { cursor }) });
         const clipped = clipTranscriptPage(page.records, TRANSCRIPT_RESPONSE_CHARACTERS);
-        const delivered = clipped.records;
-        const observationCut = cut ?? (records[records.length - 1]?.seq ?? 0);
+        let delivered = clipped.records;
+        let continuations = clipped.continuations;
+        const visibleTail = records[records.length - 1];
+        // The complete pretty-printed envelope, not just the records array, must fit the
+        // host's 8 KiB result ceiling; older records leave for the next page, and the
+        // cursor below anchors on the oldest record this response actually carried.
+        const envelope = (messages: typeof delivered, fragments: typeof continuations): number => JSON.stringify({
+          sessionId, conversation, messages, returned: messages.length, continuations: fragments,
+        }, null, 2).length;
+        while (delivered.length > 0 && envelope(delivered, continuations) > TRANSCRIPT_RENDER_BUDGET) {
+          delivered = delivered.slice(1);
+          continuations = continuations.filter(fragment => delivered.some(message => message.seq === fragment.seq));
+        }
         const next = delivered.length === 0 ? undefined : {
           v: 1 as const, sessionId,
           before: delivered[0]!.seq, beforeKey: delivered[0]!.key,
-          tail: cursor?.tail ?? observationCut,
-          tailKey: cursor?.tailKey ?? (records[records.length - 1]?.key ?? ''),
+          tail: cursor?.tail ?? (visibleTail?.seq ?? 0),
+          tailKey: cursor?.tailKey ?? (visibleTail?.key ?? ''),
+          cut: cursor?.cut ?? rawCut,
         };
         return {
           sessionId,conversation,
@@ -145,7 +159,7 @@ export function conversationReadTools(ports: ConversationTranscriptPorts): ToolD
           returned: delivered.length,
           hasMore: next !== undefined,
           ...(next === undefined ? {} : { next: encodeTranscriptCursor(next) }),
-          continuations: clipped.continuations.map(continuation => ({ ...continuation, cut: cursor?.tail ?? observationCut })),
+          continuations: clipped.continuations.map(continuation => ({ ...continuation, cut: cursor?.cut ?? rawCut })),
         };
       },
       true),

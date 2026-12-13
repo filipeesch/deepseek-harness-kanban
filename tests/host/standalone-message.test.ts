@@ -20,7 +20,9 @@ function fixture(input: { targetHubId?: string; targetOpen?: string[] } = {}) {
   const opens = (): string[] => input.targetOpen ?? ['target-session'];
   let preparedSession: string | undefined;
   const target = () => fakeLocatedTask({ taskId: 'target', title: 'Target', hubId: input.targetHubId ?? 'hub', open: preparedSession === undefined ? opens() : [...opens(), preparedSession] });
-  const delivery = { deliver: vi.fn(async (_sessionId: string, _delivery: unknown) => {}) };
+  // The native seam resolves and dedupes first, then awaits verify and runs the
+  // synchronous recipient check immediately before steering.
+  const delivery = { deliver: vi.fn(async (_sessionId: string, value: { verify?: () => Promise<void>; assertCurrent?: () => void }) => { await value.verify?.(); value.assertCurrent?.(); }) };
   const prepare = vi.fn(async () => { preparedSession = 'prepared-session'; return { sessionId: 'prepared-session', createdConversation: true }; });
   const service = new InterCardMessaging({
     locateBySession: () => undefined,
@@ -62,7 +64,9 @@ describe('send_task_message from a standalone DSH chat', () => {
 
   it('rechecks authorization at the final awaited edge and refuses with zero deliveries', async () => {
     const target = fakeLocatedTask({ taskId: 'target', title: 'Target', open: ['target-session'] });
-    const delivery = { deliver: vi.fn(async () => {}) };
+    const steer = vi.fn();
+    // The native seam awaits verify and runs the recipient check before steering.
+    const delivery = { deliver: vi.fn(async (_sessionId: string, value: { verify?: () => Promise<void>; assertCurrent?: () => void }) => { await value.verify?.(); value.assertCurrent?.(); steer(); }) };
     const service = new InterCardMessaging({
       locateBySession: () => undefined,
       locate: id => id === 'target' ? target : undefined,
@@ -76,7 +80,8 @@ describe('send_task_message from a standalone DSH chat', () => {
       standalone: { hubId: 'hub', hubName: 'Hub' }, body: 'Hello', callId: 'call-revoked',
       reauthorize: async () => false,
     })).rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
-    expect(delivery.deliver).not.toHaveBeenCalled();
+    expect(delivery.deliver).toHaveBeenCalledTimes(1);
+    expect(steer).not.toHaveBeenCalled();
   });
 
   it('refuses an unauthorized target before preparing or delivering anything', async () => {

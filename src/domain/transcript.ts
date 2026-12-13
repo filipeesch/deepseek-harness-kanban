@@ -26,9 +26,8 @@ export type TranscriptSender =
   | { readonly kind: 'card'; readonly taskId: string; readonly sessionId?: string; readonly agent?: string }
   | { readonly kind: 'standalone'; readonly sessionId?: string };
 
-/** The display fields of one structured question page, without tool behavior. */
+/** The display fields of one structured question page, without tool behavior or its title. */
 export interface TranscriptQuestion {
-  readonly question: string;
   readonly context?: string;
   readonly type: string;
   readonly options?: ReadonlyArray<{ readonly title: string; readonly description?: string }>;
@@ -84,7 +83,6 @@ function questionOf(page: QuestionRound['pages'][number]['page']): TranscriptQue
     ...(option.description === undefined ? {} : { description: option.description }),
   }));
   return {
-    question: page.question,
     ...(page.context === undefined ? {} : { context: page.context }),
     type: page.type,
     ...(options === undefined ? {} : { options }),
@@ -177,9 +175,11 @@ export interface TranscriptCursor {
   /** The exclusive anchor: the page continues strictly before this visible record. */
   readonly before: number;
   readonly beforeKey: string;
-  /** The observation cut: later appends never enter an older page of the same chain. */
+  /** The newest visible record at observation, used to validate the cursor. */
   readonly tail: number;
   readonly tailKey: string;
+  /** The last raw log event folded at observation: the immutable cut for continuations. */
+  readonly cut: number;
 }
 
 export type CursorFailure = 'wrong-session' | 'invalidated';
@@ -194,11 +194,11 @@ export function decodeTranscriptCursor(value: string): TranscriptCursor | undefi
   try {
     const parsed: unknown = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
     if (!record(parsed)) return undefined;
-    const { v, sessionId, before, beforeKey, tail, tailKey } = parsed;
+    const { v, sessionId, before, beforeKey, tail, tailKey, cut } = parsed;
     if (v !== 1 || typeof sessionId !== 'string' || sessionId.length === 0) return undefined;
-    if (!Number.isSafeInteger(before) || !Number.isSafeInteger(tail)) return undefined;
+    if (!Number.isSafeInteger(before) || !Number.isSafeInteger(tail) || !Number.isSafeInteger(cut)) return undefined;
     if (typeof beforeKey !== 'string' || typeof tailKey !== 'string') return undefined;
-    return { v: 1, sessionId, before: before as number, beforeKey, tail: tail as number, tailKey };
+    return { v: 1, sessionId, before: before as number, beforeKey, tail: tail as number, tailKey, cut: cut as number };
   } catch {
     return undefined;
   }
@@ -238,19 +238,20 @@ export function selectTranscriptPage(
     value.seq < cursorValue.before || (value.seq === cursorValue.before && value.key.localeCompare(cursorValue.beforeKey) < 0);
   const eligible = cursor === undefined
     ? records
-    : records.filter(record => record.seq <= cursor.tail && beforeAnchor(record, cursor));
+    : records.filter(record => record.seq <= cursor.cut && beforeAnchor(record, cursor));
   const page = eligible.slice(Math.max(0, eligible.length - input.limit));
   if (page.length === 0) return { records: [] };
   const first = page[0]!;
   const tail = cursor === undefined ? records[records.length - 1]! : { seq: cursor.tail, key: cursor.tailKey };
+  const cut = cursor === undefined ? (records[records.length - 1]?.seq ?? 0) : cursor.cut;
   return {
     records: page,
-    next: { v: 1, sessionId, before: first.seq, beforeKey: first.key, tail: tail.seq, tailKey: tail.key },
+    next: { v: 1, sessionId, before: first.seq, beforeKey: first.key, tail: tail.seq, tailKey: tail.key, cut },
   };
 }
 
 /** One field of a visible record that a bounded response could not carry whole. */
-export type TranscriptField = 'text' | 'context' | 'option';
+export type TranscriptField = 'text' | 'context' | 'option-title' | 'option';
 
 /** One recoverable fragment of a visible record, keyed by its field and option index. */
 export interface TranscriptContinuation {
@@ -301,6 +302,12 @@ function fieldsOf(recordValue: MutableRecord): FieldSlot[] {
     });
   }
   for (const [index, option] of (recordValue.question?.options ?? []).entries()) {
+    slots.push({
+      field: 'option-title',
+      option: index,
+      length: () => recordValue.question!.options![index]!.title.length,
+      clip: keep => { recordValue.question!.options![index]!.title = recordValue.question!.options![index]!.title.slice(0, keep); },
+    });
     if (option.description === undefined) continue;
     slots.push({
       field: 'option',

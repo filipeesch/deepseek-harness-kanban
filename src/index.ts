@@ -56,6 +56,7 @@ import { HubTeamSkills } from './host/hub-skills/mount.js';
 import { resolveHubSkillScope, type HubSkillLineageFacts } from './host/hub-skill-scope.js';
 import { authorizeStandaloneSend, authorizeTranscript, type ConversationAccessPorts } from './host/conversation-access.js';
 import { registerStageInstructionUpdate } from './host/stage-instruction-update.js';
+import { receivedMessageSender } from './host/task-message-provenance.js';
 import { conversationAgent } from './domain/conversation-role.js';
 import { createHostSessionRepair } from './host/session-repair-host.js';
 import { openScheduleRunStorage } from './host/schedule-run-storage.js';
@@ -229,8 +230,23 @@ export async function apply(ctx:Context):Promise<void>{
  const lifetime=new AbortController();
  const history=createSessionHistory(ctx);
  // Persisted-log reader: the notice acknowledgement must rest on disk evidence, not on
- // an in-memory append that a failed checkpoint could still drop.
- const durableEvents={read:async(sessionId:string)=>({events:(await ctx.sessionQuery.readSession(SessionId(sessionId))).events})};
+ // the live observer, which prefers memory. The checkpoint below is the durability
+ // barrier; this read-only handle is the proof it produced.
+ const durableEvents={read:async(sessionId:string)=>{
+  // Optional: a composition without the persistence service keeps the notice pending
+  // and never acknowledges it; the service is not a required injection.
+  const persistence=(ctx.get('sessionPersistence') as {open(id:SessionId,access:'read'):Promise<{read(offset?:number):Promise<{events:readonly unknown[]}>;[Symbol.dispose]?:()=>void}>}|undefined);
+  if(persistence===undefined)throw new Error('Session persistence is unavailable.');
+  const handle=await persistence.open(SessionId(sessionId),'read');
+  try{const read=await handle.read(0);return {events:read.events};}
+  finally{const disposable=handle as unknown as {[Symbol.dispose]?:()=>void};disposable[Symbol.dispose]?.();}
+ }};
+ const flushSession=async(sessionId:string):Promise<boolean>=>{
+  const session=ctx.sessions.get(SessionId(sessionId));
+  if(session===undefined)return false;
+  return ctx.sessions.flush(session);
+ };
+ const loadedEvents=(sessionId:string):readonly unknown[]|undefined=>ctx.sessions.get(SessionId(sessionId))?.snapshotEvents();
  let conversationFacts!:Awaited<ReturnType<typeof registerConversationFacts>>;
  try{conversationFacts=await registerConversationFacts(ctx);ctx.effect(()=>()=>conversationFacts.dispose());}catch(error){conversationFacts?.dispose();await questions.close().catch(()=>undefined);await storage.close().catch(()=>undefined);throw error;}
  const native=createNativePorts(ctx,{conversationFacts,history});const hubs=await HubRepository.open(opened.storage);
@@ -451,8 +467,11 @@ offTools=registerProductTools(ctx,app,taskMessages,{revisions,images:createWorkf
    receivedSender:source=>{
     const recordedTask=typeof source.senderTaskId==='string'&&source.senderTaskId.length>0?source.senderTaskId:undefined;
     const senderSessionId=typeof source.senderSessionId==='string'&&source.senderSessionId.length>0?source.senderSessionId:undefined;
-    // A native agent message records only its sending session, so the card is the one
-    // that session belongs to, when it belongs to any.
+    // The durable record names the origin. A session adopted into a card later must not
+    // relabel the messages it sent as a standalone chat.
+    if(source.senderKind==='standalone')return {kind:'standalone' as const,...(senderSessionId===undefined?{}:{sessionId:senderSessionId})};
+    if(source.senderKind==='card'&&recordedTask!==undefined)return {kind:'card' as const,taskId:recordedTask,...(senderSessionId===undefined?{}:{sessionId:senderSessionId}),...(typeof source.senderAgent==='string'&&source.senderAgent.length>0?{agent:source.senderAgent}:{})};
+    // A legacy record without a sender kind falls back to current membership.
     const senderTaskId=recordedTask??(senderSessionId===undefined?undefined:app.locator.bySession(senderSessionId)?.task.id);
     if(senderTaskId===undefined)return {kind:'standalone' as const,...(senderSessionId===undefined?{}:{sessionId:senderSessionId})};
     const recorded=typeof source.senderAgent==='string'&&source.senderAgent.length>0?source.senderAgent:undefined;
@@ -491,7 +510,7 @@ offTools=registerProductTools(ctx,app,taskMessages,{revisions,images:createWorkf
  // A committed instruction change reaches the responsible conversation at its next
  // already-admitted request; the truthful log append clears the pending version.
  offStageUpdate=registerStageInstructionUpdate(ctx,{
-  locator:app.locator,history,durableEvents,report,
+  locator:app.locator,history,durableEvents,flush:flushSession,loadedEvents,report,
   clear:async(taskId,entryId,version)=>{
    const located=app.locator.byTask(taskId);
    if(located===undefined)return;

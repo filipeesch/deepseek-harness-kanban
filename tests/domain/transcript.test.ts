@@ -66,7 +66,8 @@ describe('visible transcript projection', () => {
       { seq: 10, kind: 'text', text: 'Message from another card.' },
     ]);
     expect(records[1]!.sender).toEqual({ kind: 'assistant' });
-    expect(records[2]!.question).toEqual({ question: 'Which path?', context: 'Context', type: 'exclusive', options: [{ title: 'Alpha', description: 'first' }, { title: 'Beta', description: 'slower' }] });
+    // The question title is the record text; the display object carries only the fields beside it.
+    expect(records[2]!.question).toEqual({ context: 'Context', type: 'exclusive', options: [{ title: 'Alpha', description: 'first' }, { title: 'Beta', description: 'slower' }] });
     expect(records[3]!.sender).toEqual({ kind: 'human' });
     expect(records[4]!.sender).toEqual({ kind: 'card', taskId: 'other-task', sessionId: 'other-session' });
   });
@@ -200,7 +201,7 @@ describe('frozen form revisions', () => {
   it('orders same-position records by key so a boundary cannot skip one', () => {
     const records = projectTranscript(SESSION, beforeRevision(), received);
     const question = records.find(value => value.kind === 'question')!;
-    const cursor = { v: 1 as const, sessionId: SESSION, before: question.seq, beforeKey: question.key, tail: question.seq, tailKey: question.key };
+    const cursor = { v: 1 as const, sessionId: SESSION, before: question.seq, beforeKey: question.key, tail: question.seq, tailKey: question.key, cut: question.seq };
     const page = selectTranscriptPage(SESSION, records, { limit: 5, cursor });
     expect(page.records.map(value => value.kind)).toEqual(['text']);
   });
