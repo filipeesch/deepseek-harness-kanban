@@ -577,9 +577,9 @@ A document without an `agents` section SHALL receive one at the document root in
 
 ### Requirement: Preview an ordered structured workflow batch
 
-The workflow architect SHALL be able to preview a nonempty, bounded batch for one existing board at an explicitly expected Hub revision. The batch SHALL accept structured operations for setting and removing agents, setting or clearing stage bindings and instructions, editing stage routes, and editing layout. Operations SHALL compose in the supplied order and use the same authoring semantics as their focused counterparts. The focused tools, exact YAML read and search, and scoped literal edits SHALL remain available. Preview and apply SHALL be gated to the workflow architect and SHALL refuse task-owned conversations and their descendants.
+The workflow architect SHALL be able to preview a nonempty, bounded batch at an explicitly expected Hub revision. It SHALL accept the existing single-board request or an explicit set of distinct existing boards in one Hub, with ordered operations per board. A multi-board preview SHALL use one snapshot for all candidate and impact reads. The batch SHALL accept structured operations for setting and removing agents, setting or clearing stage bindings and instructions, editing stage routes, and editing layout. Operations SHALL compose in the supplied order and use the same authoring semantics as their focused counterparts. The focused tools, exact YAML read and search, and scoped literal edits SHALL remain available. Preview and apply SHALL be gated to the workflow architect and SHALL refuse task-owned conversations and their descendants.
 
-The preview SHALL return the exact candidate YAML, the textual diff from its exact base, the SHA-256 of the candidate UTF-8 bytes, the resolved Hub and board, the base revision, and the validation and impact report. When the candidate or diff does not fit in one response, the complete content SHALL be retrievable in order from the same preview without reading live data in its place. Preview SHALL save no workflow, board revision, task changes, or publication. A malformed operation or failed edit SHALL name the operation index when applicable and SHALL not issue an apply handle. The candidate SHALL preserve unrelated authored text, including unaffected entries in an edited agent list, and preserve unnamed layout values and authored dimensions. The candidate SHALL remain usable by the existing layout measurement with synthetic card counts.
+For each board, the preview SHALL return the exact candidate YAML, the textual diff from its exact base, the SHA-256 of the candidate UTF-8 bytes, the resolved Hub and board, the base revision, and the validation and impact report. A coordinated preview SHALL also identify the complete reviewed set by a single digest binding the Hub, base revision, board identities, and exact candidates. When the candidate or diff does not fit in one response, the complete content SHALL be retrievable in order from the same preview without reading live data in its place. Preview SHALL save no workflow, board revision, task changes, or publication. A malformed operation or failed edit SHALL name the board and operation index when applicable and SHALL not issue an apply handle. The candidate SHALL preserve unrelated authored text, including unaffected entries in an edited agent list, and preserve unnamed layout values and authored dimensions. The candidate SHALL remain usable by the existing layout measurement with synthetic card counts.
 
 #### Scenario: Preview a coordinated specialist change
 
@@ -602,7 +602,7 @@ The preview SHALL return the exact candidate YAML, the textual diff from its exa
 
 ### Requirement: Review final configuration and card impact
 
-The batch preview SHALL validate the complete composed workflow with the existing board-write semantics and report errors separately from warnings. Invalid references or configurations and violations of existing save guards SHALL make the preview inapplicable. Presets and models reported unavailable by the running host SHALL be advisory warnings; a roster that cannot be inspected SHALL not imply that a configured choice is available or unavailable. The preview SHALL NOT claim that it verified session-dependent callable tools or ran stages.
+The batch preview SHALL validate every complete composed workflow with the existing board-write semantics and report errors separately from warnings. Invalid references or configurations and violations of existing save guards SHALL make the preview inapplicable. Presets and models reported unavailable by the running host SHALL be advisory warnings; a roster that cannot be inspected SHALL not imply that a configured choice is available or unavailable. The preview SHALL NOT claim that it verified session-dependent callable tools or ran stages.
 
 The preview SHALL report identifiable impacts on cards at changed stages, cards affected by changed agent definitions or bindings, and declared and pending routes affected by the candidate, against the preview revision. It SHALL distinguish a declaration made stale from an admitted advance whose destination and instruction already follow the engine's existing capture rules. Reports SHALL carry identifiers, findings and counts, not private card text, conversation content, or parameter values. Bounded report lists SHALL indicate omissions.
 
@@ -620,9 +620,9 @@ The preview SHALL report identifiable impacts on cards at changed stages, cards 
 
 ### Requirement: Apply the exact preview or refuse without saving
 
-The batch apply SHALL require a valid, unexpired preview handle bound to its creating conversation and resolved Hub and board, and the expected candidate digest. Apply SHALL accept no replacement operations or document. The architect SHALL obtain explicit human approval for the reviewed candidate before invoking apply; a preview handle is not approval. The tool SHALL commit the exact previewed document in one local workflow write, return its stored digest and resulting revision, and keep publication separate. The tool SHALL preserve the existing save and revision attribution rules.
+The batch apply SHALL require a valid, unexpired preview handle bound to its creating conversation and resolved Hub and board set, and the expected single-board or coordinated candidate digest. Apply SHALL accept no replacement operations or document. The architect SHALL obtain explicit human approval for the complete reviewed candidate set before invoking apply; a preview handle is not approval. The tool SHALL commit all exact previewed documents in one local Hub transaction, return the stored digests and the common committed revision, and keep publication separate. No reader SHALL observe a partial set, and only the successful commit SHALL activate the instructions and make passive notices eligible. The tool SHALL preserve the existing save and revision attribution rules.
 
-The tool SHALL reject an unknown, expired, unauthorized or mismatched preview, an invalid candidate, or a stale base revision, without persisting any part of that batch. The revision SHALL still match at commit, even when another change left the board YAML identical. The batch SHALL NOT rebase. A stale or changed candidate SHALL require a new preview and approval.
+The tool SHALL reject an unknown, expired, unauthorized or mismatched preview, an invalid candidate, a failed commit, or a stale base revision, without persisting any part of that batch or making any notice eligible. The revision SHALL still match at commit, even when another change left the board YAML identical. The batch SHALL NOT rebase. A stale or changed candidate SHALL require a new preview and approval.
 
 #### Scenario: Store the exact reviewed bytes
 
@@ -640,6 +640,19 @@ The tool SHALL reject an unknown, expired, unauthorized or mismatched preview, a
 
 - **WHEN** apply names the wrong digest or a preview created by another conversation
 - **THEN** the apply is refused without any workflow, revision, task, or publishing changes from the batch
+
+#### Scenario: Commit a coordinated set of three boards
+
+- **GIVEN** three boards in one Hub have a single reviewed and approved preview
+- **WHEN** the architect applies its exact digest at the reviewed revision
+- **THEN** all three reviewed documents become visible together at the commit and match the stored digests
+- **AND** only cards whose current instruction changed become eligible for a passive notice
+
+#### Scenario: Reject any unsafe member of the set
+
+- **WHEN** a coordinated batch would mix Hubs, includes an invalid board candidate, has a stale revision or mismatched digest, or fails persistence
+- **THEN** the attempt changes no board, exposes no partial candidate as live, and releases no notices
+- **AND** an invalid preview issues no apply handle
 
 ### Requirement: Clarify material choices and review before workflow writes
 
