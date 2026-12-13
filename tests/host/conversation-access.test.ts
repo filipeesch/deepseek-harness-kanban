@@ -4,7 +4,7 @@ import { authorizeStandaloneSend, authorizeTranscript, type ConversationAccessPo
 const ports: ConversationAccessPorts = {
   bySession: id => id === 'card-session' ? { hubId: 'hub', taskId: 'card-task' } : undefined,
   byTask: id => id === 'target-task' ? { hubId: 'hub' } : id === 'other-hub-task' ? { hubId: 'other' } : undefined,
-  lineage: async id => id === 'card-session' ? {} : id === 'descendant' ? { parentSessionId: 'card-session' } : id === 'standalone' ? {} : id === 'delegated' ? { parentSessionId: 'standalone' } : undefined,
+  lineage: async id => id === 'card-session' ? {} : id === 'descendant' ? { origin: 'subagent', parentSessionId: 'card-session' } : id === 'standalone' ? {} : id === 'delegated' ? { origin: 'subagent', parentSessionId: 'standalone' } : undefined,
   workspaces: async () => [{ id: 'workspace', sessionIds: ['standalone'] }],
   hubs: () => [{ id: 'hub', projects: [{ workspaceId: 'workspace' }] }, { id: 'other', projects: [] }],
 };
@@ -26,6 +26,20 @@ describe('standalone send provenance', () => {
     // A descendant proves card lineage, not standalone provenance, so the pre-existing
     // task-descendant refusal is preserved instead of widened.
     await expect(authorizeStandaloneSend(ports, 'descendant', 'target-task')).resolves.toBeUndefined();
+  });
+
+  it('refuses attached delegates and ambiguous native workspace membership', async () => {
+    const attached: ConversationAccessPorts = {
+      ...ports,
+      workspaces: async () => [{ id: 'workspace', sessionIds: ['standalone', 'descendant', 'delegated', 'unknown'] }],
+    };
+    for (const id of ['descendant', 'delegated', 'unknown']) {
+      await expect(authorizeStandaloneSend(attached, id, 'target-task')).resolves.toBeUndefined();
+    }
+    await expect(authorizeStandaloneSend({
+      ...attached,
+      workspaces: async () => [...await attached.workspaces(), { id: 'unlinked', sessionIds: ['standalone'] }],
+    }, 'standalone', 'target-task')).resolves.toBeUndefined();
   });
 
   it('refuses an unknown caller, an unknown target, and another Hub', async () => {

@@ -190,8 +190,6 @@ export interface PromptContextPort {
 }
 
 export interface StageInstructionUpdateDeps extends StageInstructionUpdateProviderDeps {
-  /** The conversation's durable events, for restart reconciliation. */
-  readonly history?: SessionEventsReader;
   /** The persisted log, the only proof that a notice reached the transcript. */
   readonly durableEvents?: SessionEventsReader;
   /** The native durability barrier; a successful flush makes the append durable. */
@@ -229,9 +227,9 @@ export function registerStageInstructionUpdate(ctx: Context, deps: StageInstruct
     interpolate: false,
     text: provider.text,
   });
-  const reader = deps.durableEvents ?? deps.history;
+  const reader = deps.durableEvents;
   const exactRecorded = (events: readonly unknown[], pending: { entryId: string; version: number }): boolean =>
-    recordedInstructionUpdates(events).some(found => found.entryId === pending.entryId && found.version >= pending.version);
+    recordedInstructionUpdates(events).some(found => found.entryId === pending.entryId && found.version === pending.version);
   // A clear needs the native durability barrier and the persisted log, never the live
   // observer, which prefers memory. A failed or absent checkpoint keeps the version
   // pending while the observed append keeps the live lifecycle from repeating it.
@@ -268,8 +266,11 @@ export function registerStageInstructionUpdate(ctx: Context, deps: StageInstruct
     // The turn boundary is the first point where the checkpoint can be awaited.
     if (event.type === 'turn/end') void reconcile(sessionId).catch(report);
   });
-  const offCreated = ctx.on('agent/created', async ({ agent }) => {
+  const offCreated = ctx.on('agent/created', async ({ agent, source }) => {
     const sessionId = String(agent.id);
+    // A replacement lifecycle must not inherit suppression from an unflushed append.
+    provider.forget(sessionId);
+    if (source !== 'resume' && source !== 'compact') return undefined;
     const located = deps.locator.bySession(sessionId);
     if (located === undefined) return undefined;
     const pending = located.task.instructionUpdate;
@@ -285,5 +286,8 @@ export function registerStageInstructionUpdate(ctx: Context, deps: StageInstruct
     await deps.clear(located.task.id, pending.entryId, pending.version).catch(report);
     return undefined;
   });
-  return () => { offContext(); offEvent(); offCreated(); };
+  const offDisposed = ctx.on('agent/disposed', ({ agent }) => {
+    provider.forget(String(agent.id));
+  });
+  return () => { offContext(); offEvent(); offCreated(); offDisposed(); };
 }

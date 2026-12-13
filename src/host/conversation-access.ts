@@ -86,18 +86,19 @@ export async function authorizeStandaloneSend(
   targetTaskId: string,
 ): Promise<AuthorizedConversation | undefined> {
   if (callerSessionId.length === 0 || targetTaskId.length === 0) return undefined;
-  // A card conversation, and every verified descendant of one, keeps the card route.
-  if (ports.bySession(callerSessionId) !== undefined) return undefined;
-  const resolved = ports.byTask?.(targetTaskId);
-  if (resolved === undefined) return undefined;
-  // Standalone provenance is the caller's own native workspace membership. A delegated
-  // lineage, even one that climbs to an ordinary chat with a workspace, is not the
-  // caller's membership and is refused here, keeping the card route for descendants.
-  const own = (await ports.workspaces()).filter(workspace => workspace.sessionIds.includes(callerSessionId)).map(workspace => workspace.id);
-  if (own.length === 0) return undefined;
-  const owned = new Set(own);
-  const hubs = ports.hubs().filter(hub => hub.projects.some(project => project.workspaceId !== undefined && owned.has(project.workspaceId)));
-  // An ambiguous or absent Hub fails closed instead of guessing.
-  if (hubs.length !== 1 || hubs[0]!.id !== resolved.hubId) return undefined;
-  return { hubId: resolved.hubId, taskId: targetTaskId };
+  // Workspace attachment is independent of origin: even an attached subagent is
+  // not a standalone chat. Verify the actual caller, never an ancestor's scope.
+  if (ports.bySession(callerSessionId) !== undefined || ports.byTask?.(targetTaskId) === undefined) return undefined;
+  try {
+    const origin = await ports.lineage(callerSessionId);
+    if (origin === undefined || origin.origin === 'subagent') return undefined;
+    const own = (await ports.workspaces()).filter(workspace => workspace.sessionIds.includes(callerSessionId));
+    if (own.length !== 1 || ports.bySession(callerSessionId) !== undefined) return undefined;
+    const target = ports.byTask?.(targetTaskId);
+    const hubs = ports.hubs().filter(hub => hub.projects.some(project => project.workspaceId === own[0]!.id));
+    if (target === undefined || hubs.length !== 1 || hubs[0]!.id !== target.hubId) return undefined;
+    return { hubId: target.hubId, taskId: targetTaskId };
+  } catch {
+    return undefined;
+  }
 }

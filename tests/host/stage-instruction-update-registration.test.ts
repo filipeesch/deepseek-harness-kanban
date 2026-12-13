@@ -39,12 +39,11 @@ function setup(options: { historyEvents?: readonly unknown[] } = {}) {
   void off;
   const task = card();
   const clear = vi.fn(async (_taskId: string, _entryId: string, _version: number) => {});
-  const history = { read: vi.fn(async () => ({ events: options.historyEvents ?? [] })) };
   const durableEvents = { read: vi.fn(async () => ({ events: options.historyEvents ?? [] })) };
   const flush = vi.fn(async () => true);
   const locator = { bySession: (id: string) => id === 'session' ? { hubId: 'hub', hub: { name: 'Hub' }, board, project: {} as never, task } as never : undefined };
-  const dispose = registerStageInstructionUpdate(ctx, { locator, history: history as never, durableEvents: durableEvents as never, flush, clear });
-  return { ctx, task, clear, history, durableEvents, flush, registered, dispose };
+  const dispose = registerStageInstructionUpdate(ctx, { locator, durableEvents, flush, clear });
+  return { ctx, task, clear, durableEvents, flush, registered, dispose };
 }
 
 describe('stage instruction update registration', () => {
@@ -94,10 +93,20 @@ describe('stage instruction update registration', () => {
   it('reconciles persisted evidence on the serial creation boundary before admission', async () => {
     const f = setup({ historyEvents: [snapshotEvent] });
     const provider = f.registered[0]!.text as (context: unknown) => string;
-    const emitted = f.ctx.emit('agent/created', { agent: { id: SessionId('session') }, source: 'resume' } as never);
-    // The host awaits this serial listener; the persisted read decides.
-    await emitted;
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    f.durableEvents.read.mockImplementationOnce(async () => {
+      await blocked;
+      return { events: [snapshotEvent] };
+    });
+    let admitted = false;
+    const resumed = f.ctx.serial('agent/created', { agent: { id: SessionId('session') }, source: 'resume' } as never)
+      .then(() => { admitted = true; });
     await Promise.resolve();
+    expect(admitted).toBe(false);
+    expect(f.clear).not.toHaveBeenCalled();
+    release();
+    await resumed;
     expect(f.durableEvents.read).toHaveBeenCalledWith('session');
     expect(f.clear).toHaveBeenCalledWith('task', 'entry-1', 4);
     expect(provider({ agent: { id: 'session' } })).toBe('');
@@ -106,7 +115,9 @@ describe('stage instruction update registration', () => {
   it('keeps the version pending when a resumed conversation has no persisted delivery', async () => {
     const f = setup({ historyEvents: [] });
     const provider = f.registered[0]!.text as (context: unknown) => string;
-    await f.ctx.emit('agent/created', { agent: { id: SessionId('session') }, source: 'resume' } as never);
+    f.ctx.emit('session/event', { id: SessionId('session') } as never, snapshotEvent as never);
+    expect(provider({ agent: { id: 'session' } })).toBe('');
+    await f.ctx.serial('agent/created', { agent: { id: SessionId('session') }, source: 'resume' } as never);
     expect(f.clear).not.toHaveBeenCalled();
     // Without persisted evidence the notice is still owed to the next admitted request.
     expect(provider({ agent: { id: 'session' } })).toContain('Do the work.');

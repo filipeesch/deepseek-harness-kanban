@@ -213,6 +213,28 @@ describe('read_conversation', () => {
     expect(responses).toBeGreaterThanOrEqual(2);
   });
 
+  it('keeps final envelopes bounded and only returns continuations for displayed records', async () => {
+    const { events, read } = await setup();
+    const long = String.fromCharCode(92).repeat(5000);
+    events.set('target-main', Array.from({ length: 45 }, (_, i) => user(i + 1, 'long-' + i, { kind: 'user' }, long)));
+    let next: string | undefined;
+    const seen: number[] = [];
+    do {
+      const page = await read({ session_id: 'target-main', limit: 50, ...(next === undefined ? {} : { before: next }) }) as {
+        messages: Array<{ seq: number; key: string }>; continuations: Array<{ seq: number; key: string; cut: number }>; next?: string; hasMore: boolean;
+      };
+      expect(JSON.stringify(page, null, 2).length).toBeLessThanOrEqual(7600);
+      expect(page.messages.length).toBeGreaterThan(0);
+      expect(page.continuations.map(({ seq, key, cut }) => [seq, key, cut])).toEqual(
+        page.messages.map(({ seq, key }) => [seq, key, 45]),
+      );
+      expect(page.hasMore).toBe(page.messages[0]!.seq > 1);
+      seen.unshift(...page.messages.map(message => message.seq));
+      next = page.next;
+    } while (next !== undefined);
+    expect(seen).toEqual(Array.from({ length: 45 }, (_, i) => i + 1));
+  });
+
   it('recovers a many-option form whole and keeps paging past older short records', async () => {
     const { events, read } = await setup();
     const form = (options: number) => [

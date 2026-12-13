@@ -176,20 +176,21 @@ it('reads an executor conversation passively from another card, two pages across
   expect(JSON.stringify(first)).not.toContain('SECRET REASONING');
   expect(first.next).toEqual(expect.any(String));
 
-  // A newer turn arrives before the older page is requested; the older page is populated.
-  await prompt(scaffold, executor.sessionId, 'A second question.', 'e2e-coordination-read-2');
-  const older = await runTool<{ messages: Array<{ text: string }> }>(scaffold, 'read_conversation', { session_id: executor.sessionId, limit: 2, before: first.next }, manager.sessionId);
-  expect(older.messages.map(message => message.text)).toEqual(['Please inspect the failure.']);
-  const tail = await runTool<{ messages: Array<{ text: string }> }>(scaffold, 'read_conversation', { session_id: executor.sessionId, limit: 2 }, manager.sessionId);
-  expect(tail.messages.map(message => message.text)).toEqual(['A second question.', 'A second visible answer.']);
-  // The standalone Architect reads two populated pages of the same conversation.
   const architect = String(await seedSession(scaffold, await readFile(ORDINARY_FIXTURE, 'utf8'), 'kanban-coordination-architect'));
   const architectWorkspace = await scaffold.ctx.workspaceRegistry.create(scaffold.workspaceCwd);
   await architectWorkspace.attachSession(SessionId(architect));
   const architectNewest = await runTool<{ messages: Array<{ text: string }>; next?: string }>(scaffold, 'read_conversation', { session_id: executor.sessionId, limit: 1 }, architect);
-  expect(architectNewest.messages.map(message => message.text)).toEqual(['A second visible answer.']);
-  const architectOlder = await runTool<{ messages: Array<{ text: string }> }>(scaffold, 'read_conversation', { session_id: executor.sessionId, limit: 2, before: architectNewest.next! }, architect);
-  expect(architectOlder.messages.map(message => message.text)).toEqual(['The visible answer.', 'A second question.']);
+  expect(architectNewest.messages.map(message => message.text)).toEqual(['The visible answer.']);
+  expect(architectNewest.next).toEqual(expect.any(String));
+
+  // Both roles begin paging before a new turn appends to the target.
+  await prompt(scaffold, executor.sessionId, 'A second question.', 'e2e-coordination-read-2');
+  const older = await runTool<{ messages: Array<{ text: string }> }>(scaffold, 'read_conversation', { session_id: executor.sessionId, limit: 1, before: first.next }, manager.sessionId);
+  expect(older.messages.map(message => message.text)).toEqual(['Please inspect the failure.']);
+  const architectOlder = await runTool<{ messages: Array<{ text: string }> }>(scaffold, 'read_conversation', { session_id: executor.sessionId, limit: 1, before: architectNewest.next! }, architect);
+  expect(architectOlder.messages.map(message => message.text)).toEqual(['Please inspect the failure.']);
+  const tail = await runTool<{ messages: Array<{ text: string }> }>(scaffold, 'read_conversation', { session_id: executor.sessionId, limit: 2 }, manager.sessionId);
+  expect(tail.messages.map(message => message.text)).toEqual(['A second question.', 'A second visible answer.']);
 
   // Reading never started a turn or a model request.
   expect(events(executor.sessionId).filter(event => event.type === 'turn/start').length).toBe(turnsBefore + 1);

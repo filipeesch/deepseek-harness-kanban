@@ -509,7 +509,7 @@ offTools=registerProductTools(ctx,app,taskMessages,{revisions,images:createWorkf
  // A committed instruction change reaches the responsible conversation at its next
  // already-admitted request; the truthful log append clears the pending version.
  offStageUpdate=registerStageInstructionUpdate(ctx,{
-  locator:app.locator,history,durableEvents,flush:flushSession,report,
+  locator:app.locator,durableEvents,flush:flushSession,report,
   clear:async(taskId,entryId,version)=>{
    const located=app.locator.byTask(taskId);
    if(located===undefined)return;

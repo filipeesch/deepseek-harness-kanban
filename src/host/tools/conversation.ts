@@ -24,8 +24,9 @@ export const TRANSCRIPT_RESPONSE_CHARACTERS = 4800;
 export const TRANSCRIPT_FRAGMENT_CHARACTERS = 1200;
 /** The whole pretty-printed response stays below the host's 8 KiB result ceiling. */
 export const TRANSCRIPT_RENDER_BUDGET = 7600;
-/** How many characters one recovered field continuation returns. */
-
+function renderedLength(value: unknown): number {
+  return JSON.stringify(value, null, 2).length;
+}
 
 /** The conversation metadata a read reports beside the messages, without any message body. */
 export interface TranscriptConversationView {
@@ -54,7 +55,7 @@ function record(value: unknown): value is Record<string, unknown> {
 export function conversationReadTools(ports: ConversationTranscriptPorts): ToolDefinition[] {
   return [
     normal('read_conversation',
-      'Read the latest visible messages of one Kanban card conversation by session ID, without waking it, messaging it, or starting a turn. Find the session ID with get_card, which lists each conversation of the card with its agent, open state, and stage ownership. This read is passive: it returns what a person would see, newest messages first in the page but oldest-first inside it. The caller chooses how many messages (limit) and can page backward with the returned next cursor (before); a new call without before reads the newest messages again. Counts and pages include only visible messages: human input, displayed structured questions and submitted answers, visible assistant text, and messages received from other agents with their actual sender. Tool calls, results, private reasoning, system instructions, notices, and automatic context are excluded. A record too large for one response appears as a truncated anchor with its serialized length, listed once under continuations with its exact seq and key; recover it whole with record_seq, record_key, record_offset, and the record_cut from the same response, concatenating the returned JSON fragments. The cut freezes the record identity and content, so a later revision cannot change what is recovered. Reading requires an authorized card conversation or a verified standalone conversation of the same Hub, and never changes execution state.',
+      'Read the latest visible messages of one Kanban card conversation by session ID, without waking it, messaging it, or starting a turn. Find the session ID with get_card, which lists each conversation of the card with its agent, open state, and stage ownership. This read is passive: each page selects the newest eligible messages and lists them oldest first. The caller chooses how many messages (limit) and can page backward with the returned next cursor (before); a new call without before reads the newest messages again. Counts and pages include only visible messages: human input, displayed structured questions and submitted answers, visible assistant text, and messages received from other agents with their actual sender. Tool calls, results, private reasoning, system instructions, notices, and automatic context are excluded. A record too large for one response appears as a truncated anchor with its serialized length, listed once under continuations with its exact seq and key; recover it whole with record_seq, record_key, record_offset, and the record_cut from the same response, concatenating the returned JSON fragments. The cut freezes the record identity and content, so a later revision cannot change what is recovered. Reading requires an authorized card conversation or a verified standalone conversation of the same Hub, and never changes execution state.',
       {
         session_id: text('Card conversation session ID, as get_card lists it. Reading is authorized for the caller\'s verified Hub only; the identifier is not a grant.', true),
         limit: { type: 'integer', description: 'How many visible messages the page returns. Defaults to ' + DEFAULT_TRANSCRIPT_MESSAGES + ' and is capped at ' + MAX_TRANSCRIPT_MESSAGES + '.' },
@@ -95,13 +96,20 @@ export function conversationReadTools(ports: ConversationTranscriptPorts): ToolD
           // title and description, is recovered by concatenating fragments before parsing.
           const serialized = JSON.stringify(found);
           const offset = Math.min(Math.max(Math.trunc(args.record_offset ?? 0), 0), serialized.length);
-          const end = Math.min(serialized.length, offset + TRANSCRIPT_FRAGMENT_CHARACTERS);
-          return {
-            sessionId,conversation,
+          const response = (end: number) => ({
+            sessionId, conversation,
             record: { seq: found.seq, key: found.key, characters: serialized.length, cut, offset, complete: end === serialized.length },
             text: serialized.slice(offset, end),
             ...(end < serialized.length ? { nextOffset: end } : {}),
-          };
+          });
+          let end = Math.min(serialized.length, offset + TRANSCRIPT_FRAGMENT_CHARACTERS);
+          let result = response(end);
+          while (end - offset > 1 && renderedLength(result) > TRANSCRIPT_RENDER_BUDGET) {
+            end = offset + Math.floor((end - offset) / 2);
+            result = response(end);
+          }
+          invariant(renderedLength(result) <= TRANSCRIPT_RENDER_BUDGET, 'TRANSCRIPT_METADATA_TOO_LARGE', 'Conversation metadata exceeds the result budget.');
+          return result;
         }
         const cursor = args.before === undefined ? undefined : decodeTranscriptCursor(args.before);
         if (args.before !== undefined && cursor === undefined) throw new KanbanError('INVALID_CURSOR', 'The before cursor is malformed; read the newest page again.');
@@ -120,36 +128,33 @@ export function conversationReadTools(ports: ConversationTranscriptPorts): ToolD
         const limit = Math.min(Math.max(Math.trunc(args.limit ?? DEFAULT_TRANSCRIPT_MESSAGES), 1), MAX_TRANSCRIPT_MESSAGES);
         const page = selectTranscriptPage(sessionId, records, { limit, ...(cursor === undefined ? {} : { cursor }) });
         const clipped = clipTranscriptPage(page.records, TRANSCRIPT_RESPONSE_CHARACTERS);
-        let delivered = clipped.records;
-        let continuations = clipped.continuations;
-        const visibleTail = records[records.length - 1];
-        // The complete pretty-printed envelope, not just the records array, must fit the
-        // host's 8 KiB result ceiling; older records leave for the next page, and the
-        // cursor below anchors on the oldest record this response actually carried.
-        const envelope = (messages: typeof delivered, fragments: typeof continuations): number => JSON.stringify({
-          sessionId, conversation, messages, returned: messages.length, continuations: fragments,
-        }, null, 2).length;
-        // Keep the newest record (or its anchor) no matter what: the only visible
-        // message must never become an empty, exhausted page.
-        while (delivered.length > 1 && envelope(delivered, continuations) > TRANSCRIPT_RENDER_BUDGET) {
-          delivered = delivered.slice(1);
-          continuations = continuations.filter(fragment => delivered.some(message => message.seq === fragment.seq && message.key === fragment.key));
+        const visibleTail = records.at(-1);
+        const response = (messages: readonly TranscriptRecord[]) => {
+          const oldest = messages[0];
+          const hasMore = oldest !== undefined && records.some(record =>
+            record.seq < oldest.seq || (record.seq === oldest.seq && record.key.localeCompare(oldest.key) < 0));
+          return {
+            sessionId, conversation, messages, returned: messages.length, hasMore,
+            ...(hasMore && oldest !== undefined && visibleTail !== undefined ? { next: encodeTranscriptCursor({
+              v: 1, sessionId,
+              before: oldest.seq, beforeKey: oldest.key,
+              tail: cursor?.tail ?? visibleTail.seq, tailKey: cursor?.tailKey ?? visibleTail.key,
+              cut: rawCut,
+            }) } : {}),
+            continuations: clipped.continuations.flatMap(fragment =>
+              messages.some(message => message.seq === fragment.seq && message.key === fragment.key)
+                ? [{ ...fragment, cut: rawCut }] : []),
+          };
+        };
+        // Size the actual rendered response, including the cursor and continuation cuts.
+        // A large newest record already has a recoverable stub, so never evict it.
+        let start = 0;
+        let result = response(clipped.records);
+        while (result.messages.length > 1 && renderedLength(result) > TRANSCRIPT_RENDER_BUDGET) {
+          result = response(clipped.records.slice(++start));
         }
-        const next = delivered.length === 0 ? undefined : {
-          v: 1 as const, sessionId,
-          before: delivered[0]!.seq, beforeKey: delivered[0]!.key,
-          tail: cursor?.tail ?? (visibleTail?.seq ?? 0),
-          tailKey: cursor?.tailKey ?? (visibleTail?.key ?? ''),
-          cut: cursor?.cut ?? rawCut,
-        };
-        return {
-          sessionId,conversation,
-          messages: delivered,
-          returned: delivered.length,
-          hasMore: next !== undefined,
-          ...(next === undefined ? {} : { next: encodeTranscriptCursor(next) }),
-          continuations: continuations.map(continuation => ({ ...continuation, cut: cursor?.cut ?? rawCut })),
-        };
+        invariant(renderedLength(result) <= TRANSCRIPT_RENDER_BUDGET, 'TRANSCRIPT_METADATA_TOO_LARGE', 'Conversation metadata exceeds the result budget.');
+        return result;
       },
       true),
   ];

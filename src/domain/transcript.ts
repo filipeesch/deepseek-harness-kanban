@@ -314,13 +314,17 @@ export function clipTranscriptPage(records: readonly TranscriptRecord[], budget:
     page.shift();
     dropped += 1;
   }
-  // A stub for the newest record is small even when its source was enormous.
-  while (size(page) > budget && page.length === 1) {
+  if (page.length === 1 && size(page) > budget && page[0]!.truncated !== true) {
     const only = page[0]!;
-    if (only.text.length > 0) page = [{ ...only, text: only.text.slice(0, 80), truncated: true }];
-    else break;
+    continuations.set(only.seq + ':' + only.key, { ...anchorOf(only), characters: JSON.stringify(only).length });
+    page = [stubOf(only)];
   }
-  return { records: page, continuations: [...continuations.values()], dropped };
+  return {
+    records: page,
+    continuations: [...continuations.values()].filter(fragment =>
+      page.some(record => record.seq === fragment.seq && record.key === fragment.key)),
+    dropped,
+  };
 }
 
 /** The visible record a continuation names by its exact identity, within the cut. */
