@@ -148,7 +148,7 @@ describe('creation recovery', () => {
         if (injected) {
           injected = false;
           const request = args[1] as { path: string };
-          args[5]?.beforeWrite?.();
+          await args[5]?.beforeWrite?.();
           await mkdir(request.path, { recursive: true });
           await writeFile(path.join(request.path, 'partial.txt'), 'x');
           throw new KanbanError('GIT_TIMEOUT', 'The Git operation exceeded its execution deadline.');

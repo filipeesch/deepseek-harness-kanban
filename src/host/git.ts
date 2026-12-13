@@ -69,7 +69,7 @@ export class GitAdapter implements GitPort {
     return this.use(project, sessionIds, repository, found => this.reader.localChanges(found, target, sessionIds));
   }
 
-  create(project: GitProject, request: CreateWorktree, sessionIds: string[], signal?: AbortSignal, repository?: GitRepository, options?: { sourceCommit?: string; beforeWrite?: () => void }): Promise<GitTree> {
+  create(project: GitProject, request: CreateWorktree, sessionIds: string[], signal?: AbortSignal, repository?: GitRepository, options?: { sourceCommit?: string; beforeWrite?: () => void | Promise<void> }): Promise<GitTree> {
     return this.use(project, sessionIds, repository, found => this.writer.create(found, request, sessionIds, signal, options));
   }
 

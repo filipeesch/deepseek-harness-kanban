@@ -2,6 +2,7 @@ import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
 import type { HubState, HubTask } from '../../shared/types.js';
 import type { KanbanApp } from '../app.js';
 import { invariant } from '../../shared/errors.js';
+import { conversationIndex } from '../../domain/conversation-role.js';
 import { UNAVAILABLE_TASK_ACTIVITY, type TaskActivity, type TaskActivityOptions, type TaskActivitySource } from '../../domain/task-activity.js';
 import { compactCard, detailCard, plainCard } from '../card-projection.js';
 import { flag, normal, text } from './support.js';
@@ -103,6 +104,7 @@ export function cardTools(app: KanbanApp, activity: TaskActivitySource = { activ
         board: located.board,
         activity: ownActivity,
         firstExecution: firstExecutionOutcome(task),
+        conversations: conversationIndex(task, located.board.workflow),
         // Each attachment reports the path an agent reads with its own file tools,
         // so a file added after the conversation began is still discoverable.
         attachmentDetails: app.taskAttachmentPaths(task).map(entry => ({

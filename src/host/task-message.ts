@@ -12,10 +12,14 @@ export interface KanbanTaskMessageSource {
   readonly summary: string;
   /** Delivery identity; a repeated identity is never delivered twice. */
   readonly requestId: string;
-  /** Sending task identity, so the recipient can reply with the same tool. */
-  readonly senderTaskId: string;
+  /** Sending task identity, so the recipient can reply with the same tool; absent for a standalone sender. */
+  readonly senderTaskId?: string;
   /** Sending conversation identity. */
   readonly senderSessionId: string;
+  /** Sending origin; absent means a card conversation, which is also the legacy record. */
+  readonly senderKind?: 'card' | 'standalone';
+  /** Sending conversation's agent, when it was a card agent conversation. */
+  readonly senderAgent?: string;
 }
 
 declare module '@deepseek-ai/dsh-llm' {
@@ -33,8 +37,10 @@ export function createTaskMessage(delivery: TaskMessageDelivery): UserMessage {
       form: 'notice',
       summary: boundContextSummary(delivery.summary),
       requestId: delivery.requestId,
-      senderTaskId: delivery.senderTaskId,
+      ...(delivery.senderTaskId === undefined ? {} : { senderTaskId: delivery.senderTaskId }),
       senderSessionId: delivery.senderSessionId,
+      ...(delivery.senderKind === undefined ? {} : { senderKind: delivery.senderKind }),
+      ...(delivery.senderAgent === undefined ? {} : { senderAgent: delivery.senderAgent }),
     },
   });
 }

@@ -128,7 +128,7 @@ including deletion, the plan file tools, and the structured-question tool. The m
 SHALL cover board, card, and project reading, shared notes, task messages, transitions, pause and
 resume, and the structured-question tool. Neither role's allowlist SHALL cover board administration
 or workflow authoring, and neither SHALL include the host's native question tool, so a question to
-the person goes through the structured-question tool. The manager's allowlist SHALL NOT carry the
+the person goes through the structured-question tool. Both roles SHALL expose the read-only conversation tool under its normal authorization checks. This read SHALL NOT alter the planner confinement or expand the manager write surface. The manager's allowlist SHALL NOT carry the
 plan file tools.
 
 The planner SHALL hold card deletion, because the role that agrees a project card breakdown is
@@ -168,6 +168,12 @@ manager writes nothing on cards.
 - **WHEN** either role's allowlist is read
 - **THEN** it contains the structured-question tool
 - **AND** it does not contain the host's native question tool
+
+#### Scenario: Diagnose a handoff without waking the executor
+
+- **WHEN** a Manager uses the allowed tools to find and read an authorized executor conversation
+- **THEN** the Manager receives the visible history page without messaging or waking that conversation
+- **AND** card, requirement, and workflow writes remain unavailable to the Manager
 
 ### Requirement: Each role ships its own skill
 

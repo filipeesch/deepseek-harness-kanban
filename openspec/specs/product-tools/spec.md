@@ -296,7 +296,7 @@ Tool editing SHALL allow title and description changes at any stage, including f
 
 ### Requirement: Availability outside task-bound chats
 
-Board and task read tools SHALL be available in task conversations and ordinary DSH chats. Creating or editing a task SHALL NOT require the calling chat to be associated with a task card. Board administration writes SHALL be available only in an ordinary DSH chat that is not owned by a task; a session owned by a task, including a subagent descendant of a task conversation, SHALL be rejected without changing board state. Board-scoped tools SHALL require an explicitly discovered board identifier in an ordinary DSH chat and SHALL resolve it from the task in a task conversation for reads. `create_card` SHALL require it explicitly in both conversation kinds. Deleting a task through `delete_card` SHALL be available in both, and SHALL resolve its Hub scope from the task in a task conversation and from an explicit Hub identifier otherwise. Team file tools SHALL be available in task conversations and ordinary DSH chats alike, SHALL resolve the Hub from the task in a task conversation, and SHALL NOT require a board identifier or a task identifier. `send_task_message` SHALL be available only inside a conversation associated with a task. An ordinary DSH chat, a session that no task owns, and a subagent descendant of a task conversation SHALL be rejected with an actionable error without delivering anything.
+Board and task read tools SHALL be available in task conversations and ordinary DSH chats. Creating or editing a task SHALL NOT require the calling chat to be associated with a task card. Board administration writes SHALL be available only in an ordinary DSH chat that is not owned by a task; a session owned by a task, including a subagent descendant of a task conversation, SHALL be rejected without changing board state. Board-scoped tools SHALL require an explicitly discovered board identifier in an ordinary DSH chat and SHALL resolve it from the task in a task conversation for reads. `create_card` SHALL require it explicitly in both conversation kinds. Deleting a task through `delete_card` SHALL be available in both, and SHALL resolve its Hub scope from the task in a task conversation and from an explicit Hub identifier otherwise. Team file tools SHALL be available in task conversations and ordinary DSH chats alike, SHALL resolve the Hub from the task in a task conversation, and SHALL NOT require a board identifier or a task identifier. `read_conversation` SHALL be available to authorized agents in task conversations and ordinary DSH chats. `send_task_message` SHALL support a task conversation or an authorized standalone DSH chat, under the addressing and access constraints in the task messages contract.
 
 #### Scenario: Use board tools from an ordinary DSH chat
 
@@ -340,9 +340,13 @@ Board and task read tools SHALL be available in task conversations and ordinary 
 
 #### Scenario: Reject a cross-card message outside a task conversation
 
-- **WHEN** an agent invokes `send_task_message` from an ordinary DSH chat or from a session that no task owns
-- **THEN** the tool rejects the request with an actionable error
-- **AND** nothing is delivered
+- **WHEN** an agent outside a task conversation invokes `send_task_message` without standalone authorization for the target
+- **THEN** the tool refuses the request and delivers nothing
+
+#### Scenario: Address a task from an authorized standalone chat
+
+- **WHEN** an authorized standalone DSH agent invokes `send_task_message` with an explicit target task
+- **THEN** the tool addresses the task without requiring a sending card
 
 #### Scenario: Reject a cross-card message from a subagent descendant
 
@@ -1052,7 +1056,7 @@ Neither tool SHALL change the task's recorded transition, and clearing a recorde
 
 ### Requirement: Compact and detailed card read payloads
 
-The plugin SHALL distinguish two card read payloads. `list_cards` and `get_cards` SHALL return the compact payload, which carries the task's identity, board, project, stage, position, auto mode, pending transition, recorded transition, instruction marker, worktree summary, activity, and a concise coordination hold when applicable, and SHALL NOT carry the task description and SHALL NOT carry the task's attachments. `get_card` SHALL return the detailed payload, which carries the compact fields plus the task description, the task's attachments, the project record, the board and Hub identity, and coordination plan membership and entry-gate status when applicable.
+The plugin SHALL distinguish two card read payloads. `list_cards` and `get_cards` SHALL return the compact payload, which carries the task's identity, board, project, stage, position, auto mode, pending transition, recorded transition, instruction marker, worktree summary, activity, and a concise coordination hold when applicable, and SHALL NOT carry the task description and SHALL NOT carry the task's attachments. `get_card` SHALL return the detailed payload, which carries the compact fields plus the task description, the task's attachments, the project record, the board and Hub identity, and coordination plan membership and entry-gate status when applicable. The detailed payload SHALL list its conversations by session ID with agent, open or closed state, and current stage ownership; existing session ID and closed-session fields SHALL remain available. The tool description SHALL identify the index and direct the caller to the separately authorized transcript read. A card read SHALL NOT fetch or include message bodies.
 
 Each reported attachment SHALL carry its display name, its exact byte length, and a path the agent can read with its own file tools. Reporting the attachments in the detailed payload is what lets an agent discover a file added to the task after its conversation began.
 
@@ -1089,6 +1093,12 @@ Removing the description from the compact payload SHALL NOT remove it from the t
 - **WHEN** the user adds an attachment after the task's conversation began and an agent then reads the task in detail
 - **THEN** that attachment is reported with its display name, byte length, and readable path
 
+#### Scenario: Discover the executor conversation without fetching its history
+
+- **WHEN** an agent uses `get_card` on a card with a stage owner, an unrelated side conversation, and a closed conversation
+- **THEN** the current responsible session, side session, and closed session are distinguishable in the index
+- **AND** the existing session fields remain available and no message body is fetched
+
 ### Requirement: Batch card read
 
 The plugin SHALL expose `get_cards`, which accepts a collection of task identifiers and returns the compact payload for each card that exists, preserving the requested order and omitting duplicates. Identifiers that name no task SHALL be reported in a separate missing-identifier list, and the cards that exist SHALL still be returned. An empty collection SHALL be rejected with an actionable problem, and a call SHALL be bounded by a limit that reports truncation explicitly.
@@ -1121,7 +1131,7 @@ Every card read payload SHALL report the task's activity, aggregated over the ta
 
 Activity SHALL NOT be persisted in the Hub, SHALL NOT be written by a read, and SHALL NOT change a task. When the native facts cannot be read, the payload SHALL report the activity as unavailable and SHALL NOT fail the read and SHALL NOT report the task as idle.
 
-A card listing SHALL NOT wait for a native read that has not resolved yet: a listed task whose facts are not yet resolved SHALL report its activity as unavailable. A single-card read and the cross-card delivery result SHALL perform the durable read, so their activity reflects a read made for that call.
+A card listing SHALL NOT wait for a native read that has not resolved yet: a listed task whose facts are not yet resolved SHALL report its activity as unavailable. A single-card read SHALL use native activity facts without fetching message bodies. When those facts cannot be obtained without reading bodies, it SHALL indicate unavailable activity. The cross-card delivery result SHALL still perform the durable read, so its activity reflects a read made for that call.
 
 #### Scenario: Report a running task
 

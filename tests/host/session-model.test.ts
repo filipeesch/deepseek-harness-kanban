@@ -66,6 +66,24 @@ function harness(options: HarnessOptions = {}) {
 }
 
 describe('session model port', () => {
+  it('refuses selection when access is revoked during agent resolution', async () => {
+    const f = harness();
+    let allowed = true;
+    const resolve = f.ctx.sessionController.resolveAgent.bind(f.ctx.sessionController);
+    f.ctx.sessionController.resolveAgent = async id => {
+      const target = await resolve(id);
+      allowed = false;
+      return target;
+    };
+    const revoked = new Error('Permission revoked');
+    await expect(createSessionModelPort(f.ctx).apply('session', { provider: 'deepseek', model: 'reason' }, async () => {
+      if (!allowed) throw revoked;
+    })).rejects.toBe(revoked);
+    expect(f.resolvedCalls).toEqual([{ sessionId: 'session' }]);
+    expect(f.selects).toEqual([]);
+    expect(f.defaultWrites).toEqual([]);
+  });
+
   it('installs the selection on the conversation Agent without any default write', async () => {
     const harnessed = harness();
     const port = createSessionModelPort(harnessed.ctx);

@@ -10,22 +10,118 @@
       {
         "type": "text-delta",
         "index": 0,
-        "text": "Propose instruction received."
+        "text": "The visible answer."
       },
       {
         "type": "block-end",
         "index": 0,
         "block": {
           "type": "text",
-          "text": "Propose instruction received."
+          "text": "The visible answer."
+        }
+      },
+      {
+        "type": "block-start",
+        "index": 1,
+        "blockType": "tool-call"
+      },
+      {
+        "type": "tool-call-delta",
+        "index": 1,
+        "id": "barrier-call-1",
+        "name": "e2e-barrier",
+        "argumentsDelta": "{}"
+      },
+      {
+        "type": "block-end",
+        "index": 1,
+        "block": {
+          "type": "tool-call",
+          "id": "barrier-call-1",
+          "name": "e2e-barrier",
+          "arguments": "{}"
         }
       },
       {
         "type": "usage",
         "usage": {
           "inputTokens": 64,
-          "outputTokens": 4,
-          "totalTokens": 68
+          "outputTokens": 8,
+          "totalTokens": 72
+        }
+      },
+      {
+        "type": "finish",
+        "reason": {
+          "kind": "tool-calls"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "chunks",
+    "chunks": [
+      {
+        "type": "block-start",
+        "index": 0,
+        "blockType": "text"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "The visible follow-up."
+      },
+      {
+        "type": "block-end",
+        "index": 0,
+        "block": {
+          "type": "text",
+          "text": "The visible follow-up."
+        }
+      },
+      {
+        "type": "usage",
+        "usage": {
+          "inputTokens": 64,
+          "outputTokens": 8,
+          "totalTokens": 72
+        }
+      },
+      {
+        "type": "finish",
+        "reason": {
+          "kind": "stop"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "chunks",
+    "chunks": [
+      {
+        "type": "block-start",
+        "index": 0,
+        "blockType": "text"
+      },
+      {
+        "type": "text-delta",
+        "index": 0,
+        "text": "A second visible answer."
+      },
+      {
+        "type": "block-end",
+        "index": 0,
+        "block": {
+          "type": "text",
+          "text": "A second visible answer."
+        }
+      },
+      {
+        "type": "usage",
+        "usage": {
+          "inputTokens": 64,
+          "outputTokens": 8,
+          "totalTokens": 72
         }
       },
       {

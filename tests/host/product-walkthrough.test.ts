@@ -9,6 +9,7 @@ import { GitAdapter } from '../../src/host/git.js';
 import { productToolDefinitions } from '../../src/host/tools.js';
 import { createHostProjectProbe } from '../../src/host/project-probe.js';
 import { KanbanError } from '../../src/shared/errors.js';
+import { conversationIndex } from '../../src/domain/conversation-role.js';
 import type { CommandResult } from '../../src/shared/ports.js';
 import type { GitProject, Project } from '../../src/shared/types.js';
 import { MemoryHubStorage, taskWithConversation, TestSessions } from './helpers.js';
@@ -144,9 +145,14 @@ function compactCardOf<T extends { history?: unknown; scripted?: unknown; firstS
 }
 
 /** A detail card payload: the compact fields plus the description, context, and relations. */
-function detailCardOf<T extends { history?: unknown; scripted?: unknown; firstStart?: { status: 'pending' | 'dispatched' | 'failed'; error?: unknown; sessionId?: string }; description: string; boardId: string; sessionIds: string[]; closedSessionIds: string[] }>(task: T, hubId: string, project: unknown, hubName: string) {
-  const firstExecution = task.firstStart === undefined ? { status: 'not-applicable' } : { status: task.firstStart.status, ...(task.firstStart.error === undefined ? {} : { error: task.firstStart.error }), ...(task.firstStart.sessionId === undefined ? {} : { sessionId: task.firstStart.sessionId }) };
-  return { ...compactCardOf(task, hubId), activity: IDLE_ACTIVITY, description: task.description, project, board: { id: task.boardId, name: 'Kanban' }, hub: { id: hubId, name: hubName }, firstExecution, attachments: [], entryGates: [] };
+function detailCardOf<T extends { history?: unknown; scripted?: unknown; firstStart?: { status: 'pending' | 'dispatched' | 'failed'; error?: unknown; sessionId?: string }; description: string; boardId: string; columnId: string; sessionIds: string[]; closedSessionIds: string[]; sessionRoles?: Record<string, { agent: string }>; stageEntry?: { id: string; columnId: string; stageIdentity: string; enteredAt: string } }>(task: T, hubId: string, project: unknown, hubName: string, workflow: { columns: Array<{ id: string; name: string; agent?: string }> }) {
+  const { history: _history, scripted: _ledger, firstStart: _firstStart, ...rest } = task;
+  const firstExecution = _firstStart === undefined ? { status: 'not-applicable' } : { status: _firstStart.status, ...(_firstStart.error === undefined ? {} : { error: _firstStart.error }), ...(_firstStart.sessionId === undefined ? {} : { sessionId: _firstStart.sessionId }) };
+  const open = task.sessionIds.filter(id => !task.closedSessionIds.includes(id));
+  // A detailed card read never fetches message bodies, so an unresolved conversation
+  // reports its activity as unavailable instead of presenting an idle task.
+  const activity = open.length === 0 ? IDLE_ACTIVITY : { ...IDLE_ACTIVITY, available: false };
+  return { ...rest, hubId, activity, conversations: conversationIndex(task, workflow), firstExecution, relations: [], attachments: [], entryGates: [], project, board: { id: task.boardId, name: 'Kanban' }, hub: { id: hubId, name: hubName } };
 }
 
 async function addSharedNote(f: Awaited<ReturnType<typeof setup>>, task: { id: string; a: string; b: string }) {
@@ -306,7 +312,7 @@ describe('bounded integrated product walkthrough', () => {
     expect(await f.tool('list_cards', { project_id: 'root-project', limit: 1 }, a.b)).toEqual([compactCardOf(b, hubId)]);
     expect(await f.tool('list_cards', { query: 'does not match', limit: 1 })).toEqual([]);
     expect(await f.tool('list_cards', {})).toHaveLength(2); expect(await f.tool('list_cards', { limit: 1 })).toHaveLength(1);
-    expect(await f.tool('get_card', { task_id: a.id })).toEqual(detailCardOf(f.app.store.requireTask(a.id), hubId, f.app.store.requireProject(f.project.id), 'My Hub'));
+    expect(await f.tool('get_card', { task_id: a.id })).toEqual(detailCardOf(f.app.store.requireTask(a.id), hubId, f.app.store.requireProject(f.project.id), 'My Hub', f.app.locator.byTask(a.id)!.board.workflow));
     expect(await f.tool('get_card', { task_id: a.id }, a.b)).toEqual(await f.tool('get_card', { task_id: a.id }));
     expect(await f.tool('list_notes', { task_id: a.id })).toEqual([note]);
     expect(await f.tool('list_notes', {}, b.sessionIds[0]!)).toEqual([]);

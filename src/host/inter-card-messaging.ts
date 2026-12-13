@@ -6,6 +6,8 @@ import type { TaskMessageDeliveryPort } from '../shared/ports.js';
 import {
   buildSameTaskMessageSummary,
   buildSameTaskMessageText,
+  buildStandaloneMessageSummary,
+  buildStandaloneMessageText,
   buildTaskMessageSummary,
   buildTaskMessageText,
   taskMessageIdentity,
@@ -22,19 +24,30 @@ export interface InterCardMessagingDeps {
   locateBySession(sessionId: string): LocatedTask | undefined;
   locate(taskId: string): LocatedTask | undefined;
   /** Prepare a target task's main conversation, creating a worktree when the rules require one. */
-  prepare(taskId: string): Promise<TaskMessagePreparation>;
+  prepare(taskId: string, admit?: () => Promise<void>): Promise<TaskMessagePreparation>;
+  /** Find a prior admission in the target's retained native conversations, including closed ones. */
+  recordedDelivery?(sessionIds: readonly string[], requestId: string): Promise<string | undefined>;
   /** Write one message held for a later stage of the sending task. */
   hold(taskId: string, message: HeldMessageWrite): Promise<void>;
   /** The sending task's agent conversation, created with its preset and model when missing. */
-  agentConversation(taskId: string, agent: string): Promise<string>;
+  agentConversation(taskId: string, agent: string, admit?: () => Promise<void>): Promise<string>;
+  /** Specialist preparation with the resource receipt, when composed by the host. */
+  prepareAgent?(taskId: string, agent: string, admit?: () => Promise<void>): Promise<TaskMessagePreparation>;
+  /** The open conversation the addressed specialist would run now; the exact final recipient. */
+  currentAgentConversation?(taskId: string, agent: string): string | undefined;
   delivery: TaskMessageDeliveryPort;
   /** The target's activity at delivery; absent reports it as unavailable. */
   activity?(task: TaskActivityScope): Promise<TaskActivity>;
 }
 
 export interface SendTaskMessageInput {
-  /** The calling native conversation; it must belong to a task. */
+  /** The calling native conversation: a task conversation, or a verified standalone one. */
   readonly senderSessionId: string;
+  /**
+   * The verified Hub of a standalone caller, absent when the caller is a task
+   * conversation. Its presence is a host assertion, never a model-supplied value.
+   */
+  readonly standalone?: { readonly hubId: string; readonly hubName: string };
   /** The target task; omitted means the sending task. */
   readonly targetTaskId?: string;
   /** An agent of the target task; a reply to a specialist addresses it across tasks too. */
@@ -44,6 +57,15 @@ export interface SendTaskMessageInput {
   readonly body: string;
   /** The model tool call identity, which makes delivery idempotent across retries. */
   readonly callId: string;
+  /**
+   * A host-owned final authorization check, run after preparation and immediately
+   * before delivery. A false answer refuses without steering or delivering.
+   */
+  readonly reauthorize?: () => Promise<boolean>;
+  /** Recheck the calling scope's live tool permission without yielding. */
+  readonly assertToolAccess?: () => void;
+  /** Verify mutable workspace and Hub affiliation at the synchronous delivery boundary. */
+  readonly assertAffiliation?: () => void;
 }
 
 /**
@@ -53,11 +75,20 @@ export interface SendTaskMessageInput {
  * address an agent conversation or a stage the host holds until the task enters it.
  */
 export class InterCardMessaging {
+  private readonly standaloneFlights = new Map<string, Promise<TaskMessageResult>>();
+  private readonly standaloneReceipts = new Map<string, TaskMessageResult>();
+
   constructor(private readonly deps: InterCardMessagingDeps) {}
 
+  /** The exact open specialist conversation selection would use now, not any stored role. */
+  private currentAgentRecipient(taskId: string, agentId: string): string | undefined {
+    const located = this.deps.locate(taskId);
+    if (located === undefined || agentFor(located.board.workflow, agentId) === undefined) return undefined;
+    if (this.deps.currentAgentConversation !== undefined) return this.deps.currentAgentConversation(taskId, agentId);
+    return located.task.sessionIds.find(id => !located.task.closedSessionIds.includes(id) && located.task.sessionRoles?.[id]?.agent === agentId);
+  }
+
   async send(input: SendTaskMessageInput): Promise<TaskMessageResult> {
-    const sender = this.deps.locateBySession(input.senderSessionId);
-    invariant(sender, 'MISSING_TASK_CONTEXT', 'Task messages are available only inside a task conversation.');
     // Omitting the target is the one documented way to address the sending task; a
     // blank identifier is a mistake, and reading it as that omission would deliver to
     // the conversation the caller was trying to address beyond.
@@ -65,6 +96,19 @@ export class InterCardMessaging {
       'A task ID cannot be blank. Omit task_id to address the sending task.');
     const body = input.body.trim();
     invariant(body.length > 0, 'EMPTY_MESSAGE', 'A task message requires a non-empty body.');
+    const sender = this.deps.locateBySession(input.senderSessionId);
+    // A standalone chat has no sending card: it addresses an explicit task under the
+    // host-verified Hub the tool layer resolved, and never invents a sender.
+    if (sender === undefined) {
+      invariant(input.standalone !== undefined, 'MISSING_TASK_CONTEXT', 'Task messages are available only inside a task conversation or an authorized standalone DSH chat.');
+      const identity = taskMessageIdentity(input.senderSessionId, input.callId);
+      const active = this.standaloneFlights.get(identity);
+      if (active !== undefined) return active;
+      const run = this.sendStandalone(input, input.standalone, body, identity);
+      this.standaloneFlights.set(identity, run);
+      try { return await run; }
+      finally { this.standaloneFlights.delete(identity); }
+    }
     const sameTask = input.targetTaskId === undefined || input.targetTaskId === sender.task.id;
     if (sameTask) return this.sendWithinTask(sender, input, body);
 
@@ -89,16 +133,35 @@ export class InterCardMessaging {
     }, body);
     const summary = buildTaskMessageSummary(sender.task.title);
     const requestId = taskMessageIdentity(input.senderSessionId, input.callId);
-    const delivery: TaskMessageDelivery = { requestId, senderSessionId: input.senderSessionId, senderTaskId: sender.task.id, text, summary };
+    // The authoritative guards run inside the native delivery seam, after its own
+    // resolve/dedupe awaits: the sender still owns its card, the target is still in the
+    // same Hub, and the addressed conversation is still the open exact recipient.
+    const verify = async (): Promise<void> => {
+      const still = this.deps.locateBySession(input.senderSessionId);
+      invariant(still !== undefined && still.task.id === sender.task.id && still.hubId === sender.hubId,
+        'CONVERSATION_ACCESS_DENIED', 'The sending conversation lost its task before delivery; nothing was sent.');
+    };
+    const assertCurrent = (): void => {
+      const currentTask = this.deps.locate(target.task.id);
+      invariant(currentTask !== undefined && currentTask.hubId === sender.hubId,
+        'CONVERSATION_ACCESS_DENIED', 'The target task left the Hub before delivery; nothing was sent.');
+      invariant(currentTask.task.sessionIds.includes(sessionId) && !currentTask.task.closedSessionIds.includes(sessionId),
+        'CONVERSATION_ACCESS_DENIED', 'The addressed conversation is no longer open in the target task; nothing was sent.');
+      const stillRecipient = targetAgentId === undefined
+        ? mainConversationId(currentTask.task) === sessionId
+        : this.currentAgentRecipient(target.task.id, targetAgentId) === sessionId;
+      invariant(stillRecipient, 'CONVERSATION_ACCESS_DENIED', 'The target recipient changed before delivery; nothing was sent.');
+    };
+    const delivery: TaskMessageDelivery = { requestId, senderSessionId: input.senderSessionId, senderTaskId: sender.task.id, senderKind: 'card', ...(senderAgentId === undefined ? {} : { senderAgent: senderAgentId }), text, summary, verify, assertCurrent };
 
     // Prepare the addressed conversation of the target task, then re-read the target
     // so the receipt reports the conversation and stage it actually reached.
     const prepared = targetAgentId === undefined
       ? (mainConversationId(target.task) === undefined ? await this.deps.prepare(target.task.id) : undefined)
-      : undefined;
+      : await this.deps.prepareAgent?.(target.task.id, targetAgentId);
     const sessionId = targetAgentId === undefined
       ? mainConversationId(this.deps.locate(target.task.id)!.task) ?? prepared!.sessionId
-      : await this.deps.agentConversation(target.task.id, targetAgentId);
+      : prepared?.sessionId ?? await this.deps.agentConversation(target.task.id, targetAgentId);
     const current = this.deps.locate(target.task.id);
     invariant(current, 'TASK_NOT_FOUND', 'The target task no longer exists.');
     await this.deps.delivery.deliver(sessionId, delivery);
@@ -108,6 +171,89 @@ export class InterCardMessaging {
       requestId,
       senderTaskId: sender.task.id,
       target: { taskId: current.task.id, title: current.task.title, sessionId, columnId: current.task.columnId, activity: deliveredActivity },
+      createdConversation: prepared?.createdConversation === true && prepared.sessionId === sessionId,
+      ...(prepared?.createdWorktree === undefined ? {} : { createdWorktree: prepared.createdWorktree }),
+    };
+  }
+
+  /** A message from a verified standalone chat: explicit target, same Hub, no stage address. */
+  private async sendStandalone(
+    input: SendTaskMessageInput,
+    standalone: { readonly hubId: string; readonly hubName: string },
+    body: string,
+    requestId: string,
+  ): Promise<TaskMessageResult> {
+    invariant(input.targetTaskId !== undefined, 'STANDALONE_TARGET_REQUIRED', 'A standalone DSH chat must name an explicit target task; omitting it addresses a sending task that this chat does not have.');
+    invariant(input.deliverAt === undefined, 'STANDALONE_STAGE_ADDRESS', 'A standalone DSH chat cannot hold a message for a later stage; that address belongs to the sending task.');
+    const target = this.deps.locate(input.targetTaskId);
+    invariant(target, 'TASK_NOT_FOUND', 'The target task does not exist.');
+    invariant(target.hubId === standalone.hubId, 'CROSS_HUB_MESSAGE', 'A task message must target a task in the same Hub.');
+    const targetAgent = input.agent === undefined ? undefined : agentFor(target.board.workflow, input.agent);
+    invariant(input.agent === undefined || targetAgent !== undefined, 'AGENT_NOT_FOUND', 'The target workflow does not declare that agent.');
+    const targetAgentId = targetAgent === undefined || targetAgent.id === MAIN_AGENT_ID ? undefined : targetAgent.id;
+    const text = buildStandaloneMessageText({ hubName: standalone.hubName, sessionId: input.senderSessionId }, body);
+    const summary = buildStandaloneMessageSummary();
+    const checkAuthority = async (): Promise<void> => {
+      if (input.reauthorize !== undefined) {
+        invariant(await input.reauthorize(), 'CONVERSATION_ACCESS_DENIED', 'The caller is no longer authorized for this target; nothing was sent.');
+      }
+      input.assertToolAccess?.();
+      input.assertAffiliation?.();
+      invariant(this.deps.locateBySession(input.senderSessionId) === undefined && this.deps.locate(target.task.id)?.hubId === standalone.hubId,
+        'CONVERSATION_ACCESS_DENIED', 'The sender or target scope changed; nothing was sent.');
+    };
+    await checkAuthority();
+    const receipt = this.standaloneReceipts.get(requestId);
+    if (receipt !== undefined) {
+      invariant(receipt.target.taskId === target.task.id, 'MESSAGE_IDENTITY_CONFLICT', 'This call already addressed a different task.');
+      const { createdWorktree: _createdWorktree, ...previousReceipt } = receipt;
+      return { ...previousReceipt, createdConversation: false };
+    }
+    const previous = await this.deps.recordedDelivery?.(target.task.sessionIds, requestId);
+    if (previous !== undefined) {
+      await checkAuthority();
+      return this.standaloneResult(target, previous, requestId);
+    }
+    // Authorize each preparation effect independently. An already authorized native
+    // operation may finish after revocation, but it never grants authority for the
+    // next effect, including the final steer after native resolution and dedupe.
+    const admit = checkAuthority;
+    const verify = checkAuthority;
+    const assertCurrent = (sessionId: string): void => {
+      input.assertToolAccess?.();
+      input.assertAffiliation?.();
+      invariant(this.deps.locateBySession(input.senderSessionId) === undefined,
+        'CONVERSATION_ACCESS_DENIED', 'The sender no longer belongs to a standalone chat; nothing was sent.');
+      const live = this.deps.locate(target.task.id);
+      invariant(live !== undefined && live.hubId === standalone.hubId, 'CONVERSATION_ACCESS_DENIED', 'The target task left the Hub before delivery; nothing was sent.');
+      invariant(live.task.sessionIds.includes(sessionId) && !live.task.closedSessionIds.includes(sessionId), 'CONVERSATION_ACCESS_DENIED', 'The addressed conversation is no longer open in the target task; nothing was sent.');
+      const recipient = targetAgentId === undefined
+        ? mainConversationId(live.task) === sessionId
+        : this.currentAgentRecipient(target.task.id, targetAgentId) === sessionId;
+      invariant(recipient, 'CONVERSATION_ACCESS_DENIED', 'The target recipient changed before delivery; nothing was sent.');
+    };
+    const prepared = targetAgentId === undefined
+      ? (mainConversationId(target.task) === undefined ? await this.deps.prepare(target.task.id, admit) : undefined)
+      : await this.deps.prepareAgent?.(target.task.id, targetAgentId, admit);
+    const sessionId = targetAgentId === undefined
+      ? mainConversationId(this.deps.locate(target.task.id)?.task ?? target.task) ?? prepared?.sessionId
+      : prepared?.sessionId ?? await this.deps.agentConversation(target.task.id, targetAgentId, admit);
+    invariant(sessionId, 'CONVERSATION_UNAVAILABLE', 'The target conversation is no longer available.');
+    const delivery: TaskMessageDelivery = { requestId, senderSessionId: input.senderSessionId, senderKind: 'standalone', text, summary, verify, assertCurrent: () => assertCurrent(sessionId) };
+    const current = this.deps.locate(target.task.id);
+    invariant(current, 'TASK_NOT_FOUND', 'The target task no longer exists.');
+    await this.deps.delivery.deliver(sessionId, delivery);
+    const result = await this.standaloneResult(current, sessionId, requestId, prepared);
+    this.standaloneReceipts.set(requestId, result);
+    if (this.standaloneReceipts.size > 1024) this.standaloneReceipts.delete(this.standaloneReceipts.keys().next().value!);
+    return result;
+  }
+
+  private async standaloneResult(current: LocatedTask, sessionId: string, requestId: string, prepared?: TaskMessagePreparation): Promise<TaskMessageResult> {
+    return {
+      delivered: true,
+      requestId,
+      target: { taskId: current.task.id, title: current.task.title, sessionId, columnId: current.task.columnId, activity: await this.activityOf(current.task) },
       createdConversation: prepared?.createdConversation === true && prepared.sessionId === sessionId,
       ...(prepared?.createdWorktree === undefined ? {} : { createdWorktree: prepared.createdWorktree }),
     };
@@ -147,15 +293,15 @@ export class InterCardMessaging {
     }
     // A message to the main conversation creates it through the same preparation as
     // any other message, so the receipt reports the conversation and worktree it made.
-    const prepared = targetAgent === undefined && mainConversationId(sender.task) === undefined
-      ? await this.deps.prepare(sender.task.id)
-      : undefined;
+    const prepared = targetAgent === undefined
+      ? (mainConversationId(sender.task) === undefined ? await this.deps.prepare(sender.task.id) : undefined)
+      : await this.deps.prepareAgent?.(sender.task.id, targetAgent);
     const sessionId = targetAgent === undefined
       ? mainConversationId(this.deps.locate(sender.task.id)!.task) ?? prepared!.sessionId
-      : await this.deps.agentConversation(sender.task.id, targetAgent);
+      : prepared?.sessionId ?? await this.deps.agentConversation(sender.task.id, targetAgent);
     const current = this.deps.locate(sender.task.id);
     invariant(current, 'TASK_NOT_FOUND', 'The task no longer exists.');
-    const delivery: TaskMessageDelivery = { requestId, senderSessionId: input.senderSessionId, senderTaskId: sender.task.id, text, summary };
+    const delivery: TaskMessageDelivery = { requestId, senderSessionId: input.senderSessionId, senderTaskId: sender.task.id, senderKind: 'card', ...(senderAgentId === undefined ? {} : { senderAgent: senderAgentId }), text, summary };
     await this.deps.delivery.deliver(sessionId, delivery);
     const activity = await this.activityOf(current.task);
     return {

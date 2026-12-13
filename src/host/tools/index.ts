@@ -13,7 +13,8 @@ import { questionTools } from './questions.js';
 import { transitionTools } from './transitions.js';
 import { autoModeTools } from './auto-mode.js';
 import { teamFileTools } from './team-files.js';
-import { messageTools } from './messages.js';
+import { messageTools, type StandaloneMessageAccess } from './messages.js';
+import { conversationReadTools, type ConversationTranscriptPorts } from './conversation.js';
 import { authoringTools } from './authoring.js';
 import { agentTools } from './agents.js';
 import { batchTools } from './batch.js';
@@ -44,6 +45,10 @@ export interface ProductToolExtras {
  readonly coordinationPlans?:CoordinationPlans;
  /** Read the directory a conversation was created in; the plan authority anchors there. */
  readonly sessionOrigin?:(session:unknown)=>string|undefined;
+ /** The authorized passive transcript read; absent withholds the tool from every agent. */
+ readonly conversations?:ConversationTranscriptPorts;
+ /** The verified standalone send path; absent keeps messaging inside task conversations. */
+ readonly standaloneMessages?:StandaloneMessageAccess;
  /** Read a session parent, so a delegated child resolves the task that owns it. */
  readonly sessionParent?:(session:unknown)=>string|undefined;
  /** Whether a session runs on the project planner preset; absent refuses planner-only intents. */
@@ -67,7 +72,8 @@ export function productToolDefinitions(app:KanbanApp,boards:BoardAdministration=
   ...transitionTools(app),
   ...autoModeTools(app),
   ...teamFileTools(app),
-  ...(messaging===undefined?[]:messageTools(messaging)),
+  ...(extras.conversations===undefined?[]:conversationReadTools(extras.conversations)),
+  ...(messaging===undefined?[]:messageTools(messaging,extras.standaloneMessages)),
   ...(extras.plans===undefined?[]:planTools({source:app,plans:extras.plans,origin:extras.sessionOrigin??(()=>undefined),parentOf:extras.sessionParent??(()=>undefined)})),
   ...(extras.coordinationPlans===undefined?[]:coordinationPlanTools({coordinationPlans:extras.coordinationPlans})),
   // A replacement is accepted only for a page whose round is waiting for the agent to

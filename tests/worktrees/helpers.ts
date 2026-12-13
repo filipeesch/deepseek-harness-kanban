@@ -50,9 +50,10 @@ export class LocalExecutor implements GitExecutor {
   fail: ((args: string[]) => CommandResult | undefined) | undefined;
   /** A hold the test can release or abort, used to observe cancellation. */
   gate: ((args: string[], signal?: AbortSignal) => Promise<void>) | undefined;
-  async run(project: GitProject, args: string[], _ids: string[], signal?: AbortSignal, write = false, deadline?: string): Promise<CommandResult> {
+  async run(project: GitProject, args: string[], _ids: string[], signal?: AbortSignal, write = false, deadline?: string, admit?: () => void | Promise<void>): Promise<CommandResult> {
     this.calls.push([...args]); this.writes.push(write); this.deadlines.push(deadline);
     await this.gate?.(args, signal);
+    await admit?.();
     return this.fail?.(args) ?? git(project.gitRootPath, args, signal);
   }
   async assertPolicy(_project: GitProject, paths: string[], ids: string[], write: boolean): Promise<void> {
@@ -67,8 +68,8 @@ export class MemoryStore {
   constructor(public state: HubState) {}
   worktreeBasePath(): string | undefined { return this.basePath; }
   snapshot(): HubState { return structuredClone(this.state); }
-  transact(change: (draft: HubState) => void): Promise<void> {
-    const result = this.chain.then(() => { const next = this.snapshot(); change(next); next.revision++; this.state = next; });
+  transact(change: (draft: HubState) => void | Promise<void>): Promise<void> {
+    const result = this.chain.then(async () => { const next = this.snapshot(); await change(next); next.revision++; this.state = next; });
     this.chain = result.catch(() => {});
     return result;
   }
@@ -80,9 +81,12 @@ export class MemoryStore {
     if (!project) throw new KanbanError('PROJECT_NOT_FOUND', 'The task project does not exist.');
     return { hubId: state.id, hub: state, task, project };
   }
-  transactTask<T>(taskId: string, change: (draft: HubState) => T): Promise<T> {
+  transactTask<T>(_taskId: string, change: (draft: HubState) => T | Promise<T>, beforeCommit?: () => void): Promise<T> {
     let value!: T;
-    return this.transact(draft => { value = change(draft); }).then(() => value);
+    return this.transact(async draft => {
+      value = await change(draft);
+      beforeCommit?.();
+    }).then(() => value);
   }
   allTasks() { return this.snapshot().tasks; }
   worktreeBindings() {

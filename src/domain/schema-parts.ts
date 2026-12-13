@@ -258,6 +258,7 @@ export const baseTask = z.strictObject({
   worktreeWorkspaceId: id.optional(), worktreeWorkspaceOwned: z.boolean().optional(),
   operation: operation.nullable(), pendingTransition: pendingTransition.optional(),
   instructionPending: z.strictObject({ columnId: id, enteredAt: z.number().finite(), hold: z.strictObject({ code: z.literal('agent-preset-unavailable'), agent: id, preset: nonempty.optional() }).optional() }).optional(),
+  instructionUpdate: z.strictObject({ entryId: id, columnId: id, boardId: id, version: revision, instruction: z.string().nullable() }).optional(),
   firstStart: z.strictObject({ columnId: id, enteredAt: z.number().finite(), instruction: nonempty, deliveryId: id, status: z.enum(['pending', 'dispatched', 'failed']), sessionId: id.optional(), error: problem.optional(), at: timestamp }).optional(),
   deferredFirstStart: z.strictObject({ planId: id, mode: z.enum(['agent', 'scripted']).optional(), columnId: id, enteredAt: z.number().finite(), instruction: nonempty.optional(), deliveryId: id, status: z.enum(['held', 'released', 'started', 'failed']), sessionId: id.optional(), error: problem.optional(), at: timestamp }).optional(),
   autoMode: autoMode.optional(),

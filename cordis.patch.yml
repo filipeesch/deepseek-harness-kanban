@@ -240,6 +240,7 @@
                 - list_cards
                 - get_cards
                 - get_card
+                - read_conversation
                 - create_card
                 - edit_card
                 - delete_card
@@ -330,6 +331,7 @@
                 - list_cards
                 - get_cards
                 - get_card
+                - read_conversation
                 - list_notes
                 - create_note
                 - update_note

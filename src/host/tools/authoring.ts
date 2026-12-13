@@ -40,6 +40,8 @@ export interface WorkflowAuthoringPort {
   read(boardId: string, hubId?: string): BoardView;
   cards(boardId: string, hubId?: string): WorkflowCardReference[];
   saveWorkflowReviewed(input: ComposeBoardWorkflowInput, policy?: BoardPublishingPolicy): Promise<WorkflowWriteOutcome>;
+ /** Commit one reviewed coordinated set of boards together; absent withholds multi-board apply. */
+ saveWorkflowBatchReviewed?(input: import('../board-administration.js').SaveWorkflowBatchInput): Promise<import('../board-administration.js').WorkflowBatchWriteOutcome>;
   /** What the running host reports about presets and models; absent skips availability warnings. */
   agentAvailability?(): Promise<AgentAvailability | undefined>;
   /** The reviewed script authorization for a composed document, against one snapshot. */

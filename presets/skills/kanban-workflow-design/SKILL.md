@@ -42,4 +42,4 @@ Measure an edit's unsaved candidate with `layout_metrics` and comparable card co
 
 ## Verify the deployed capabilities
 
-Before each change, check the installed version, contracts, and references; [operations](references/operations.md#locate-the-installed-contract) covers discovery and fallback. A checkout is not proof of deployment; invent no fields or engine. Missing capabilities become explained limitations or manual steps, never shell, API, or delegation workarounds.
+Before each change, check the installed version, contracts, and references; [operations](references/operations.md#locate-the-installed-contract) covers discovery and fallback. A checkout is not proof of deployment; invent no fields or engine. Missing capabilities become limitations, never workarounds; see [conversation reads](references/conversation-reads.md).

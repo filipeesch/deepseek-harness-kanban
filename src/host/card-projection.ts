@@ -2,6 +2,7 @@ import type { Board, FirstExecutionOutcome, HubState, HubTask, Project } from '.
 import type { TaskActivity } from '../domain/task-activity.js';
 import type { CoordinationHold } from '../shared/coordination.js';
 import { coordinationGatesOfTask } from '../domain/coordination-plan.js';
+import type { ConversationIndexEntry } from '../domain/conversation-role.js';
 
 /**
  * The one place a card payload is shaped. Two shapes exist so a listing stays
@@ -13,8 +14,8 @@ import { coordinationGatesOfTask } from '../domain/coordination-plan.js';
  * The stored task without the fields a tool payload never carries. The first-start
  * record is host state: a detailed read reports its outcome instead of the record.
  */
-export function plainCard(task: HubTask): Omit<HubTask, 'history' | 'scripted' | 'firstStart'> {
-  const { history: _history, scripted: _ledger, firstStart: _firstStart, ...rest } = task;
+export function plainCard(task: HubTask): Omit<HubTask, 'history' | 'scripted' | 'firstStart' | 'instructionUpdate'> {
+  const { history: _history, scripted: _ledger, firstStart: _firstStart, instructionUpdate: _instructionUpdate, ...rest } = task;
   return rest;
 }
 
@@ -72,6 +73,11 @@ export interface DetailCardInput {
   firstExecution?: FirstExecutionOutcome;
   /** One entry per attachment, each naming the path an agent can read. */
   attachmentDetails?: readonly DetailAttachment[];
+  /**
+   * The card's conversations by session ID. It is bindings and open state only, so a
+   * detailed read never fetches a message body to list them.
+   */
+  conversations?: readonly ConversationIndexEntry[];
 }
 
 /** One attachment as a detail read reports it, with its readable host path. */
@@ -93,5 +99,6 @@ export function detailCard(input: DetailCardInput): Record<string, unknown> {
     firstExecution: input.firstExecution ?? { status: 'not-applicable' },
     attachments: input.attachmentDetails ?? [],
     entryGates: coordinationGatesOfTask(input.hub, input.board, input.task.id),
+    conversations: input.conversations ?? [],
   };
 }

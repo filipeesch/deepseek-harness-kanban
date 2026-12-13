@@ -16,7 +16,8 @@ const coordinationPlans = new CoordinationPlans(stub());
 
 describe('the product tool name list', () => {
   it('names exactly the tools the plugin registers', () => {
-    const definitions = productToolDefinitions(stub(), stub(), stub(), { plans, coordinationPlans });
+    const conversations = stub<import('../../src/host/tools/conversation.js').ConversationTranscriptPorts>();
+    const definitions = productToolDefinitions(stub(), stub(), stub(), { plans, coordinationPlans, conversations });
     expect(definitions.map(definition => definition.name).sort()).toEqual([...PRODUCT_TOOL_NAMES].sort());
   });
 
@@ -36,6 +37,7 @@ describe('the product tool name list', () => {
       'write_plan', 'patch_plan',
       'create_coordination_plan', 'list_coordination_plans', 'get_coordination_plan',
       'validate_coordination_plan', 'patch_coordination_plan', 'start_coordination_plan', 'stop_coordination_plan',
+      'read_conversation',
     ]) {
       expect(names, name).not.toContain(name);
     }

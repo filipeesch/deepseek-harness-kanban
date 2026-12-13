@@ -292,7 +292,7 @@ describe('shipped agent presets', () => {
   it('lets the planner plan and write cards but never administer a board', async () => {
     const { presets } = await composition();
     const entries = allowed(presets[1]!);
-    for (const name of ['create_card', 'edit_card', 'delete_card', 'send_task_message', 'set_next_transition', 'decision_request', 'create_note', 'delete_team_file', ...COORDINATION_PLAN_TOOLS]) {
+    for (const name of ['create_card', 'edit_card', 'delete_card', 'send_task_message', 'read_conversation', 'set_next_transition', 'decision_request', 'create_note', 'delete_team_file', ...COORDINATION_PLAN_TOOLS]) {
       expect(entries, name).toContain(name);
     }
     for (const name of ['create_board', 'update_board', 'edit_board_yaml', 'add_stage', 'validate_workflow', 'revert_board']) {
@@ -347,7 +347,7 @@ describe('shipped agent presets', () => {
   it('lets the manager read, note, message, and route without writing a card', async () => {
     const { presets } = await composition();
     const entries = allowed(presets[2]!);
-    for (const name of ['get_card', 'get_cards', 'list_cards', 'get_workflow_summary', 'create_note', 'update_note', 'send_task_message', 'list_allowed_transitions', 'set_next_transition', 'pause_task', 'resume_task', 'decision_request']) {
+    for (const name of ['get_card', 'get_cards', 'list_cards', 'get_workflow_summary', 'create_note', 'update_note', 'send_task_message', 'read_conversation', 'list_allowed_transitions', 'set_next_transition', 'pause_task', 'resume_task', 'decision_request']) {
       expect(entries, name).toContain(name);
     }
     for (const name of ['create_card', 'edit_card', 'delete_card', 'create_team_file', 'read_team_file', 'create_board', 'update_board', ...COORDINATION_PLAN_TOOLS]) {

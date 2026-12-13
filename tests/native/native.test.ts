@@ -89,6 +89,7 @@ function fixture() {
   const archiveSession = vi.fn<Context['workspaceRegistry']['archiveSession']>().mockResolvedValue(undefined);
   type TestWorkspaceRecord = {
     id: string; path: string; title: string; sessionIds: string[]; hidden: boolean;
+    attachSession: (id: string) => Promise<void>;
     setTitle: (title: string) => Promise<void>;
     setHidden: (hidden: boolean) => Promise<void>;
   };
@@ -97,6 +98,7 @@ function fixture() {
   const makeWorkspace = (path: string, title: string, hidden = false): TestWorkspaceRecord => {
     const value: TestWorkspaceRecord = {
       id: 'workspace-' + (++workspaceCount), path, title, sessionIds: [], hidden,
+      attachSession: vi.fn(async id => { value.sessionIds.push(id); }),
       setTitle: async next => { value.title = next; },
       setHidden: async next => { value.hidden = next; },
     };
@@ -156,6 +158,30 @@ describe('native conversations', () => {
     expect(f.prompt).not.toHaveBeenCalled();
     await expect(f.sessions.create(join(root, 'missing'))).rejects.toThrow();
   });
+  it.each([true, false])('checks access between allocation and native workspace attachment (authorized: %s)', async retained => {
+    const f = fixture();
+    const workspace = f.makeWorkspace(root, 'Project');
+    f.workspaceByPath.set(root, workspace);
+    let permitted = true;
+    f.create.mockImplementationOnce(async () => {
+      permitted = retained;
+      return { sessionId: SessionId('a') };
+    });
+    const create = f.sessions.create(root, workspace.id, async () => {
+      if (!permitted) throw new Error('Permission revoked');
+    });
+    if (retained) {
+      await expect(create).resolves.toBe('a');
+      expect(workspace.attachSession).toHaveBeenCalledExactlyOnceWith('a');
+      expect(f.archiveSession).not.toHaveBeenCalled();
+    } else {
+      await expect(create).rejects.toThrow('Permission revoked');
+      expect(workspace.attachSession).not.toHaveBeenCalled();
+      expect(f.archiveSession).toHaveBeenCalledWith('a');
+    }
+    expect(f.create).toHaveBeenCalledExactlyOnceWith({ cwd: root });
+  });
+
   it('reports ownership from the exact directory when the cached list hint says outside', async () => {
     const f = fixture();
     const cold = SessionId('cold');
@@ -169,6 +195,46 @@ describe('native conversations', () => {
     });
     const topology = await f.sessions.topology(root);
     expect(topology.related.find(value => value.sessionId === 'cold')).toEqual({ sessionId: 'cold', directory: root });
+  });
+
+  it.each([true, false])('checks access after resolving the live session for its title (authorized: %s)', async retained => {
+    const f = fixture();
+    const rename = vi.fn();
+    f.services.sessionTitle = { rename };
+    let permitted = true;
+    f.resolveAgent.mockImplementationOnce(async () => {
+      permitted = retained;
+      return { agent: f.agent };
+    });
+    const revoked = new Error('Permission revoked');
+    const title = f.sessions.title!('a', ' Reviewer ', async () => {
+      if (!permitted) throw revoked;
+    });
+    if (retained) {
+      await expect(title).resolves.toBeUndefined();
+      expect(rename).toHaveBeenCalledExactlyOnceWith(f.session, 'Reviewer');
+    } else {
+      await expect(title).rejects.toBe(revoked);
+      expect(rename).not.toHaveBeenCalled();
+    }
+    expect(f.resolveAgent).toHaveBeenCalledExactlyOnceWith('a');
+  });
+
+  it('refuses a directory write when access is revoked during resolution', async () => {
+    const f = fixture();
+    const destination = join(root, 'tree');
+    await mkdir(destination);
+    let allowed = true;
+    f.resolveAgent.mockImplementationOnce(async () => {
+      allowed = false;
+      return { agent: f.agent };
+    });
+    const revoked = new Error('Permission revoked');
+    await expect(f.sessions.setDirectory('a', destination, undefined, async () => {
+      if (!allowed) throw revoked;
+    })).rejects.toBe(revoked);
+    expect(f.resolveAgent).toHaveBeenCalledOnce();
+    expect(f.set).not.toHaveBeenCalled();
   });
 
   it('keeps identity when changing the native effective directory', async () => {
@@ -708,6 +774,17 @@ describe('confined exact-argv Git execution', () => {
     await expect(f.executor.run(project, ['status'], ['a'])).rejects.toThrow();
     expect(spawnMock).not.toHaveBeenCalled();
   });
+  it('reauthorizes a Git write after awaiting confinement without spawning on denial', async () => {
+    const f = fixture();
+    let permitted = true;
+    f.confine.mockImplementationOnce(async () => { permitted = false; return f.wrapped; });
+    const admit = vi.fn(async () => { if (!permitted) throw new Error('revoked'); });
+    await expect(f.executor.run(project, ['worktree', 'add', 'tree'], ['a'], undefined, true, 'write', admit)).rejects.toThrow('revoked');
+    expect(f.confine).toHaveBeenCalledOnce();
+    expect(admit).toHaveBeenCalledOnce();
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
   it('classifies runner failure before denial and never retries unrestricted', async () => {
     const f = fixture(); output({ code: 1, stderr: 'runner setup failed: operation not permitted' });
     await expect(f.executor.run(project, ['status'], ['a'])).rejects.toMatchObject({ code: 'SANDBOX_UNAVAILABLE' });
@@ -758,6 +835,18 @@ describe('confined exact-argv Git execution', () => {
 });
 
 describe('native workspace visibility adapter', () => {
+  it('reauthorizes first creation after an awaited workspace lookup', async () => {
+    const f = fixture();
+    let permitted = true;
+    f.resolveWorkspace.mockImplementationOnce(async () => { permitted = false; return undefined; });
+    const admit = vi.fn(async () => { if (!permitted) throw new Error('revoked'); });
+    await expect(f.workspaces.ensure('/repo/new', { admit })).rejects.toThrow('revoked');
+    expect(f.resolveWorkspace).toHaveBeenCalledOnce();
+    expect(admit).toHaveBeenCalledOnce();
+    expect(f.createWorkspace).not.toHaveBeenCalled();
+    expect(f.workspaceByPath.size).toBe(0);
+  });
+
   it('creates a hidden workspace with the options form when the host supports visibility', async () => {
     const f = fixture();
     f.workspaceByPath.set('/probe', f.makeWorkspace('/probe', 'Probe'));
