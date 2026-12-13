@@ -297,11 +297,32 @@ export function createNativePorts(ctx: Context, options: NativePortsOptions = {}
   };
 
   const sessions: SessionPort = {
-    async create(projectPath, workspaceId) {
+    async create(projectPath, workspaceId, admit) {
       const cwd = await directoryPath(projectPath);
       // Omitting sessionId is essential: explicit IDs can reuse blank conversations.
-      const created = await ctx.sessionController.create(workspaceId ? { workspaceId: workspaceId as never } : { cwd });
-      return created.sessionId;
+      if (admit === undefined || workspaceId === undefined) {
+        await admit?.();
+        const created = await ctx.sessionController.create(workspaceId ? { workspaceId: workspaceId as never } : { cwd });
+        return created.sessionId;
+      }
+      // The combined host create call attaches membership after an awaited allocation.
+      // Split those public operations for guarded callers, using the workspace cwd
+      // but never returning the provisional session until it has joined that workspace.
+      const workspace = ctx.workspaceRegistry.get(workspaceId as never);
+      invariant(workspace, 'WORKSPACE_UNAVAILABLE', 'The target workspace is no longer registered.');
+      await admit();
+      const created = await ctx.sessionController.create({ cwd: workspace.path });
+      try {
+        await admit();
+        invariant(ctx.workspaceRegistry.get(workspaceId as never) === workspace,
+          'WORKSPACE_UNAVAILABLE', 'The target workspace changed during conversation creation.');
+        await workspace.attachSession(created.sessionId);
+        return created.sessionId;
+      } catch (error) {
+        try { await sessions.archive(created.sessionId); }
+        catch (cleanupError) { ctx.logger.warn('Could not archive an incomplete task conversation: %s', cleanupError); }
+        throw error;
+      }
     },
     async directory(id) {
       const live = ctx.sessions.get(SessionId(id));
@@ -341,13 +362,15 @@ export function createNativePorts(ctx: Context, options: NativePortsOptions = {}
       invariant(await sessions.directory(id) === observed, 'CONTEXT_CHANGED', 'The native conversation directory changed while execution was being validated.');
       invariant(await existing(expected) === target, 'CONTEXT_CHANGED', 'The expected execution directory changed while it was being validated.');
     },
-    async setDirectory(id, path, signal) {
+    async setDirectory(id, path, signal, admit) {
       signal?.throwIfAborted();
       const target = await directoryPath(path);
       invariant(await sessions.isIdle(id), 'SESSION_ACTIVE', 'Wait for the conversation and all owned activity before changing directories.');
       const agent = await resolveAgent(id);
       signal?.throwIfAborted();
       invariant(await sessions.isIdle(id), 'SESSION_ACTIVE', 'Conversation activity resumed before its directory could change.');
+      await admit?.();
+      signal?.throwIfAborted();
       await ctx.workingDirectory.set(agent, target, signal);
       invariant(ctx.workingDirectory.get(agent.session) === target, 'DIRECTORY_SWITCH_FAILED', 'The native conversation did not commit the requested directory.');
     },
@@ -376,9 +399,20 @@ export function createNativePorts(ctx: Context, options: NativePortsOptions = {}
     async sendHumanPrompt(id, content, requestId) {
       return admitQueuedPrompt(id, content, requestId, false);
     },
-    async title(id, value) {
-      invariant(value.trim() !== '' && !value.includes('\0'), 'INVALID_TITLE', 'A conversation title must be nonempty text.');
-      await ctx.sessionController.rename({ sessionId: SessionId(id), title: value.trim() });
+    async title(id, value, admit) {
+      const title = value.trim();
+      invariant(title !== '' && !value.includes('\0'), 'INVALID_TITLE', 'A conversation title must be nonempty text.');
+      if (admit === undefined) {
+        await ctx.sessionController.rename({ sessionId: SessionId(id), title });
+        return;
+      }
+      // The controller awaits resolution before renaming. Use the same public
+      // title service directly so admission can run after that resolution.
+      const { session } = await resolveAgent(id);
+      const titles = optionalService<{ rename(session: Session, title: string): unknown }>(ctx, 'sessionTitle');
+      invariant(titles, 'TITLE_UNAVAILABLE', 'The native conversation title service is unavailable.');
+      await admit();
+      titles.rename(session, title);
     },
     async deliverStageInstruction(id, delivery) {
       await stageDelivery(id, delivery);
@@ -440,7 +474,7 @@ export function createNativePorts(ctx: Context, options: NativePortsOptions = {}
     async assertPolicy(project, paths, ids, write) {
       await checkPaths(paths, await policiesFor(project, ids, undefined, write), write);
     },
-    async run(project, args, ids, signal, write = false, deadline = 'read') {
+    async run(project, args, ids, signal, write = false, deadline = 'read', admit) {
       signal?.throwIfAborted();
       invariant(args.every((arg) => typeof arg === 'string' && !arg.includes('\0')), 'INVALID_GIT_ARGUMENT', 'Git arguments must be exact strings without NUL bytes.');
       const timeout = AbortSignal.timeout(GIT_DEADLINE_MS[deadline]);
@@ -458,6 +492,7 @@ export function createNativePorts(ctx: Context, options: NativePortsOptions = {}
           'SANDBOX_UNAVAILABLE', 'The native confinement backend returned invalid runner arguments.');
         argv = wrapped.argv;
       }
+      await admit?.();
       lifetime.throwIfAborted();
       return executeCommand(argv, cwd, wrapped, lifetime, timeout);
     },
@@ -497,6 +532,7 @@ export function createNativePorts(ctx: Context, options: NativePortsOptions = {}
         detectHiddenSupport(value);
         return { workspace: workspaceInfo(value), owned: false };
       }
+      await options.admit?.();
       if (detectHiddenSupport()) {
         const created = await optionsRegistry.create(path, {
           ...(options.title !== undefined ? { title: options.title } : {}),
@@ -510,10 +546,12 @@ export function createNativePorts(ctx: Context, options: NativePortsOptions = {}
       if (canHide && options.title !== undefined && created.title !== options.title && typeof created.setTitle === 'function') {
         // A capable registry reads a positional argument as its options object, so the
         // requested title was ignored; repair it through the entity before hiding.
+        await options.admit?.();
         try { await created.setTitle(options.title); } catch { /* keep the fallback title */ }
       }
       if (canHide && options.hidden === true && created.setHidden) {
         // The coordinator retries and reports a failed hide; creation itself still succeeds.
+        await options.admit?.();
         try { await created.setHidden(true); } catch { /* reported by WorkspaceCoordinator */ }
       }
       return { workspace: workspaceInfo(created), owned: true };

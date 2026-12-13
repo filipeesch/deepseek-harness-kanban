@@ -4,14 +4,25 @@ import type { TaskActivity } from '../domain/task-activity.js';
 export interface TaskMessageDelivery {
   /** Stable delivery identity; a repeated identity is never delivered twice. */
   readonly requestId: string;
-  /** The sending task's native conversation. */
+  /** The sending native conversation, whether or not it belongs to a task. */
   readonly senderSessionId: string;
-  /** The sending task identity, so the recipient can reply. */
-  readonly senderTaskId: string;
+  /** The sending task identity, when the sender is a task conversation. */
+  readonly senderTaskId?: string;
+  /** The sending origin; absent means a card conversation, which is also the legacy record. */
+  readonly senderKind?: 'card' | 'standalone';
+  /** The sending conversation's agent, when the sender was a card agent conversation. */
+  readonly senderAgent?: string;
   /** Model-facing content: the sender identity header, the reply rule, and the body. */
   readonly text: string;
   /** One-line account the collapsed context row shows. */
   readonly summary: string;
+  /**
+   * Host policy awaited at the native delivery seam after dedupe/resolve, before the
+   * synchronous recipient check and the steer. Never serialized.
+   */
+  readonly verify?: () => Promise<void>;
+  /** Final synchronous authority check immediately before the native enqueue. Never serialized. */
+  readonly assertCurrent?: () => void;
 }
 
 /** The sending task fields the model-facing header names. */
@@ -49,7 +60,8 @@ export interface TaskMessageResult {
   /** Present when the message is held until the task enters that stage. */
   readonly held?: { readonly columnId: string };
   readonly requestId: string;
-  readonly senderTaskId: string;
+  /** The sending task identity; absent when a verified standalone conversation sent it. */
+  readonly senderTaskId?: string;
   readonly target: {
     readonly taskId: string;
     readonly title: string;
@@ -108,6 +120,32 @@ export function buildSameTaskMessageText(sender: SameTaskMessageSender, body: st
     '',
     body,
   ].join(String.fromCharCode(10));
+}
+
+/** The fields a standalone sender's model-facing header names; it has no task to reply to. */
+export interface StandaloneMessageSender {
+  readonly hubName: string;
+  /** The originating native conversation, which is an identity and never a task address. */
+  readonly sessionId: string;
+}
+
+/**
+ * Model-facing text of a message sent from a standalone DSH chat. It identifies the
+ * actual sender and states that no task exists to reply to, so the recipient neither
+ * invents a reply card nor treats the session ID as one.
+ */
+export function buildStandaloneMessageText(sender: StandaloneMessageSender, body: string): string {
+  return [
+    'Message from a standalone DSH agent conversation (session ' + sender.sessionId + ') in Hub "' + sender.hubName + '".',
+    'This sender has no task to reply to: do not invent a task, and never use the session ID as a task ID. Reply only when this message asks for one, and only through the user.',
+    '',
+    body,
+  ].join(String.fromCharCode(10));
+}
+
+/** One-line account naming the standalone sender; the host bounds its own summary budget. */
+export function buildStandaloneMessageSummary(): string {
+  return 'Task message from a standalone DSH agent';
 }
 
 /** One-line account naming the sending task; the host bounds its own summary budget. */

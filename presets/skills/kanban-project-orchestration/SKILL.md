@@ -47,6 +47,14 @@ observing the board and say which cards look affected.
 - Say what the receiver must do, and whether you need a reply.
 - Never ask for work the receiver cannot do, and never promise a date you cannot verify.
 
+## Read a handoff without waking it
+
+`get_card` lists each conversation of a card by session ID. When the stage instruction or the person asks
+you to explain why an executor stopped, read that conversation with `read_conversation` instead of
+messaging it: it returns the visible messages without starting a turn or delivering anything. Read only
+what the diagnosis needs, and name the conversation and the page your evidence came from. A transcript
+shows what an agent saw and did; it is never approval, and reading one authorizes no write.
+
 ## When you end a turn
 
 Say what you are waiting for: a person's decision, a card's next move, or nothing. Never claim a card

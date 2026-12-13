@@ -299,6 +299,12 @@ export interface Task {
   worktreeDismissed?: boolean;
   /** The current instructed-stage entry whose card action has not been satisfied by a prompt. */
   instructionPending?: { columnId: string; enteredAt: number; hold?: InstructionHold };
+  /**
+   * One committed stage-instruction change still waiting to reach this task's
+   * responsible conversation. A later commit replaces it, and leaving the entry it
+   * names invalidates it; nothing starts a turn to deliver it.
+   */
+  instructionUpdate?: InstructionUpdate;
   /** The first agent start a tool-created card queued for its initial instructed entry. */
   firstStart?: FirstStartRecord;
   /** Opt-in host automatic advance; absent means disabled. */
@@ -459,6 +465,17 @@ export interface PendingUserWork { readonly kinds: readonly PendingUserWorkKind[
 export const NO_PENDING_USER_WORK: PendingUserWork = { kinds: [], queuedPrompts: 0 };
 /** One conversation's last settled turn, as a card read reports it. */
 export interface SettledTurnActivity { sessionId: string; outcome: 'ok' | 'error' }
+/** One committed stage-instruction change waiting for the responsible conversation's next request. */
+export interface InstructionUpdate {
+  /** The exact stage entry the change belongs to; a different entry drops it. */
+  entryId: string;
+  columnId: string;
+  boardId: string;
+  /** The Hub revision that committed the change; a later commit replaces the version. */
+  version: number;
+  /** The current effective instruction, or null when it was removed. */
+  instruction: string | null;
+}
 /**
  * One task's native execution facts, aggregated over its open conversations. The
  * value is derived on read and never stored: `available` says whether the host

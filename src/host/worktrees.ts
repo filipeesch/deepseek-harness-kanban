@@ -23,7 +23,7 @@ import { CreateFailureClassifier } from './worktree-create-failure.js';
 
 export interface WorktreeStore {
   locate(taskId: string): { hubId: string; hub: HubState; task: Task; project: Project };
-  transactTask<T>(taskId: string, change: (draft: HubState) => T, beforeCommit?: () => void): Promise<T>;
+  transactTask<T>(taskId: string, change: (draft: HubState) => T | Promise<T>, beforeCommit?: () => void): Promise<T>;
   /** The lightweight binding projection every destructive decision reads. */
   worktreeBindings(): readonly WorktreeBinding[];
   /** Whether any task holds a context operation; the resume path avoids cloning Hubs when it is false. */
@@ -42,6 +42,8 @@ export interface WorktreeDefaultsPort { derive(taskId: string): Promise<Worktree
 export interface WorktreeRequestOptions {
   /** Queue the operation and return without waiting for its cleanup. */
   background?: boolean;
+  /** One-shot host authorization immediately before a preparation journal mutates state. */
+  admit?: () => Promise<void>;
   /**
    * Cancellation of the caller that admitted this deletion. It is honored until the
    * journal is written and never after, so an admitted deletion always finishes or
@@ -228,6 +230,7 @@ export class WorktreeCoordinator {
         this.recordedTargetMatches(task.operation, normalized);
         // The same write that re-arms this journal also clears the pending transition, so
         // the two stay consistent for the reconfirmation path as well.
+        await options.admit?.();
         await this.update(taskId, task.operation.id, (task, operation) => {
           if (options.clearPending === true) {
             invariant(task.pendingTransition?.status !== 'sending', 'EXECUTION_ADMISSION_PENDING', 'Wait until native prompt admission completes.');
@@ -247,7 +250,7 @@ export class WorktreeCoordinator {
       } else {
         // Reusing a leftover branch is a retry behavior: a fresh request never
         // silently adopts a branch the user already had.
-        await this.drive(taskId, { allowBranchReuse: task.operation !== null });
+        await this.drive(taskId, { allowBranchReuse: task.operation !== null, ...(options.admit === undefined ? {} : { admit: options.admit }) });
       }
       return this.hubAfter(taskId, before);
     });
@@ -553,7 +556,8 @@ export class WorktreeCoordinator {
     // target is resolved by the queued preflight before anything is removed.
     const targetPath = destructive ? rawTarget : rawTarget ? await canonicalPath(rawTarget, true) : undefined;
     if ((request.kind === 'remove' || request.kind === 'delete') && request.expectedWorktreePath !== undefined && request.expectedWorktreePath !== (targetPath ?? null)) throw new KanbanError('WORKTREE_CHANGED', 'The worktree changed before the confirmed operation could be recorded.');
-    await this.store.transactTask(taskId, state => {
+    await this.store.transactTask(taskId, async state => {
+      await options.admit?.();
       // The transaction starts after the repository queue, so this is the last moment
       // cancellation can stop the write from inside the change itself.
       options.signal?.throwIfAborted();
@@ -668,7 +672,7 @@ export class WorktreeCoordinator {
     } catch { /* the operation was replaced or the task is gone */ }
   }
 
-  private async drive(taskId: string, options: { allowBranchReuse?: boolean } = {}): Promise<'waiting' | 'done'> {
+  private async drive(taskId: string, options: { allowBranchReuse?: boolean; admit?: () => Promise<void> } = {}): Promise<'waiting' | 'done'> {
     const initial = this.read(taskId);
     const op = initial.task.operation;
     if (!op) return 'done';
@@ -701,7 +705,7 @@ export class WorktreeCoordinator {
           }
           const repository = await this.git.resolve(gitRepo, task.sessionIds, signal);
           const route = await this.recovery.decide({ operation, project: gitRepo, repository, sessionIds: task.sessionIds, allowBranchReuse: options.allowBranchReuse === true });
-          tree = await this.applyCreateRoute(taskId, operationId, gitRepo, repository, route, () => { createInvoked = true; }, signal);
+          tree = await this.applyCreateRoute(taskId, operationId, gitRepo, repository, route, async () => { await options.admit?.(); signal.throwIfAborted(); createInvoked = true; }, signal);
           this.assertRecoveredBranch(request, tree);
         } else tree = await this.git.inspect(gitRepo, request.path, task.sessionIds, await this.git.resolve(gitRepo, task.sessionIds, signal));
         await this.update(taskId, operationId, (draft, operation) => {
@@ -789,7 +793,7 @@ export class WorktreeCoordinator {
   }
 
   /** Execute the route the recovery decided, in the pass that already resolved the repository. */
-  private async applyCreateRoute(taskId: string, operationId: string, project: GitProject, repository: GitRepository, route: CreateRoute, beforeWrite: () => void, signal: AbortSignal): Promise<GitTree> {
+  private async applyCreateRoute(taskId: string, operationId: string, project: GitProject, repository: GitRepository, route: CreateRoute, beforeWrite: () => Promise<void>, signal: AbortSignal): Promise<GitTree> {
     const operation = this.read(taskId).task.operation;
     if (!operation || operation.request.kind !== 'create') throw unverifiedAttempt();
     const request = operation.request;

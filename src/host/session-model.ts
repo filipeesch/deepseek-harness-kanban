@@ -23,13 +23,13 @@ export interface SessionModelPort {
   catalog(refresh?: boolean): Promise<ModelCatalog>;
   /**
    * Apply one selection to exactly one conversation, never to the installation
-   * default. It never rejects: every refusal — an unknown route, a host without a
+   * default. Every host refusal — an unknown route, a host without a
    * per-conversation face, or a host that could not be asked at all — comes back as
    * an outcome with its reason, so each caller chooses the cost of that reason
-   * instead of catching it. Only `catalog` may reject, and its callers read that as
-   * "unknown", never as "unavailable".
+   * instead of catching it. An optional admission callback runs after preflight
+   * and before selection; its rejection propagates to the caller.
    */
-  apply(sessionId: string, selection: ModelSelection): Promise<ModelApplyOutcome>;
+  apply(sessionId: string, selection: ModelSelection, admit?: () => Promise<void>): Promise<ModelApplyOutcome>;
 }
 
 export interface SessionModelPortOptions {
@@ -121,7 +121,7 @@ export function createSessionModelPort(ctx: Context, options: SessionModelPortOp
     return { applied: false, reason: 'unavailable', message: UNAVAILABLE, ...(await deploymentDefault()) };
   }
   /** What applying looks like when every host call answers. */
-  async function select(sessionId: string, selection: ModelSelection): Promise<ModelApplyOutcome> {
+  async function select(sessionId: string, selection: ModelSelection, admit?: () => Promise<void>): Promise<ModelApplyOutcome> {
     let resolved: { provider: string; model: string; reasoningEffort?: string };
     try {
       resolved = await ctx.llm.resolveCallConfig({
@@ -154,15 +154,21 @@ export function createSessionModelPort(ctx: Context, options: SessionModelPortOp
     }
     const face = result.agent as unknown as SessionModelFace;
     if (typeof face.model?.select !== 'function') return { applied: false, reason: 'unsupported', message: UNSUPPORTED, inUse: project(catalog).default };
+    await admit?.();
     face.model.select(chosen);
     return { applied: true };
   }
   return {
     catalog: readCatalog,
-    async apply(sessionId, selection) {
+    async apply(sessionId, selection, admit) {
+      let admissionRefused = false;
       try {
-        return await select(sessionId, selection);
+        return await select(sessionId, selection, admit === undefined ? undefined : async () => {
+          try { await admit(); }
+          catch (error) { admissionRefused = true; throw error; }
+        });
       } catch (error) {
+        if (admissionRefused) throw error;
         // A broken catalog, an unreachable session, and a refused selection are
         // not the caller's exceptions to catch. They come back as a reason, so
         // the schedule fails its occurrence and the board default falls back

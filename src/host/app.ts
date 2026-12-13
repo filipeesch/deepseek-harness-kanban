@@ -199,7 +199,7 @@ export interface HostCommandPolicy {
  signal?: AbortSignal;
 }
 /** One created conversation and, when its board named defaults, how the model and preset fared. */
-export interface CreatedConversation { sessionId: string; model?: ConversationModelOutcome; preset?: ConversationPresetOutcome }
+export interface CreatedConversation { sessionId: string; model?: ConversationModelOutcome; preset?: ConversationPresetOutcome; createdWorktree?: TaskMessagePreparation['createdWorktree'] }
 export interface AppOptions { turnBoundary?:TurnBoundaryPort; history?: (sessionId:string)=>Promise<readonly unknown[]>; signal?:AbortSignal; report?:(error:unknown)=>void; /** Records each accepted workflow write; absent keeps no local history. */ revisions?:BoardRevisionPort; questionStore?:QuestionStore; questionDraftStore?:QuestionDraftStore; /** The durable revision attempts that bridge native queue admission; absent keeps only recorded requests. */ questionRevisionStore?:QuestionRevisionStore; probe?:ProjectProbe; /** Applies a board's default model to one conversation; absent means no board model is applied. */ models?:SessionModelPort; /** Applies a board's default agent preset to one conversation; absent means no board preset is applied. */ presets?:SessionPresetPort; /** The MCP servers this host reports for the board allowlist control; absent reports none. */ mcpServers?:()=>readonly string[]; /** Applies a board's MCP tool policy to one conversation agent; absent means no board policy is applied. */ tools?:{apply:(sessionId:string)=>Promise<void>}; /** Delivers one message held for a later stage; absent discards held messages instead. */ taskMessageDelivery?:TaskMessageDeliveryPort; /** The stage-entry batch admission this host composes; absent keeps the separate release path only. */ stageBatch?:{prepare:(taskId:string,columnId:string,sessionId:string,instructionId:string)=>Promise<'deliver'|'accepted'>;abandon:(taskId:string,columnId:string,sessionId:string)=>void}; /** What the running host reports about agent presets and models; absent skips availability warnings. */ agentAvailability?:()=>Promise<import('../domain/workflow-warnings.js').AgentAvailability|undefined>; sharing?:HubSharingService; sharingAuth?:GoogleDriveAuthCoordinator; localDrive?:GoogleDriveLocalDiscovery; scheduler?:SharingPollScheduler; teamFiles?:TeamFiles; /** Whether a retained checkout directory still exists; defaults to a filesystem check. */ retainedCheckoutExists?:(path:string)=>Promise<boolean>; /** How long to wait between retained-checkout existence checks. */ retainedCheckoutPruneIntervalMs?:number; /** The plugin-owned task attachment store; absent disables the task file surface. */ taskAttachments?:import('./task-attachments/store.js').TaskAttachmentStore; /** The answer-file store, in its own directory so a conversation identity cannot address task files. */ answerAttachments?:import('./task-attachments/store.js').TaskAttachmentStore; /** The filesystem-only lease reader every agent deletion must consult; absent only where no scripted execution storage exists. */ scriptedLease?:ScriptedLeasePort }
 /** Coordinates Hub-scoped commands while the host continues to own sessions and execution. */
 export class KanbanApp {
@@ -310,8 +310,8 @@ export class KanbanApp {
   if(workspaces)this.workspaceCoordinator=new WorkspaceCoordinator({
    workspaces,sessions,store:{
     all:()=>this.locator.all().map(located=>({hubId:located.hubId,task:located.task,project:located.project})),
-    setProjectWorkspace:async(hubId,projectId,workspaceId,owned)=>{await this.hubs.hub(hubId).setProjectWorkspace(projectId,workspaceId,owned);},
-    setTaskWorktreeWorkspace:async(hubId,taskId,workspaceId,owned)=>{await this.hubs.hub(hubId).setTaskWorktreeWorkspace(taskId,workspaceId,owned);},
+    setProjectWorkspace:async(hubId,projectId,workspaceId,owned,admit)=>{await this.hubs.hub(hubId).setProjectWorkspace(projectId,workspaceId,owned,admit);},
+    setTaskWorktreeWorkspace:async(hubId,taskId,workspaceId,owned,admit)=>{await this.hubs.hub(hubId).setTaskWorktreeWorkspace(taskId,workspaceId,owned,admit);},
    },
    ...(options.report?{report:options.report}:{}),
   });
@@ -1571,7 +1571,7 @@ export class KanbanApp {
   * the task has none. The whole preparation is serialized so a concurrent user
   * action cannot create a second conversation.
   */
- prepareMessageConversation(taskId:string):Promise<TaskMessagePreparation>{return this.serial(()=>this.prepareMessageConversationNow(taskId));}
+ prepareMessageConversation(taskId:string,admit?:()=>Promise<void>):Promise<TaskMessagePreparation>{return this.serial(()=>this.prepareMessageConversationNow(taskId,admit));}
  /** Write one message held for a later stage; idempotent per message identity. */
  holdMessage(taskId:string,message:HeldMessage):Promise<void>{return this.serial(async()=>{
   const located=this.locatedTask(taskId);
@@ -1590,25 +1590,31 @@ export class KanbanApp {
   });
  });}
  /** The sending task's agent conversation, created with its preset and model when missing. */
- conversationForAgent(taskId:string,agent:string):Promise<string>{return this.serial(()=>this.ensureAgentConversation(taskId,agent));}
- private async prepareMessageConversationNow(taskId:string):Promise<TaskMessagePreparation>{
+ async conversationForAgent(taskId:string,agent:string,admit?:()=>Promise<void>):Promise<string>{return (await this.prepareAgentMessageConversation(taskId,agent,admit)).sessionId;}
+ prepareAgentMessageConversation(taskId:string,agent:string,admit?:()=>Promise<void>):Promise<TaskMessagePreparation>{return this.serial(()=>this.prepareAgentConversationNow(taskId,agent,undefined,{forMessage:true,...(admit===undefined?{}:{admit})}));}
+ private async prepareMessageConversationNow(taskId:string,admit?:()=>Promise<void>):Promise<TaskMessagePreparation>{
   const located=this.locatedTask(taskId);const existing=mainConversationId(located.task);
   if(existing!==undefined)return {sessionId:existing,createdConversation:false};
+  const createdWorktree=await this.prepareMessageWorktree(located,admit);
+  // A concurrent path may have created a conversation while the worktree was prepared.
+  const reopened=mainConversationId(this.locatedTask(taskId).task);
+  if(reopened!==undefined)return {sessionId:reopened,createdConversation:false,...(createdWorktree===undefined?{}:{createdWorktree})};
+  const sessionId=(await this.createConversationNow(taskId,{ensureFirst:true,...(admit===undefined?{}:{admit})})).sessionId;
+  return {sessionId,createdConversation:true,...(createdWorktree===undefined?{}:{createdWorktree})};
+ }
+ /** Apply the same non-interactive checkout policy for main and specialist messages. */
+ private async prepareMessageWorktree(located:LocatedTask,admit?:()=>Promise<void>):Promise<TaskMessagePreparation['createdWorktree']>{
   const decision=worktreeDecision(located.task,located.project);
   invariant(decision!=='blocked','WORKTREE_BINDING_UNRESOLVED','Resolve the worktree binding in the Git section before messaging this task.');
   let createdWorktree:{path:string;branch:string}|undefined;
   if(decision==='create-default'){
    const defaults=await this.worktreeDefaultsFor(located.task);
    if(defaults.kind==='unavailable')throw new KanbanError(defaults.reason.code,defaults.reason.message,defaults.reason.details);
-   await this.worktrees.request(located.task.id,{kind:'create',mode:'new',path:defaults.path,branchName:defaults.branchName,...(defaults.sourceBranch===undefined?{}:{sourceBranch:defaults.sourceBranch})});
-   const current=this.locatedTask(taskId);
+   await this.worktrees.request(located.task.id,{kind:'create',mode:'new',path:defaults.path,branchName:defaults.branchName,...(defaults.sourceBranch===undefined?{}:{sourceBranch:defaults.sourceBranch})},admit===undefined?{}:{admit});
+   const current=this.locatedTask(located.task.id);
    createdWorktree=current.task.worktree?{path:current.task.worktree.path,branch:current.task.worktree.branch}:{path:defaults.path,branch:defaults.branchName};
   }
-  // A concurrent path may have created a conversation while the worktree was prepared.
-  const reopened=mainConversationId(this.locatedTask(taskId).task);
-  if(reopened!==undefined)return {sessionId:reopened,createdConversation:false,...(createdWorktree===undefined?{}:{createdWorktree})};
-  const sessionId=(await this.createConversationNow(taskId,{ensureFirst:true})).sessionId;
-  return {sessionId,createdConversation:true,...(createdWorktree===undefined?{}:{createdWorktree})};
+  return createdWorktree;
  }
  /** The visible native workspace of one Hub project, provisioned on demand. */
  async ensureProjectWorkspace(hubId:string,projectId:string):Promise<string|undefined>{
@@ -1651,15 +1657,16 @@ export class KanbanApp {
   * someone asked for is still created, and the outcome rides on the receipt so
   * the client can say which model it actually starts on.
   */
- private async applyBoardDefaultModel(board:Board,sessionId:string):Promise<ConversationModelOutcome|undefined>{
+ private async applyBoardDefaultModel(board:Board,sessionId:string,admit?:()=>Promise<void>):Promise<ConversationModelOutcome|undefined>{
   const models=this.options.models;
   const requested=resolveTaskConversationModel({boardModel:effectiveBoardModel(board.workflow)});
   if(models===undefined||requested===undefined)return undefined;
   try{
-   const outcome=await models.apply(sessionId,requested);
+   const outcome=await (admit===undefined?models.apply(sessionId,requested):models.apply(sessionId,requested,admit));
    return {requested,applied:outcome.applied,...(outcome.applied?{}:{reason:outcome.reason,...(outcome.inUse===undefined?{}:{inUse:outcome.inUse})})};
   }catch(error){
-   // The port reports every refusal as an outcome, so this is a defect guard and
+   if(admit!==undefined)throw error;
+   // The port reports every host refusal as an outcome, so this is a defect guard and
    // not a policy branch. Whatever it is, the conversation someone asked for is
    // still created and the fallback is still reported.
    this.options.report?.(error);
@@ -1868,23 +1875,24 @@ export class KanbanApp {
   if(tools===undefined)return;
   try{await tools.apply(sessionId);}catch(error){this.options.report?.(error);}
  }
- private async applyBoardDefaultPreset(board:Board,sessionId:string):Promise<ConversationPresetOutcome|undefined>{
+ private async applyBoardDefaultPreset(board:Board,sessionId:string,admit?:()=>Promise<void>):Promise<ConversationPresetOutcome|undefined>{
   const presets=this.options.presets;
   const requested=effectiveBoardPreset(board).preset;
   if(requested===undefined)return undefined;
   if(presets===undefined)return {requested,applied:false,reason:'unsupported'};
   try{
-   const outcome=await presets.apply(sessionId,requested);
+   const outcome=await (admit===undefined?presets.apply(sessionId,requested):presets.apply(sessionId,requested,admit));
    return {requested,...outcome};
   }catch(error){
-   // The port reports every refusal as an outcome, so this is a defect guard and
+   if(admit!==undefined)throw error;
+   // The port reports every host refusal as an outcome, so this is a defect guard and
    // not a policy branch. Whatever it is, the conversation someone asked for is
    // still created and the fallback is still reported.
    this.options.report?.(error);
    return {requested,applied:false,reason:'failed'};
   }
  }
- private async createConversationNow(taskId:string,options:{allowUndecided?:boolean;ensureFirst?:boolean;agent?:WorkflowAgent;columnId?:string;outsideLane?:boolean}={}):Promise<CreatedConversation>{
+ private async createConversationNow(taskId:string,options:{allowUndecided?:boolean;ensureFirst?:boolean;agent?:WorkflowAgent;columnId?:string;outsideLane?:boolean;admit?:()=>Promise<void>}={}):Promise<CreatedConversation>{
   this.assertContext(taskId);let located=this.locatedTask(taskId);const store=this.hubs.hub(located.hubId);let before=located.task;const project=located.project;
   this.assertProjectRelocation(project,'creating a conversation');
   // A first-start request queued behind a message preparation must reuse the
@@ -1896,24 +1904,45 @@ export class KanbanApp {
   // A project whose policy always creates a worktree resolves that choice itself, so an
   // explicit first conversation cannot silently run in the base project and strand the
   // task without the worktree its policy promises.
+  let createdWorktree:TaskMessagePreparation['createdWorktree'];
   if(worktreePolicy(project)==='always'&&before.sessionIds.length===0&&createsDefaultWorktree(before,project)){
    const defaults=await this.worktreeDefaultsFor(before);
    if(defaults.kind==='unavailable')throw new KanbanError(defaults.reason.code,defaults.reason.message,defaults.reason.details);
-   await this.worktrees.request(taskId,{kind:'create',mode:'new',path:defaults.path,branchName:defaults.branchName,...(defaults.sourceBranch===undefined?{}:{sourceBranch:defaults.sourceBranch})});
+   await this.worktrees.request(taskId,{kind:'create',mode:'new',path:defaults.path,branchName:defaults.branchName,...(defaults.sourceBranch===undefined?{}:{sourceBranch:defaults.sourceBranch})},options.admit===undefined?{}:{admit:options.admit});
    located=this.locatedTask(taskId);before=located.task;
+   if(before.worktree!==null)createdWorktree={path:before.worktree.path,branch:before.worktree.branch};
   }
-  const projectDirectory=requireProjectPath(project);const workspaceId=await this.workspaceCoordinator?.ensureTaskWorkspace(located.hubId,before,project);const id=await this.sessions.create(projectDirectory,workspaceId);
+  const projectDirectory=requireProjectPath(project);
+  await options.admit?.();
+  const workspaceId=await this.workspaceCoordinator?.ensureTaskWorkspace(located.hubId,before,project,options.admit);
+  await options.admit?.();
+  const id=await this.sessions.create(projectDirectory,workspaceId,options.admit);
   try{
-   if(before.effectiveCwd!==projectDirectory)await this.sessions.setDirectory(id,before.effectiveCwd);
+   await options.admit?.();
+   if(before.effectiveCwd!==projectDirectory){
+    if(options.admit===undefined)await this.sessions.setDirectory(id,before.effectiveCwd);
+    else await this.sessions.setDirectory(id,before.effectiveCwd,undefined,options.admit);
+   }
    const agent=options.agent;
    // The conversation's name is its tab title, set before it can be read: the agent's
    // for a specialist, the authored main agent's for the main conversation.
    const title=agent===undefined?authoredMainAgent(located.board.workflow)?.name:agent.name;
-   if(title!==undefined&&this.sessions.title!==undefined){try{await this.sessions.title(id,title);}catch(error){this.options.report?.(error);}}
+   if(title!==undefined&&this.sessions.title!==undefined){
+    const admit=options.admit;
+    let admissionRefused=false;
+    try{
+     if(admit===undefined)await this.sessions.title(id,title);
+     else await this.sessions.title(id,title,async()=>{
+      try{await admit();}catch(error){admissionRefused=true;throw error;}
+     });
+    }catch(error){if(admissionRefused)throw error;this.options.report?.(error);}
+   }
    // The preset recomposes the Agent, so it is selected before the model, which is a
    // per-session selection applied afterwards.
-   const preset=agent===undefined?await this.applyBoardDefaultPreset(located.board,id):await this.applyAgentPreset(agent,id);
-   const model=agent===undefined?await this.applyBoardDefaultModel(located.board,id):await this.applyAgentModel(located.board,agent,id);
+   await options.admit?.();
+   const preset=agent===undefined?await this.applyBoardDefaultPreset(located.board,id,options.admit):await this.applyAgentPreset(agent,id,options.admit);
+   await options.admit?.();
+   const model=agent===undefined?await this.applyBoardDefaultModel(located.board,id,options.admit):await this.applyAgentModel(located.board,agent,id,options.admit);
    // The commit arbitrates ensure-first reuse: another path may have opened the main
    // conversation while this native session was being created. Only the persisted
    // winner is messaged; a speculative loser is archived, never persisted.
@@ -1923,7 +1952,7 @@ export class KanbanApp {
     // The binding and the route it fell back from are one durable record, written with
     // the attachment; the card and the instruction read it instead of a second field.
     const fallback=agent!==undefined&&model!==undefined&&!model.applied?{requested:model.requested,...(model.inUse===undefined?{}:{inUse:model.inUse})}:undefined;
-    await store.addSession(taskId,id,undefined,agent?.id,fallback);return {};
+    await store.addSession(taskId,id,undefined,agent?.id,fallback,options.admit);return {};
    };
    const committed=options.outsideLane===true?await this.serial(commit):await commit();
    if(committed.winner!==undefined){
@@ -1931,7 +1960,7 @@ export class KanbanApp {
     return {sessionId:committed.winner};
    }
    await this.applyBoardToolPolicy(id);
-   return {...(preset===undefined?{}:{preset}),...(model===undefined?{}:{model}),sessionId:id};}
+   return {...(preset===undefined?{}:{preset}),...(model===undefined?{}:{model}),...(createdWorktree===undefined?{}:{createdWorktree}),sessionId:id};}
   catch(error){
    // A creation that failed after the session existed leaves no task reference: the
    // native conversation is archived and the id and binding are rolled back.
@@ -1948,12 +1977,12 @@ export class KanbanApp {
   * refusal, not a fallback: the conversation is archived and the entry is held, so the
   * stage never runs on an agent nobody chose.
   */
- private async applyAgentPreset(agent:WorkflowAgent,sessionId:string):Promise<ConversationPresetOutcome|undefined>{
+ private async applyAgentPreset(agent:WorkflowAgent,sessionId:string,admit?:()=>Promise<void>):Promise<ConversationPresetOutcome|undefined>{
   const requested=agent.preset;
   if(requested===undefined)return undefined;
   const presets=this.options.presets;
   if(presets===undefined)throw new KanbanError('AGENT_PRESET_UNAVAILABLE','The agent preset cannot be selected in this host.',{agent:agent.id,preset:requested});
-  const outcome=await presets.apply(sessionId,requested);
+  const outcome=await (admit===undefined?presets.apply(sessionId,requested):presets.apply(sessionId,requested,admit));
   if(!outcome.applied)throw new KanbanError('AGENT_PRESET_UNAVAILABLE','The stage agent preset is not available on this host.',{agent:agent.id,preset:requested,reason:outcome.reason});
   return {requested,applied:true};
  }
@@ -1962,21 +1991,22 @@ export class KanbanApp {
   * route, then the deployment default. The fallback is recorded on the task so the card
   * and the stage instruction can report it.
   */
- private async applyAgentModel(board:Board,agent:WorkflowAgent,sessionId:string):Promise<ConversationModelOutcome|undefined>{
+ private async applyAgentModel(board:Board,agent:WorkflowAgent,sessionId:string,admit?:()=>Promise<void>):Promise<ConversationModelOutcome|undefined>{
   const models=this.options.models;
   if(models===undefined)return undefined;
   const mainModel=effectiveBoardModel(board.workflow);
   const requested=agent.model??mainModel;
   if(requested===undefined)return undefined;
   try{
-   const primary=await models.apply(sessionId,requested);
+   const primary=await (admit===undefined?models.apply(sessionId,requested):models.apply(sessionId,requested,admit));
    if(primary.applied)return {requested,applied:true};
    if(agent.model!==undefined&&mainModel!==undefined){
-    const fallback=await models.apply(sessionId,mainModel);
+    await admit?.();
+    const fallback=await (admit===undefined?models.apply(sessionId,mainModel):models.apply(sessionId,mainModel,admit));
     if(fallback.applied)return {requested,applied:false,reason:primary.reason,inUse:mainModel};
    }
    return {requested,applied:false,reason:primary.reason,...(primary.inUse===undefined?{}:{inUse:primary.inUse})};
-  }catch(error){this.options.report?.(error);return {requested,applied:false,reason:'failed'};}
+  }catch(error){if(admit!==undefined)throw error;this.options.report?.(error);return {requested,applied:false,reason:'failed'};}
  }
  /** Hold one stage entry because its agent preset is unavailable, without pausing auto mode. */
  private async recordAgentPresetHold(taskId:string,columnId:string,agent:WorkflowAgent):Promise<void>{
@@ -2009,16 +2039,28 @@ export class KanbanApp {
   return (await this.createConversationNow(taskId,{allowUndecided:true,ensureFirst:true,...(options.outsideLane===true?{outsideLane:true}:{})})).sessionId;
  }
  /** One agent's conversation, created with the agent's preset and model when missing. */
- private async ensureAgentConversation(taskId:string,agentId:string,columnId?:string,options:{outsideLane?:boolean}={}):Promise<string>{
+ private async ensureAgentConversation(taskId:string,agentId:string,columnId?:string,options:{outsideLane?:boolean;admit?:()=>Promise<void>}={}):Promise<string>{
+  return (await this.prepareAgentConversationNow(taskId,agentId,columnId,options)).sessionId;
+ }
+ private async prepareAgentConversationNow(taskId:string,agentId:string,columnId?:string,options:{outsideLane?:boolean;forMessage?:boolean;admit?:()=>Promise<void>}={}):Promise<TaskMessagePreparation>{
   const located=this.locatedTask(taskId);
   const open=agentConversationId(located.task,agentId);
-  if(open!==undefined)return open;
+  if(open!==undefined)return {sessionId:open,createdConversation:false};
   const closed=located.task.sessionIds.find(sessionId=>located.task.closedSessionIds.includes(sessionId)&&conversationAgent(located.task,sessionId)===agentId);
-  if(closed!==undefined){await this.hubs.hub(located.hubId).reopenSession(taskId,closed);return closed;}
+  if(closed!==undefined){await this.hubs.hub(located.hubId).reopenSession(taskId,closed,options.admit);return {sessionId:closed,createdConversation:false};}
   const agent=agentFor(located.board.workflow,agentId);
   invariant(agent!==undefined,'AGENT_NOT_FOUND','The workflow does not declare that agent.');
   try{
-   return (await this.createConversationNow(taskId,{allowUndecided:true,agent,...(columnId===undefined?{}:{columnId}),...(options.outsideLane===true?{outsideLane:true}:{})})).sessionId;
+   if(options.forMessage===true&&agent.preset!==undefined){
+    const availability=await this.options.presets?.checkAvailability?.(agent.preset);
+    if(availability?.applied!==true)throw new KanbanError('AGENT_PRESET_UNAVAILABLE','Verify that the specialist preset is available on this host before sending.',{agent:agent.id,preset:agent.preset,reason:availability?.reason??'unsupported'});
+   }
+   // The standalone path prepares a cold target like a main message. Card senders
+   // retain the earlier specialist behavior: Ask permits base, Always creates a checkout.
+   const createdForMessage=options.forMessage===true&&options.admit!==undefined?await this.prepareMessageWorktree(located,options.admit):undefined;
+   const created=await this.createConversationNow(taskId,{allowUndecided:true,agent,...(options.admit===undefined?{}:{admit:options.admit}),...(columnId===undefined?{}:{columnId}),...(options.outsideLane===true?{outsideLane:true}:{})});
+   const createdWorktree=createdForMessage??created.createdWorktree;
+   return {sessionId:created.sessionId,createdConversation:true,...(createdWorktree===undefined?{}:{createdWorktree})};
   }catch(error){
    if(error instanceof KanbanError&&error.code==='AGENT_PRESET_UNAVAILABLE'&&columnId!==undefined)await this.recordAgentPresetHold(taskId,columnId,agent);
    throw error;
@@ -2094,24 +2136,10 @@ export class KanbanApp {
   const stranded=(task:HubTask):boolean=>(task.heldMessages??[]).some(message=>!columns.has(message.columnId));
   const detached=(task:HubTask):boolean=>task.sessionRoles!==undefined
     &&Object.entries(task.sessionRoles).some(([,role])=>role.agent!==MAIN_AGENT_ID&&agentFor(board.workflow,role.agent)===undefined);
-  // A workflow write is not a task write: an edit that strands nothing must not bump
-  // the Hub revision, or a second board save would conflict with it.
+  // The workflow write reconciled its own draft; this post-commit repair stays only for
+  // older paths, and a board with nothing to repair never bumps the revision.
   if(!hub.tasks.some(task=>task.boardId===boardId&&(stranded(task)||detached(task))))return;
-  await this.hubs.hub(hubId).transact(draft=>{
-   const current=draft.boards.find(value=>value.id===boardId);if(current===undefined)return;
-   const defined=new Set(current.workflow.columns.map(column=>column.id));
-   for(const task of draft.tasks){
-    if(task.boardId!==boardId)continue;
-    if(task.sessionRoles!==undefined){
-     for(const [sessionId,role] of Object.entries(task.sessionRoles)){
-      if(role.agent!==MAIN_AGENT_ID&&agentFor(current.workflow,role.agent)===undefined)delete task.sessionRoles[sessionId];
-     }
-     if(Object.keys(task.sessionRoles).length===0)delete task.sessionRoles;
-    }
-    if(task.heldMessages===undefined)continue;
-    for(const message of dropHeldMessages(task,value=>!defined.has(value.columnId)))recordHeldMessageDiscard(task,{at:new Date().toISOString(),action:'discarded',columnId:message.columnId,reason:'stage-removed',...(message.agent===undefined?{}:{agent:message.agent})});
-   }
-  });
+  await this.hubs.hub(hubId).transact(draft=>operations.reconcileBoardWorkflow(draft,boardId,this.hubs.operationDeps()));
  }
  /** Run the stage-entry consequences of one placement: release or discard held messages. */
  private async onStagePlaced(taskId:string,columnId:string):Promise<void>{

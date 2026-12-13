@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto';
-import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools';
+import type { ParameterPropertySpec, ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools';
 import type { KanbanApp } from '../app.js';
 import type { BoardAdministration } from '../board-administration.js';
 import { KanbanError, invariant } from '../../shared/errors.js';
 import { composeWorkflowBatch, MAX_BATCH_OPERATIONS } from '../../domain/workflow-batch.js';
+
+/** The most boards one coordinated preview accepts. */
+const MAX_BATCH_BOARDS = 10;
 import { workflowCardReferences } from '../../domain/workflow-card-references.js';
 import { unifiedLineDiff } from '../../domain/workflow-diff-text.js';
 import { workflowImpact } from '../../domain/workflow-impact.js';
@@ -13,7 +16,7 @@ import type { WorkflowImpactReport } from '../../domain/workflow-impact.js';
 import type { AppliedBatchOperation } from '../../domain/workflow-batch.js';
 import type { WorkflowProblem } from '../../domain/workflow-diagnostics.js';
 import type { Workflow } from '../../shared/types.js';
-import type { WorkflowPreviewSnapshot } from '../workflow-preview-store.js';
+import type { WorkflowPreviewBoard, WorkflowPreviewSnapshot } from '../workflow-preview-store.js';
 import { WorkflowPreviewStore } from '../workflow-preview-store.js';
 import { actorOf, digestRefusal, normal, refusal, text, written } from './support.js';
 import { intent, revisionParameter, workflowWriteControls, type WorkflowAuthoringPort } from './authoring.js';
@@ -157,18 +160,8 @@ function problemsOf(error: KanbanError): WorkflowProblem[] | undefined {
  * changed Hub revision or digest is refused without saving, rebasing, or substituting
  * the live document.
  */
-export function batchTools(
-  app: KanbanApp,
-  port: WorkflowAuthoringPort = app.boards as BoardAdministration,
-  store: WorkflowPreviewStore = new WorkflowPreviewStore(),
-): ToolDefinition[] {
-  return [
-    normal('preview_workflow_batch',
-      'Review an ordered batch of structured workflow edits on one board without saving anything. The operations compose in order — set_agent, remove_agent, set_stage_agent, set_stage_prompt, set_stage_routes, and set_layout — and each uses the same rules and destination checks as its focused tool. Returns the exact candidate YAML, its textual diff, the SHA-256 of the candidate bytes, the reviewed base revision, the validation report with errors separated from warnings, the reviewed script authorization, and the cards and routes the candidate would affect. The report and the card references come from the same Hub snapshot as the quoted revision. A failing operation names its index and no preview handle is issued. Nothing is stored: the board, its revision history, its tasks, and its publication are unchanged. When a first response cannot carry the whole report or impact under the tool-result budget, it trims the listed material, keeps the true counts, and sets reportTruncated or impactTruncated; the complete reviewed report and impact are always readable from the same preview through part report or part impact. Pass preview_id with part, offset, and limit to read the candidate, diff, report, or impact again in order, by character offset. The returned YAML can still be measured with layout_metrics, including synthetic card counts.',
-      {
-        board_id: text('Board ID the batch edits. Required for a new preview and refused on a continued read.'),
-        expected_revision: revisionParameter,
-        operations: {
+/** The structured operations one board of a batch accepts, shared by the single and set forms. */
+const BATCH_OPERATIONS: ParameterPropertySpec = {
           type: 'array',
           description: 'The ordered structured operations. Each sees the result of the previous one, so add an agent before binding it and clear a binding before removing its agent. ' + MAX_BATCH_OPERATIONS + ' operations at most.',
           items: {
@@ -229,6 +222,30 @@ export function batchTools(
               },
             ],
           },
+        };
+
+export function batchTools(
+  app: KanbanApp,
+  port: WorkflowAuthoringPort = app.boards as BoardAdministration,
+  store: WorkflowPreviewStore = new WorkflowPreviewStore(),
+): ToolDefinition[] {
+  return [
+    normal('preview_workflow_batch',
+      'Review an ordered batch of structured workflow edits on one board, or a coordinated set of boards in one Hub, without saving anything. The operations compose in order — set_agent, remove_agent, set_stage_agent, set_stage_prompt, set_stage_routes, and set_layout — and each uses the same rules and destination checks as its focused tool. Returns the exact candidate YAML, its textual diff, the SHA-256 of the candidate bytes, the reviewed base revision, the validation report with errors separated from warnings, the reviewed script authorization, and the cards and routes the candidate would affect. The report and the card references come from the same Hub snapshot as the quoted revision. A failing operation names its index and no preview handle is issued. Nothing is stored: the board, its revision history, its tasks, and its publication are unchanged. When a first response cannot carry the whole report or impact under the tool-result budget, it trims the listed material, keeps the true counts, and sets reportTruncated or impactTruncated; the complete reviewed report and impact are always readable from the same preview through part report or part impact. Pass preview_id with part, offset, and limit to read the candidate, diff, report, or impact again in order, by character offset. The returned YAML can still be measured with layout_metrics, including synthetic card counts.',
+      {
+        board_id: text('Board ID the batch edits. Required for a new preview and refused on a continued read.'),
+        expected_revision: revisionParameter,
+        operations: BATCH_OPERATIONS,
+        boards: {
+          type: 'array',
+          description: 'A coordinated set: distinct boards of one Hub, each with its ordered operations, composed and reviewed from one Hub snapshot and saved together or not at all. Use it instead of board_id and operations. ' + MAX_BATCH_BOARDS + ' boards at most.',
+          items: {
+            type: 'object', additionalProperties: false,
+            properties: {
+              board_id: text('Board ID this entry edits.', true),
+              operations: BATCH_OPERATIONS,
+            },
+          },
         },
         preview_id: text('Opaque preview ID to read again instead of creating a preview.'),
         part: { type: 'string', enum: ['yaml', 'diff', 'report', 'impact'], description: 'The part a continued read returns: the candidate, its diff, the reviewed report, or its impact report. Defaults to yaml.' },
@@ -241,24 +258,147 @@ export function batchTools(
         await assertBoardWriteAllowed(app, exec);
         const conversationId = conversationOf(exec);
         if (args.preview_id !== undefined) {
-          invariant(args.board_id === undefined && args.expected_revision === undefined && args.operations === undefined && args.hub_id === undefined,
-            'INVALID_INPUT', 'A continued read names only preview_id, part, offset, and limit.');
+          invariant(args.expected_revision === undefined && args.operations === undefined && args.boards === undefined && args.hub_id === undefined,
+            'INVALID_INPUT', 'A continued read names only preview_id, board_id, part, offset, and limit.');
           const preview = store.get(args.preview_id, conversationId);
           const part = args.part ?? 'yaml';
+          const set = preview.boards === undefined ? undefined : preview.boards;
+          const selected = set === undefined
+            ? undefined
+            : (args.board_id === undefined ? set[0] : set.find(board => board.boardId === args.board_id));
+          invariant(args.board_id === undefined || set !== undefined, 'INVALID_INPUT', 'A single-board preview carries one board; omit board_id.');
+          invariant(set === undefined || selected !== undefined, 'BOARD_NOT_FOUND', 'No board of this coordinated preview has that identifier.');
           // The reviewed report and impact are retained as their exact rendered text,
           // so a first response that had to trim them can be completed from the same
           // immutable snapshot, never from live board state.
-          const source = part === 'diff' ? preview.diff
-            : part === 'report' ? preview.reportText
-            : part === 'impact' ? preview.impactText
-            : preview.candidate;
+          const material = selected ?? preview;
+          const source = part === 'diff' ? material.diff
+            : part === 'report' ? material.reportText
+            : part === 'impact' ? material.impactText
+            : material.candidate;
           const page = pageOf(source, args.offset, args.limit);
           return {
-            previewed: true as const, ...previewHeader(preview), part,
+            previewed: true as const, ...previewHeader(preview), ...(selected === undefined ? {} : { boardId: selected.boardId, manifestSha256: preview.manifestSha256, boardCount: set!.length, boards: set!.map(board => ({ boardId: board.boardId, boardName: board.boardName, sha256: board.sha256, baseSha256: board.baseSha256, operations: board.operations })) }), part,
             offset: page.offset, limit: page.limit, totalCharacters: page.totalCharacters,
             ...(part === 'yaml' ? { yaml: page.text } : part === 'diff' ? { diff: page.text } : { text: page.text }),
             ...(page.nextOffset === undefined ? {} : { nextOffset: page.nextOffset }),
           };
+        }
+        if (args.boards !== undefined) {
+          invariant(args.board_id === undefined && args.operations === undefined, 'INVALID_INPUT', 'A coordinated preview names boards instead of board_id and operations.');
+          invariant(args.expected_revision !== undefined, 'INVALID_INPUT', 'A coordinated preview requires expected_revision from the exact Hub read it composes against.');
+          const entries = args.boards as ReadonlyArray<{ board_id?: unknown; operations?: unknown }>;
+          invariant(entries.length > 0 && entries.length <= MAX_BATCH_BOARDS, 'INVALID_INPUT', 'A coordinated preview requires between 1 and ' + MAX_BATCH_BOARDS + ' boards.');
+          const boardIds = entries.map(entry => typeof entry.board_id === 'string' ? entry.board_id.trim() : '');
+          invariant(boardIds.every(id => id.length > 0), 'INVALID_INPUT', 'Every board of a coordinated preview needs a nonblank board_id.');
+          invariant(new Set(boardIds).size === boardIds.length, 'INVALID_INPUT', 'A board appears more than once in the coordinated preview.');
+          const firstFound = app.hubs.findBoard(boardIds[0]!);
+          invariant(firstFound, 'BOARD_NOT_FOUND', 'Board does not exist: ' + boardIds[0] + '.');
+          const hubId = args.hub_id ?? firstFound.hubId;
+          const hub = app.hubs.requireHub(hubId);
+          const hubRevision = hub.revision;
+          // One refusal shape: it names the board and operation when it can, and it never
+          // stores a handle, so an invalid member leaves no coordinated preview.
+          const refuseSet = (error: KanbanError, extra: Record<string, unknown> = {}) => ({
+            previewed: false as const, hubId, hubRevision, boardIds,
+            error: {
+              code: error.code, message: error.message,
+              ...(typeof error.details?.boardId === 'string' ? { boardId: error.details.boardId } : {}),
+              ...(typeof error.details?.index === 'number' ? { operationIndex: error.details.index } : {}),
+              ...(typeof error.details?.operation === 'string' ? { operation: error.details.operation } : {}),
+            },
+            ...extra,
+          });
+          if (args.expected_revision !== hubRevision) {
+            return refuseSet(new KanbanError('REVISION_CONFLICT', 'The Hub revision changed since the read this coordinated batch quotes; nothing was previewed. Read the Hub again and quote revision ' + hubRevision + '.', { hubRevision, staleRevision: args.expected_revision }));
+          }
+          const availability = await port.agentAvailability?.();
+          const built: WorkflowPreviewBoard[] = [];
+          let totalOperations = 0;
+          for (const [index, boardId] of boardIds.entries()) {
+            const board = hub.boards.find(value => value.id === boardId);
+            if (board === undefined) return refuseSet(new KanbanError('BOARD_NOT_FOUND', 'Board does not exist in this Hub: ' + boardId + '.', { boardId }));
+            const cards = workflowCardReferences(hub, board.id);
+            let composition;
+            try {
+              composition = composeWorkflowBatch({ text: board.workflowYaml, operations: entries[index]!.operations as readonly unknown[] });
+            } catch (error) {
+              if (!(error instanceof KanbanError)) throw error;
+              const problems = problemsOf(error);
+              const named = new KanbanError(error.code, error.message, { ...error.details, boardId });
+              if (problems === undefined) return refuseSet(named);
+              const invalid = composeWorkflowReport({ valid: false, problems, difference: null, warnings: [], affectedCards: [], workflow: null, previous: null });
+              return refuseSet(named, { boardId, problems, report: reportOf(invalid, null, args.detail) });
+            }
+            const review = reviewWorkflowText({ text: composition.text, previousText: board.workflowYaml, cards, ...(availability === undefined ? {} : { availability }) });
+            if (!review.valid || review.workflow === null) {
+              const invalid = composeWorkflowReport(review);
+              return refuseSet(new KanbanError('INVALID_WORKFLOW', 'The composed document of board "' + board.name + '" is not a valid workflow; nothing was previewed.', { boardId: board.id }),
+                { boardId: board.id, problems: review.problems, report: reportOf(invalid, review.workflow, args.detail) });
+            }
+            const orphaned = orphanedStageReferences(review.workflow, cards);
+            const scripts = port.describeScriptImpact === undefined
+              ? { inspected: false, impacts: [] }
+              : await port.describeScriptImpact({ hub, board, before: review.previous, after: review.workflow });
+            const report = composeWorkflowReport(review, scripts.impacts);
+            const shaped = reportOf(report, review.workflow, args.detail);
+            if (orphaned.length > 0) {
+              return refuseSet(new KanbanError('WORKFLOW_ORPHAN_COLUMNS', 'The candidate of board "' + board.name + '" would orphan existing task columns: ' + orphaned.join(', ') + '.', { boardId: board.id }), { boardId: board.id, report: shaped });
+            }
+            const impact = workflowImpact(review.previous, review.workflow, cards);
+            built.push({
+              boardId: board.id, boardName: board.name,
+              baseSha256: digestOf(board.workflowYaml), sha256: digestOf(composition.text), candidate: composition.text,
+              diff: unifiedLineDiff(board.workflowYaml, composition.text), operations: composition.operations.length,
+              reportText: JSON.stringify(shaped, null, 2), impactText: JSON.stringify(impact, null, 2),
+            });
+            totalOperations += composition.operations.length;
+          }
+          const first = built[0]!;
+          const manifestSha256 = digestOf(JSON.stringify({ v: 1, hubId, hubRevision, boards: built.map(board => ({ boardId: board.boardId, sha256: board.sha256 })) }));
+          const preview = store.keep({
+            conversationId, hubId, boardId: first.boardId, hubRevision,
+            baseSha256: first.baseSha256, sha256: manifestSha256, candidate: first.candidate,
+            diff: first.diff, operations: totalOperations,
+            reportText: first.reportText, impactText: first.impactText,
+            boards: built, manifestSha256,
+          });
+          const boardSummaries = built.map(board => ({ boardId: board.boardId, boardName: board.boardName, sha256: board.sha256, baseSha256: board.baseSha256, operations: board.operations }));
+          const firstResponse = (input: {
+            report: WorkflowWriteReport | WorkflowReportSummary;
+            impact: WorkflowImpactReport;
+            truncated: boolean;
+            yamlBudget: number;
+            diffBudget: number;
+          }) => {
+            const yamlPage = pageOf(first.candidate, 0, undefined, input.yamlBudget);
+            const diffPage = pageOf(first.diff, 0, undefined, input.diffBudget);
+            return {
+              previewed: true as const,
+              previewId: preview.id, hubId, hubRevision, manifestSha256, boardCount: built.length,
+              boards: boardSummaries,
+              boardId: first.boardId,
+              yaml: yamlPage.text, yamlOffset: yamlPage.offset, yamlTotalCharacters: yamlPage.totalCharacters,
+              ...(yamlPage.nextOffset === undefined ? {} : { yamlNextOffset: yamlPage.nextOffset }),
+              diff: diffPage.text, diffOffset: diffPage.offset, diffTotalCharacters: diffPage.totalCharacters,
+              ...(diffPage.nextOffset === undefined ? {} : { diffNextOffset: diffPage.nextOffset }),
+              report: input.report, reportTruncated: input.truncated, reportCharacters: first.reportText.length,
+              impact: input.impact, impactTruncated: input.truncated, impactCharacters: first.impactText.length,
+            };
+          };
+          const firstReport = JSON.parse(first.reportText) as WorkflowWriteReport | WorkflowReportSummary;
+          const firstImpact = JSON.parse(first.impactText) as WorkflowImpactReport;
+          const variants = [
+            firstResponse({ report: firstReport, impact: firstImpact, truncated: false, yamlBudget: PREVIEW_PAGE_ESCAPED, diffBudget: PREVIEW_PAGE_ESCAPED }),
+            firstResponse({ report: trimReport(firstReport), impact: trimImpact(firstImpact), truncated: true, yamlBudget: PREVIEW_PAGE_ESCAPED, diffBudget: PREVIEW_PAGE_ESCAPED }),
+            firstResponse({ report: trimReport(firstReport), impact: trimImpact(firstImpact), truncated: true, yamlBudget: 200, diffBudget: 200 }),
+          ];
+          let response = variants[variants.length - 1]!;
+          for (const variant of variants) {
+            response = variant;
+            if (renderedLength(variant) <= INITIAL_RENDER_BUDGET) break;
+          }
+          return response;
         }
         invariant(args.board_id !== undefined, 'INVALID_INPUT', 'A new preview requires board_id, expected_revision, and operations.');
         invariant(args.expected_revision !== undefined, 'INVALID_INPUT', 'A new preview requires expected_revision from the exact board read it composes against.');
@@ -367,7 +507,7 @@ export function batchTools(
       }),
 
     normal('apply_workflow_batch',
-      intent + 'Save exactly the workflow document a preview_workflow_batch preview returned. It names only the preview handle and its expected candidate digest; it accepts no operations, document, revision, or publishing choice. Review the exact candidate and its impacts with the user and obtain explicit approval first: a preview handle is not approval. The write stores the previewed bytes in one local change, refuses a stale Hub revision or a changed digest without saving anything or rebasing, returns the stored digest and the revision its own write committed, and keeps publishing separate.',
+      intent + 'Save exactly the workflow document, or the coordinated set of board documents, a preview_workflow_batch preview returned. It names only the preview handle and its expected candidate digest; it accepts no operations, document, revision, or publishing choice, and a coordinated set commits in one Hub transaction or saves none of it. A successful commit, not the preview, is what activates the new instructions. Review the exact candidate and its impacts with the user and obtain explicit approval first: a preview handle is not approval. The write stores the previewed bytes in one local change, refuses a stale Hub revision or a changed digest without saving anything or rebasing, returns the stored digest and the revision its own write committed, and keeps publishing separate.',
       {
         preview_id: text('The preview handle to apply.', true),
         expect_sha256: text('The candidate digest the preview reported; a mismatch refuses the apply.', true),
@@ -384,6 +524,39 @@ export function batchTools(
             error: { code: 'EXPECTED_SHA256_MISMATCH', message: 'The digest does not match the previewed candidate; nothing was saved.' },
             expected: args.expect_sha256, actual: preview.sha256,
           };
+        }
+        if (preview.boards !== undefined) {
+          // A coordinated set applies only through the Hub-wide commit: one transaction,
+          // one revision, and no per-board fallback that could leave a partial set.
+          invariant(preview.manifestSha256 !== undefined, 'INVALID_PREVIEW', 'The coordinated preview has no manifest digest.');
+          invariant(port.saveWorkflowBatchReviewed !== undefined, 'BATCH_UNAVAILABLE', 'This composition cannot commit a coordinated set.');
+          try {
+            const value = await port.saveWorkflowBatchReviewed({
+              hubId: preview.hubId,
+              expectedRevision: preview.hubRevision,
+              entries: preview.boards.map(board => ({ boardId: board.boardId, sha256: board.sha256, candidate: board.candidate })),
+              actor: actorOf(exec), origin: 'tool',
+              ...(args.detail === undefined ? {} : { detail: args.detail }),
+            });
+            const verified = value.entries.every(entry => preview.boards!.find(board => board.boardId === entry.boardId)?.sha256 === entry.sha256);
+            return {
+              saved: true as const,
+              previewId: preview.id, hubId: preview.hubId, manifestSha256: preview.manifestSha256,
+              hubRevision: value.committedRevision, committedRevision: value.committedRevision,
+              boardCount: value.entries.length,
+              boards: value.entries.map(entry => ({ boardId: entry.boardId, name: entry.name, sha256: entry.sha256, baseSha256: entry.baseSha256, report: entry.report })),
+              verified,
+            };
+          } catch (error) {
+            const refused = refusal(error);
+            const digest = digestRefusal(error);
+            if (error instanceof KanbanError && error.code === 'REVISION_CONFLICT') {
+              return { saved: false as const, previewId: preview.id, hubId: preview.hubId, manifestSha256: preview.manifestSha256, stalePreview: true, error: { code: error.code, message: error.message } };
+            }
+            if (refused !== undefined) return { ...refused, previewId: preview.id, hubId: preview.hubId, manifestSha256: preview.manifestSha256 };
+            if (digest !== undefined) return { ...digest, previewId: preview.id, hubId: preview.hubId, manifestSha256: preview.manifestSha256 };
+            throw error;
+          }
         }
         try {
           const value = await port.saveWorkflowReviewed({

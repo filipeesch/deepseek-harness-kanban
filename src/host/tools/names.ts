@@ -39,6 +39,7 @@ export const PRODUCT_TOOL_NAMES: readonly string[] = [
   'patch_plan',
   'pause_task',
   'preview_workflow_batch',
+  'read_conversation',
   'read_team_file',
   'remove_stage',
   'render_workflow_diagram',

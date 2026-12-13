@@ -37,6 +37,8 @@ import { SharingProviderRegistry } from './host/sharing/provider.js';
 import { createNativePorts } from './host/native.js';
 import { InterCardMessaging } from './host/inter-card-messaging.js';
 import { createNativeTaskMessageDelivery } from './host/task-message-native.js';
+import { deliveryRecorded } from './host/plugin-message-delivery.js';
+import { TASK_MESSAGE_SOURCE_KIND } from './host/task-message.js';
 import { registerConversationFacts } from './host/conversation-facts.js';
 import { GitAdapter } from './host/git.js';
 import { KanbanApp } from './host/app.js';
@@ -54,6 +56,11 @@ import { registerHeldMessageBatch } from './host/held-message-batch.js';
 import { createSessionHistory } from './host/session-history.js';
 import { HubTeamSkills } from './host/hub-skills/mount.js';
 import { resolveHubSkillScope, type HubSkillLineageFacts } from './host/hub-skill-scope.js';
+import { authorizeStandaloneSend, authorizeTranscript, standaloneAffiliation, type ConversationAccessPorts } from './host/conversation-access.js';
+import { registerStageInstructionUpdate } from './host/stage-instruction-update.js';
+import { receivedMessageSender } from './host/task-message-provenance.js';
+import { createPersistedSessionReader } from './host/persisted-session-reader.js';
+import { conversationAgent } from './domain/conversation-role.js';
 import { createHostSessionRepair } from './host/session-repair-host.js';
 import { openScheduleRunStorage } from './host/schedule-run-storage.js';
 import { ScheduleRunRegistry } from './host/schedule-runs.js';
@@ -225,6 +232,22 @@ export async function apply(ctx:Context):Promise<void>{
  try{questions=await openQuestionStorage(ctx);}catch(error){await storage.close();throw error;}
  const lifetime=new AbortController();
  const history=createSessionHistory(ctx);
+ // Persisted-log reader: the notice acknowledgement must rest on disk evidence, not on
+ // the live observer, which prefers memory. The checkpoint below is the durability
+ // barrier; this read-only handle is the proof it produced.
+ // Optional: a composition without the persistence service keeps the notice pending
+ // and never acknowledges it; the service is not a required injection.
+ const persistenceReader=createPersistedSessionReader({open:async(id,access)=>{
+  const persistence=(ctx.get('sessionPersistence') as {open(id:SessionId,access:'read'):Promise<import('./host/persisted-session-reader.js').PersistedReadHandle>}|undefined);
+  if(persistence===undefined)throw new Error('Session persistence is unavailable.');
+  return persistence.open(id,access);
+ }});
+ const durableEvents=persistenceReader;
+ const flushSession=async(sessionId:string):Promise<boolean>=>{
+  const session=ctx.sessions.get(SessionId(sessionId));
+  if(session===undefined)return false;
+  return ctx.sessions.flush(session);
+ };
  let conversationFacts!:Awaited<ReturnType<typeof registerConversationFacts>>;
  try{conversationFacts=await registerConversationFacts(ctx);ctx.effect(()=>()=>conversationFacts.dispose());}catch(error){conversationFacts?.dispose();await questions.close().catch(()=>undefined);await storage.close().catch(()=>undefined);throw error;}
  const native=createNativePorts(ctx,{conversationFacts,history});const hubs=await HubRepository.open(opened.storage);
@@ -285,6 +308,16 @@ export async function apply(ctx:Context):Promise<void>{
    };
   }catch{return undefined;}
  };
+ // The verified Hub scope a passive read, a standalone send, and Hub skills share:
+ // card ownership, explicit lineage, and native workspace membership, never a guess.
+ const conversationWorkspaces=()=>ctx.workspaceRegistry.list().map(workspace=>({id:String(workspace.id),sessionIds:workspace.sessionIds.map(String)}));
+ const conversationAccess:ConversationAccessPorts={
+  bySession:id=>{const located=app.locator.bySession(id);return located===undefined?undefined:{hubId:located.hubId,taskId:located.task.id};},
+  byTask:id=>{const located=app.locator.byTask(id);return located===undefined?undefined:{hubId:located.hubId};},
+  lineage:hubSkillLineage,
+  workspaces:async()=>conversationWorkspaces(),
+  hubs:()=>hubs.list().map(hub=>({id:hub.id,projects:hub.projects.map(project=>({...(project.workspaceId===undefined?{}:{workspaceId:project.workspaceId})}))})),
+ };
  const hubSkills=new HubTeamSkills({
   scope:async sessionId=>{
    try{
@@ -338,7 +371,22 @@ export async function apply(ctx:Context):Promise<void>{
   });
   ctx.effect(()=>()=>runtimeFiber.dispose(),'kanban.optionalScriptedRuntime');
  }
- const taskMessages=new InterCardMessaging({locateBySession:id=>app.locator.bySession(id),locate:id=>app.locator.byTask(id),prepare:id=>app.prepareMessageConversation(id),hold:(taskId,message)=>app.holdMessage(taskId,message),agentConversation:(taskId,agent)=>app.conversationForAgent(taskId,agent),delivery:taskMessageDelivery,activity:task=>app.taskActivity(task)});
+ const taskMessages=new InterCardMessaging({
+  locateBySession:id=>app.locator.bySession(id),locate:id=>app.locator.byTask(id),
+  prepare:(id,admit)=>app.prepareMessageConversation(id,admit),
+  hold:(taskId,message)=>app.holdMessage(taskId,message),
+  agentConversation:(taskId,agent,admit)=>app.conversationForAgent(taskId,agent,admit),
+  prepareAgent:(taskId,agent,admit)=>app.prepareAgentMessageConversation(taskId,agent,admit),
+  currentAgentConversation:(taskId,agent)=>{const located=app.locator.byTask(taskId);if(located===undefined)return undefined;return located.task.sessionIds.find(id=>!located.task.closedSessionIds.includes(id)&&located.task.sessionRoles?.[id]?.agent===agent);},
+  recordedDelivery:async(sessionIds,requestId)=>{
+   for(const id of sessionIds){
+    const events=(await history.read(id,{signal:AbortSignal.any([lifetime.signal,AbortSignal.timeout(30_000)])})).events;
+    if(deliveryRecorded(events,TASK_MESSAGE_SOURCE_KIND,requestId))return id;
+   }
+   return undefined;
+  },
+  delivery:taskMessageDelivery,activity:task=>app.taskActivity(task),
+ });
  sharing.setNotify(()=>{app.sharingChanged();sharingChanged();});
  const scheduleRuns=new ScheduleRunRegistry({storage:schedules.storage,now:()=>new Date().toISOString(),onChange:()=>app.activityChanged(),report});
  const scheduleWatcher=new ScheduleArchiveWatcher({
@@ -387,9 +435,9 @@ export async function apply(ctx:Context):Promise<void>{
   runtime:()=>scheduleRuns.runtimeByHub(),
   modelCatalog:refresh=>sessionModels.catalog(refresh),
  });
- let offTools:(()=>void)|undefined;let offWire:(()=>void)|undefined;let offDownload:(()=>Promise<void>)|undefined;let offGuards:(()=>void)|undefined;let offContext:(()=>void)|undefined;let offStageNotice:(()=>void)|undefined;let offQuestionNotice:(()=>void)|undefined;let offHandoff:(()=>void)|undefined;let offHeldBatch:(()=>void)|undefined;let offSignals:(()=>void)|undefined;let offAdoption:(()=>void)|undefined;let offScheduleStatus:(()=>void)|undefined;let offBoardPolicy:(()=>void)|undefined;let offHubSkills:(()=>void)|undefined;
+ let offTools:(()=>void)|undefined;let offWire:(()=>void)|undefined;let offDownload:(()=>Promise<void>)|undefined;let offGuards:(()=>void)|undefined;let offContext:(()=>void)|undefined;let offStageNotice:(()=>void)|undefined;let offStageUpdate:(()=>void)|undefined;let offQuestionNotice:(()=>void)|undefined;let offHandoff:(()=>void)|undefined;let offHeldBatch:(()=>void)|undefined;let offSignals:(()=>void)|undefined;let offAdoption:(()=>void)|undefined;let offScheduleStatus:(()=>void)|undefined;let offBoardPolicy:(()=>void)|undefined;let offHubSkills:(()=>void)|undefined;
  ctx.effect(()=>async()=>{
-  lifetime.abort();offBoardPolicy?.();offHubSkills?.();offHubSkillWorkspace();await hubSkills.dispose();boardToolPolicy.dispose();offTools?.();offWire?.();void offDownload?.();offGuards?.();offContext?.();offStageNotice?.();offQuestionNotice?.();offHandoff?.();offHeldBatch?.();offSignals?.();offAdoption?.();offScheduleStatus?.();offSchedules();
+  lifetime.abort();offBoardPolicy?.();offHubSkills?.();offHubSkillWorkspace();await hubSkills.dispose();boardToolPolicy.dispose();offTools?.();offWire?.();void offDownload?.();offGuards?.();offContext?.();offStageNotice?.();offStageUpdate?.();offQuestionNotice?.();offHandoff?.();offHeldBatch?.();offSignals?.();offAdoption?.();offScheduleStatus?.();offSchedules();
   scheduleCoordinator.dispose();
   try{await scheduleCoordinator.settle();}finally{
    scheduleWatcher.dispose();
@@ -428,7 +476,38 @@ const sessionOrigin=(session:unknown):string|undefined=>{
 const sessionParent=(session:unknown):string|undefined=>{
  try{const id=(session as {header?:{parentSession?:unknown}}|undefined)?.header?.parentSession;return id===undefined?undefined:String(id);}catch{return undefined;}
 };
-offTools=registerProductTools(ctx,app,taskMessages,{revisions,images:createWorkflowImagePort(ctx),plans:createPlanFilePort(ctx),sessionOrigin,sessionParent});
+offTools=registerProductTools(ctx,app,taskMessages,{revisions,images:createWorkflowImagePort(ctx),plans:createPlanFilePort(ctx),sessionOrigin,sessionParent,
+  conversations:{
+   history:async id=>(await history.read(id,{signal:AbortSignal.any([lifetime.signal,AbortSignal.timeout(30_000)])})).events,
+   authorize:(caller,target)=>authorizeTranscript(conversationAccess,caller,target),
+   conversation:id=>{const located=app.locator.bySession(id);if(located===undefined)return undefined;const agent=conversationAgent(located.task,id);return {taskId:located.task.id,...(agent===undefined?{}:{agent}),open:!located.task.closedSessionIds.includes(id),columnId:located.task.columnId};},
+   receivedSender:source=>{
+    const recordedTask=typeof source.senderTaskId==='string'&&source.senderTaskId.length>0?source.senderTaskId:undefined;
+    const senderSessionId=typeof source.senderSessionId==='string'&&source.senderSessionId.length>0?source.senderSessionId:undefined;
+    // The durable record names the origin. A session adopted into a card later must not
+    // relabel the messages it sent as a standalone chat.
+    if(source.senderKind==='standalone')return {kind:'standalone' as const,...(senderSessionId===undefined?{}:{sessionId:senderSessionId})};
+    if(source.senderKind==='card'&&recordedTask!==undefined)return {kind:'card' as const,taskId:recordedTask,...(senderSessionId===undefined?{}:{sessionId:senderSessionId}),...(typeof source.senderAgent==='string'&&source.senderAgent.length>0?{agent:source.senderAgent}:{})};
+    // A legacy record without a sender kind falls back to current membership.
+    const senderTaskId=recordedTask??(senderSessionId===undefined?undefined:app.locator.bySession(senderSessionId)?.task.id);
+    if(senderTaskId===undefined)return {kind:'standalone' as const,...(senderSessionId===undefined?{}:{sessionId:senderSessionId})};
+    const recorded=typeof source.senderAgent==='string'&&source.senderAgent.length>0?source.senderAgent:undefined;
+    const bound=senderSessionId===undefined?undefined:conversationAgent(app.hubs.findTask(senderTaskId)?.task??{sessionRoles:undefined},senderSessionId);
+    const agent=recorded??bound;
+    return {kind:'card' as const,taskId:senderTaskId,...(senderSessionId===undefined?{}:{sessionId:senderSessionId}),...(agent===undefined?{}:{agent})};
+   },
+  },
+  standaloneMessages:{
+   currentHub:(caller,target)=>standaloneAffiliation(conversationAccess,conversationWorkspaces(),caller,target)?.hubId,
+   executable:agent=>ctx.tools.executable('send_task_message',agent),
+   hasTask:id=>app.locator.bySession(id)!==undefined,
+   authorize:async(caller,target)=>{
+    const value=await authorizeStandaloneSend(conversationAccess,caller,target);
+    if(value===undefined)return undefined;
+    return {hubId:value.hubId,hubName:hubs.requireHub(value.hubId).name};
+   },
+  },
+});
  // An agent starts here for every lifecycle edge: a new conversation, a resume, and
  // a delegated child that joins its parent's preset revision.
  const offAgentCreated=ctx.on('agent/created',({agent})=>{boardToolPolicy.track(agent);confinedStartPin.track(agent);return undefined;},{global:true});
@@ -447,6 +526,20 @@ offTools=registerProductTools(ctx,app,taskMessages,{revisions,images:createWorkf
  offContext=registerTaskContextInjection(ctx,app.locator,{history,report,sharingView:hubId=>app.boards.sharingView(hubId),conversationFacts:id=>app.conversationFacts(id),attachments:task=>app.taskAttachmentPaths(task).map(entry=>({name:entry.attachment.name,bytes:entry.attachment.bytes,path:entry.path}))});
  // Registered after the first-contact injection so the notice sees the context message it just prepended.
  offStageNotice=registerStageNotice(ctx,app.locator,{history,report});
+ // A committed instruction change reaches the responsible conversation at its next
+ // already-admitted request; the truthful log append clears the pending version.
+ offStageUpdate=registerStageInstructionUpdate(ctx,{
+  locator:app.locator,durableEvents,flush:flushSession,report,
+  clear:async(taskId,entryId,version)=>{
+   const located=app.locator.byTask(taskId);
+   if(located===undefined)return;
+   await app.hubs.hub(located.hubId).transact(draft=>{
+    const task=draft.tasks.find(value=>value.id===taskId);
+    const pending=task?.instructionUpdate;
+    if(pending!==undefined&&pending.entryId===entryId&&pending.version<=version)delete task!.instructionUpdate;
+   });
+  },
+ });
  // The agent is told which rounds are open before it plans the step, so it neither repeats
  // them nor treats a steering message as their answer.
  offQuestionNotice=registerQuestionNotice(ctx,{rounds:id=>app.questions.getRounds(id)});

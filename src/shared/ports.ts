@@ -18,7 +18,7 @@ export interface LegacyStateReader {
   close(): Promise<void>;
 }
 export interface WorkspaceInfo { id: string; path: string; title: string; sessionIds: string[]; hidden: boolean }
-export interface WorkspaceEnsureOptions { title?: string; hidden?: boolean }
+export interface WorkspaceEnsureOptions { title?: string; hidden?: boolean; admit?: () => Promise<void> }
 export interface WorkspacePort {
   /** Best-effort host capability; `setHidden` is safe to call and no-ops when the host cannot hide. */
   readonly supportsHidden: boolean;
@@ -78,12 +78,12 @@ export type HumanPromptPart =
 export type HumanPromptContent = readonly HumanPromptPart[];
 
 export interface SessionPort extends SessionTopologyPort {
-  create(projectPath: string, workspaceId?: string): Promise<string>;
+  create(projectPath: string, workspaceId?: string, admit?: () => Promise<void>): Promise<string>;
   /** Raw recorded native directory; recovery must still see a missing current worktree. */
   directory(sessionId: string): Promise<string>;
   /** Fail closed unless the expected canonical directory exists and the native effective directory resolves to it. Never recover or grant access. */
   validateDirectory(sessionId: string, expected: string): Promise<void>;
-  setDirectory(sessionId: string, directory: string, signal?: AbortSignal): Promise<void>;
+  setDirectory(sessionId: string, directory: string, signal?: AbortSignal, admit?: () => Promise<void>): Promise<void>;
   isIdle(sessionId: string): Promise<boolean>;
   /** The same verdict with the bounded facts behind it; absent keeps only the boolean contract. */
   idleReport?(sessionId: string): Promise<ConversationIdleReport>;
@@ -99,7 +99,7 @@ export interface SessionPort extends SessionTopologyPort {
    */
   sendHumanPrompt(sessionId: string, content: HumanPromptContent, requestId: string): Promise<void>;
   /** Set one conversation's native title; absent when the host exposes no rename. */
-  title?(sessionId: string, title: string): Promise<void>;
+  title?(sessionId: string, title: string, admit?: () => Promise<void>): Promise<void>;
   /** Deliver one stage instruction as a plugin-sourced message that starts the turn. */
   deliverStageInstruction(sessionId: string, delivery: StageInstructionDelivery): Promise<void>;
   archive(sessionId: string, options?: SessionArchiveOptions): Promise<void>;
@@ -162,7 +162,7 @@ export interface GitPort {
    * refusal a destructive operation decides before it mutates anything else.
    */
   assertRemovable(project: GitProject, path: string, sessionIds: string[], repository?: GitRepository): Promise<void>;
-  create(project: GitProject, request: CreateWorktree, sessionIds: string[], signal?: AbortSignal, repository?: GitRepository, options?: { sourceCommit?: string; beforeWrite?: () => void }): Promise<GitTree>;
+  create(project: GitProject, request: CreateWorktree, sessionIds: string[], signal?: AbortSignal, repository?: GitRepository, options?: { sourceCommit?: string; beforeWrite?: () => void | Promise<void> }): Promise<GitTree>;
   remove(project: GitProject, path: string, discardChanges: boolean, sessionIds: string[], signal?: AbortSignal, repository?: GitRepository, options?: { verifiedClean?: boolean }): Promise<void>;
   /** Best-effort repair of moved linked worktrees; returns after the repository admin files were repaired. */
   repair(project: GitProject, worktreePaths: string[], sessionIds: string[], signal?: AbortSignal, repository?: GitRepository): Promise<void>;
@@ -181,7 +181,7 @@ export interface CommandResult { exitCode: number; stdout: string; stderr: strin
  */
 export type GitDeadline = 'read' | 'tree' | 'write';
 export interface GitExecutor {
-  run(project: GitProject, args: string[], sessionIds: string[], signal?: AbortSignal, write?: boolean, deadline?: GitDeadline): Promise<CommandResult>;
+  run(project: GitProject, args: string[], sessionIds: string[], signal?: AbortSignal, write?: boolean, deadline?: GitDeadline, admit?: () => void | Promise<void>): Promise<CommandResult>;
   assertPolicy(project: GitProject, paths: string[], sessionIds: string[], write: boolean): Promise<void>;
 }
 

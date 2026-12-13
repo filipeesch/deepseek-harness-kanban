@@ -1,7 +1,9 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 import { mkdir } from 'node:fs/promises';
 import { KanbanError } from '../../src/shared/errors.js';
+import { InterCardMessaging } from '../../src/host/inter-card-messaging.js';
+import { createTaskMessageDelivery } from '../../src/host/task-message-delivery.js';
 import { fixture, taskWithConversation } from './helpers.js';
 
 let active: Array<Awaited<ReturnType<typeof fixture>>> = [];
@@ -10,6 +12,33 @@ async function setup() { const value = await fixture(); active.push(value); retu
 const TITLE = 'Message target';
 
 describe('message conversation preparation', () => {
+  it.each(['ask', 'always'] as const)('refuses an unavailable cold specialist preset without provisioning under %s', async worktreePolicy => {
+    const checkAvailability = vi.fn(async () => ({ applied: false, reason: 'unavailable' } as const));
+    const apply = vi.fn(async () => ({ applied: false, reason: 'unavailable' } as const));
+    const f = await fixture({ presets: { checkAvailability, apply } });
+    active.push(f);
+    await f.store.saveProject({ ...f.project, worktreePolicy });
+    await f.store.saveBoardWorkflow(f.board.id, f.board.workflowYaml + '\nagents:\n  - id: reviewer\n    name: Reviewer\n    preset: missing-preset\n');
+    const task = await f.app.createTask({ projectId: f.project.id, title: TITLE, description: '' });
+    const before = f.store.requireTask(task.id);
+    const deliver = vi.fn(async () => {});
+    const service = new InterCardMessaging({
+      locateBySession: () => undefined, locate: id => f.app.locator.byTask(id),
+      prepare: (id, admit) => f.app.prepareMessageConversation(id, admit),
+      agentConversation: (id, agent, admit) => f.app.conversationForAgent(id, agent, admit),
+      prepareAgent: (id, agent, admit) => f.app.prepareAgentMessageConversation(id, agent, admit),
+      hold: async () => {}, delivery: { deliver },
+    });
+    await expect(service.send({ senderSessionId: 'standalone', standalone: { hubId: f.hub.id, hubName: 'Hub' }, targetTaskId: task.id, agent: 'reviewer', body: 'Hello', callId: 'missing-preset', reauthorize: async () => true }))
+      .rejects.toMatchObject({ code: 'AGENT_PRESET_UNAVAILABLE' });
+    expect(checkAvailability).toHaveBeenCalledExactlyOnceWith('missing-preset');
+    expect(f.store.requireTask(task.id)).toEqual(before);
+    expect(f.git.created).toBe(0);
+    expect(f.sessions.dirs.size).toBe(0);
+    expect(apply).not.toHaveBeenCalled();
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
   it('uses the first open conversation without preparing anything', async () => {
     const f = await setup();
     const task = await taskWithConversation(f.app, { projectId: f.project.id, title: TITLE, description: '' });
@@ -17,6 +46,185 @@ describe('message conversation preparation', () => {
     expect(prepared).toEqual({ sessionId: task.sessionIds[0], createdConversation: false });
     expect(f.git.created).toBe(0);
     expect(f.store.requireTask(task.id).sessionIds).toEqual(task.sessionIds);
+  });
+
+  it.each(['git', 'folder'] as const)('leaves a cold %s target unchanged when authorization expires before admission', async kind => {
+    const f = await setup();
+    const projectPath = path.join(f.root, 'folder');
+    await mkdir(projectPath, { recursive: true });
+    const project = kind === 'git' ? f.project : await f.store.saveProject({ name: 'Folder', projectPath });
+    const task = await f.app.createTask({ projectId: project.id, title: TITLE, description: '' });
+    const before = f.store.requireTask(task.id);
+    const deliver = vi.fn(async () => {});
+    const service = new InterCardMessaging({
+      locateBySession: () => undefined,
+      locate: id => f.app.locator.byTask(id),
+      prepare: (id, admit) => f.app.prepareMessageConversation(id, admit),
+      agentConversation: (id, agent, admit) => f.app.conversationForAgent(id, agent, admit),
+      hold: async () => {}, delivery: { deliver },
+    });
+    const reauthorize = vi.fn<() => Promise<boolean>>().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await expect(service.send({ senderSessionId: 'standalone', standalone: { hubId: f.app.locator.byTask(task.id)!.hubId, hubName: 'Hub' }, targetTaskId: task.id, body: 'Hello', callId: 'revoked', reauthorize }))
+      .rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+    expect(reauthorize).toHaveBeenCalledTimes(2);
+    expect(f.store.requireTask(task.id)).toEqual(before);
+    expect(f.sessions.dirs.size).toBe(0);
+    expect(f.git.created).toBe(0);
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it.each(['git', 'folder'] as const)('does not deliver to a prepared %s target when access is revoked during native resolution', async kind => {
+    const f = await setup();
+    const projectPath = path.join(f.root, 'folder');
+    await mkdir(projectPath, { recursive: true });
+    const project = kind === 'git' ? f.project : await f.store.saveProject({ name: 'Folder', projectPath });
+    const task = await f.app.createTask({ projectId: project.id, title: TITLE, description: '' });
+    let hasAccess = true;
+    const steer = vi.fn();
+    const delivery = createTaskMessageDelivery({
+      resolveAgent: async id => {
+        expect(f.store.requireTask(task.id).sessionIds).toEqual([id]);
+        hasAccess = false;
+        return { id } as never;
+      },
+      pending: () => false, events: async () => [], steer,
+    });
+    const service = new InterCardMessaging({
+      locateBySession: () => undefined, locate: id => f.app.locator.byTask(id),
+      prepare: (id, admit) => f.app.prepareMessageConversation(id, admit),
+      agentConversation: (id, agent, admit) => f.app.conversationForAgent(id, agent, admit),
+      hold: async () => {}, delivery,
+    });
+    await expect(service.send({ senderSessionId: 'standalone', standalone: { hubId: f.app.locator.byTask(task.id)!.hubId, hubName: 'Hub' }, targetTaskId: task.id, body: 'Hello', callId: 'revoked-at-resolution', reauthorize: async () => hasAccess }))
+      .rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+    expect(steer).not.toHaveBeenCalled();
+  });
+
+  it('does not begin the Git write after revocation during worktree preflight', async () => {
+    const f = await setup();
+    const task = await f.app.createTask({ projectId: f.project.id, title: TITLE, description: '' });
+    let hasAccess = true;
+    const create = f.git.create.bind(f.git);
+    f.git.create = async (...args) => {
+      hasAccess = false;
+      return create(...args);
+    };
+    await expect(f.app.prepareMessageConversation(task.id, async () => {
+      if (!hasAccess) throw new KanbanError('CONVERSATION_ACCESS_DENIED', 'Workspace access was revoked.');
+    })).rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+    expect(f.git.created).toBe(0);
+    expect(f.store.requireTask(task.id).worktree).toBeNull();
+    expect(f.store.requireTask(task.id).sessionIds).toEqual([]);
+    expect(f.sessions.dirs.size).toBe(0);
+  });
+
+  it('does not create or bind a session after revocation during workspace provisioning', async () => {
+    const f = await setup();
+    const projectPath = path.join(f.root, 'folder');
+    await mkdir(projectPath, { recursive: true });
+    const project = await f.store.saveProject({ name: 'Folder', projectPath });
+    const task = await f.app.createTask({ projectId: project.id, title: TITLE, description: '' });
+    let hasAccess = true;
+    const ensure = f.workspaces.ensure.bind(f.workspaces);
+    f.workspaces.ensure = async (...args) => {
+      const workspace = await ensure(...args);
+      hasAccess = false;
+      return workspace;
+    };
+    const nativeCreate = vi.spyOn(f.sessions, 'create');
+    await expect(f.app.prepareMessageConversation(task.id, async () => {
+      if (!hasAccess) throw new KanbanError('CONVERSATION_ACCESS_DENIED', 'Workspace access was revoked.');
+    })).rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+    expect(nativeCreate).not.toHaveBeenCalled();
+    expect(f.store.requireTask(task.id).sessionIds).toEqual([]);
+    expect(f.store.requireProject(project.id).workspaceId).toBeUndefined();
+  });
+
+  it('stops specialist setup when authorization is revoked during session allocation', async () => {
+    const f = await setup();
+    const projectPath = path.join(f.root, 'folder');
+    await mkdir(projectPath, { recursive: true });
+    const project = await f.store.saveProject({ name: 'Folder', projectPath });
+    await f.store.saveBoardWorkflow(f.board.id, f.board.workflowYaml + '\nagents:\n  - id: reviewer\n    name: Reviewer\n');
+    const task = await f.app.createTask({ projectId: project.id, title: TITLE, description: '' });
+    const create = f.sessions.create.bind(f.sessions);
+    let hasAccess = true;
+    f.sessions.create = async (...args) => {
+      const id = await create(...args);
+      hasAccess = false;
+      return id;
+    };
+    const title = vi.spyOn(f.sessions, 'title');
+    await expect(f.app.prepareAgentMessageConversation(task.id, 'reviewer', async () => {
+      if (!hasAccess) throw new KanbanError('CONVERSATION_ACCESS_DENIED', 'Permission revoked during allocation.');
+    })).rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+    expect(title).not.toHaveBeenCalled();
+    expect(f.store.requireTask(task.id).sessionIds).toEqual([]);
+    expect(f.sessions.archived).toEqual(['session-1']);
+  });
+
+  it('does not bind a specialist removed while its native session is being created', async () => {
+    const f = await setup();
+    const boardId = f.board.id;
+    const hubId = f.hub.id;
+    const base = f.store.requireBoard(boardId).workflowYaml;
+    const withSpecialist = base + '\nagents:\n  - id: reviewer\n    name: Reviewer\n';
+    await f.app.boards.update({ hubId, boardId, workflowYaml: withSpecialist });
+    const task = await f.app.createTask({ projectId: f.project.id, title: TITLE, description: '' });
+    const create = f.sessions.create.bind(f.sessions);
+    f.sessions.create = async (...args) => {
+      const id = await create(...args);
+      await f.app.boards.update({ hubId, boardId, workflowYaml: base });
+      return id;
+    };
+    await expect(f.app.conversationForAgent(task.id, 'reviewer', async () => {}))
+      .rejects.toMatchObject({ code: 'AGENT_NOT_FOUND' });
+    const current = f.store.requireTask(task.id);
+    expect(current.sessionIds).toEqual([]);
+    expect(current.sessionRoles).toBeUndefined();
+    expect(f.sessions.archived).toEqual(['session-1']);
+  });
+
+  it.each(['standalone', 'peer', 'same-card'] as const)('reports resources created by a %s specialist send', async origin => {
+    const f = await setup();
+    const base = f.store.requireBoard(f.board.id).workflowYaml;
+    await f.store.saveBoardWorkflow(f.board.id, base + '\nagents:\n  - id: reviewer\n    name: Reviewer\n');
+    // On Ask, cold standalone sends use the default checkout; card specialist sends retain the base path.
+    const task = await f.app.createTask({ projectId: f.project.id, title: TITLE, description: '' });
+    if (origin === 'same-card') await f.store.addSession(task.id, 'sender');
+    if (origin === 'peer') {
+      const peer = await f.app.createTask({ projectId: f.project.id, title: 'Sending card', description: '' });
+      await f.store.addSession(peer.id, 'sender');
+    }
+    const steer = vi.fn();
+    const service = new InterCardMessaging({
+      locateBySession: id => f.app.locator.bySession(id), locate: id => f.app.locator.byTask(id),
+      prepare: (id, admit) => f.app.prepareMessageConversation(id, admit),
+      agentConversation: (id, agent, admit) => f.app.conversationForAgent(id, agent, admit),
+      prepareAgent: (id, agent, admit) => f.app.prepareAgentMessageConversation(id, agent, admit),
+      hold: async () => {},
+      delivery: createTaskMessageDelivery({ resolveAgent: async id => ({ id }) as never, pending: () => false, events: async () => [], steer }),
+    });
+    const result = await service.send({
+      ...(origin === 'standalone'
+        ? { senderSessionId: 'standalone', standalone: { hubId: f.hub.id, hubName: 'Hub' }, reauthorize: async () => true }
+        : { senderSessionId: 'sender' }),
+      ...(origin === 'same-card' ? {} : { targetTaskId: task.id }),
+      agent: 'reviewer', body: 'Hello', callId: 'first-specialist',
+    });
+    const current = f.store.requireTask(task.id);
+    const specialist = current.sessionIds.find(id => current.sessionRoles?.[id]?.agent === 'reviewer');
+    expect(specialist).toBeDefined();
+    expect(result).toMatchObject({ delivered: true, createdConversation: true, target: { sessionId: specialist } });
+    if (origin !== 'standalone') {
+      expect(result.createdWorktree).toBeUndefined();
+      expect(f.git.created).toBe(0);
+      expect(f.sessions.dirs.get(specialist!)).toBe(f.projectPath);
+    } else {
+      expect(result.createdWorktree).toEqual({ path: current.worktree!.path, branch: current.worktree!.branch });
+      expect(f.git.created).toBe(1);
+    }
+    expect(steer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: specialist }), expect.anything());
   });
 
   it('creates the default worktree and then the first conversation', async () => {

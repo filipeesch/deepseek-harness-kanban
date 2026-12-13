@@ -1,9 +1,13 @@
 import { establishStageEntry, ownsScriptedEntry } from './scripted-state.js';
+import { agentFor, authoredMainAgent } from './agents.js';
+import { MAIN_AGENT_ID } from '../shared/types.js';
+import { dropHeldMessages } from './held-message.js';
+import { recordHeldMessageDiscard } from './task-history/record.js';
 import { captureStageTargets, ensureLocalStageIdentity, reconcileLocalStageIdentities } from './stage-identity.js';
 import { openSessionIds } from '../shared/conversations.js';
 import { declaredParameterNames, validateParameterValues } from './scripted-parameters.js';
 import { KanbanError, invariant } from '../shared/errors.js';
-import type { AgentModelFallback, AutoModePause, AutoModeState, Board, BoardSettings, HubRelation, HubRelationType, HubSchedule, HubState, HubTask, Note, Project, ProjectInput, ModelSelection, StagePatch, TaskAttachment, Workflow } from '../shared/types.js';
+import type { AgentModelFallback, AutoModePause, AutoModeState, Board, BoardSettings, Column, HubRelation, HubRelationType, HubSchedule, HubState, HubTask, Note, Project, ProjectInput, ModelSelection, StagePatch, TaskAttachment, Workflow } from '../shared/types.js';
 import { assertId, isAbsolutePath } from './validation.js';
 import { assertSchedulable } from './cron.js';
 import { isPublishedProject, requireProjectPath } from '../shared/project.js';
@@ -213,14 +217,67 @@ export function deleteBoard(hub: HubState, boardId: string, deps: OperationDeps,
   return board;
 }
 
+/** One stage's effective entry instruction; absent and whitespace-only are the same removal. */
+function normalizedInstruction(column: { readonly onEnterPrompt?: string }): string | undefined {
+  const value = column.onEnterPrompt;
+  // The authored bytes are preserved; only a blank instruction means removal.
+  return value === undefined || value.trim().length === 0 ? undefined : value;
+}
+
+/** Authoring the main agent makes the document the one source of its preset and model. */
+export function normalizeBoardPresetMetadata(board: Board): void {
+  if (authoredMainAgent(board.workflow) !== undefined) delete board.defaultPresetMode;
+}
+
+/**
+ * Reconcile the task state a workflow edit affects, in the same draft as that edit:
+ * a conversation bound to an agent the board stopped declaring becomes ordinary
+ * again, and a held message waiting for a stage the board stopped defining is
+ * discarded. Both are part of the committed image, never a later repair.
+ */
+export function reconcileBoardWorkflow(hub: HubState, boardId: string, deps: OperationDeps): void {
+  const board = requireBoard(hub, boardId);
+  const columns = new Set(board.workflow.columns.map(column => column.id));
+  for (const task of hub.tasks) {
+    if (task.boardId !== boardId) continue;
+    if (task.sessionRoles !== undefined) {
+      for (const [sessionId, role] of Object.entries(task.sessionRoles)) {
+        if (role.agent !== MAIN_AGENT_ID && agentFor(board.workflow, role.agent) === undefined) delete task.sessionRoles[sessionId];
+      }
+      if (Object.keys(task.sessionRoles).length === 0) delete task.sessionRoles;
+    }
+    if (task.heldMessages === undefined) continue;
+    for (const message of dropHeldMessages(task, value => !columns.has(value.columnId))) {
+      recordHeldMessageDiscard(task, { at: deps.now(), action: 'discarded', columnId: message.columnId, reason: 'stage-removed', ...(message.agent === undefined ? {} : { agent: message.agent }) });
+    }
+  }
+}
+
 export function saveBoardWorkflow(hub: HubState, boardId: string, yaml: string, deps: OperationDeps): Workflow {
   const board = requireBoard(hub, boardId);
   const workflow = parseWorkflow(yaml);
   const orphaned = orphanedStageReferences(workflow, hub.tasks.filter(task => task.boardId === board.id));
   invariant(orphaned.length === 0, 'WORKFLOW_ORPHAN_COLUMNS', 'Workflow update would orphan existing task columns: ' + orphaned.join(', ') + '.');
+  // A committed instruction change becomes one pending notice for every card still in
+  // that stage entry. A later commit replaces the version, so only the latest text is
+  // ever delivered; nothing here starts a turn, moves a card, or unpauses one.
+  const instructions = new Map<string, string | undefined>();
+  for (const column of board.workflow.columns) instructions.set(column.id, normalizedInstruction(column));
+  for (const column of workflow.columns) {
+    const next = normalizedInstruction(column);
+    if (instructions.get(column.id) === next) continue;
+    for (const task of hub.tasks) {
+      if (task.boardId !== board.id || task.columnId !== column.id) continue;
+      const entry = task.stageEntry;
+      if (entry === undefined || entry.columnId !== column.id) continue;
+      task.instructionUpdate = { entryId: entry.id, columnId: column.id, boardId: board.id, version: hub.revision + 1, instruction: next === undefined ? null : next };
+    }
+  }
   reconcileLocalStageIdentities(board, workflow);
   board.workflowYaml = yaml;
   board.workflow = workflow;
+  normalizeBoardPresetMetadata(board);
+  reconcileBoardWorkflow(hub, boardId, deps);
   // A saved scripted stage can be reviewed before any card enters, so the
   // write freezes its stable identity and its destinations' identities.
   for (const column of workflow.columns) {
@@ -761,6 +818,10 @@ export function addSession(hub: HubState, taskId: string, sessionId: string, dep
   const task = requireTask(hub, taskId);
   invariant(!task.operation, 'TASK_BUSY', 'Cannot add a conversation during a context operation.');
   invariant(expectedEffectiveCwd === undefined || task.effectiveCwd === expectedEffectiveCwd, 'CONTEXT_CHANGED', 'The task directory changed before the conversation was attached.');
+  if (agent !== undefined) {
+    const board = requireBoard(hub, task.boardId);
+    invariant(agentFor(board.workflow, agent) !== undefined, 'AGENT_NOT_FOUND', 'The workflow no longer declares the agent for this conversation.');
+  }
   assertAvailableSession(hub, sessionId);
   task.sessionIds.push(sessionId);
   // The agent binding is part of the attachment: a conversation never joins a task
