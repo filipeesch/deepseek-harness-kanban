@@ -111,12 +111,13 @@ describe('backward paging over the visible transcript', () => {
 });
 
 describe('bounded response content', () => {
-  it('clips a large record and reports the recoverable continuation instead of skipping it', () => {
+  it('anchors a large record with one whole-record continuation instead of a field fan-out', () => {
     const huge = projectTranscript(SESSION, [user(1, 'm', { kind: 'user' }, 'x'.repeat(9000))], received);
     const clipped = clipTranscriptPage(huge, 1000);
     expect(clipped.records).toHaveLength(1);
     expect(clipped.records[0]!.text.length).toBeLessThan(9000);
-    expect(clipped.continuations).toEqual([{ seq: 1, field: 'text', offset: 0, nextOffset: clipped.records[0]!.text.length, characters: 9000 }]);
+    expect(clipped.records[0]!.truncated).toBe(true);
+    expect(clipped.continuations).toEqual([{ seq: 1, key: 'user:m', characters: expect.any(Number) }]);
     expect(clipped.dropped).toBe(0);
   });
 
@@ -129,23 +130,23 @@ describe('bounded response content', () => {
     expect(clipped.dropped).toBeGreaterThan(0);
   });
 
-  it('recovers a clipped structured display field', () => {
-    const context = 'c'.repeat(4000);
-    const events = [
+  it('keeps a valid many-option form as one recoverable anchor and never empties the page', () => {
+    const form = (options: number) => [
       { type: 'turn/start', seq: 1, data: { turn: 1 } },
-      { type: 'tool/call', seq: 2, data: { turn: 1, step: 1, callId: 'q', name: 'decision_request' } },
-      { type: 'tool/result', seq: 3, data: { turn: 1, step: 1, message: { role: 'tool', toolCallId: 'q', isError: false, source: { kind: 'tool', callId: 'q' }, content: [] }, meta: { kind: 'kanban.question-page', version: 1, page: { question: 'Q?', type: 'exclusive', context, options: [{ title: 'A', description: 'd'.repeat(3000) }, { title: 'B', description: 'short' }] } } } },
-      { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+      user(2, 'h', { kind: 'user' }, 'ask'),
+      { type: 'tool/call', seq: 3, data: { turn: 1, step: 1, callId: 'q', name: 'decision_request' } },
+      { type: 'tool/result', seq: 4, data: { turn: 1, step: 1, message: { role: 'tool', toolCallId: 'q', isError: false, source: { kind: 'tool', callId: 'q' }, content: [] }, meta: { kind: 'kanban.question-page', version: 1, page: { question: 'q'.repeat(1000), type: 'exclusive', context: 'c'.repeat(1000), options: Array.from({ length: options }, (_, index) => ({ title: ('T' + index).padEnd(1000, 't'), description: ('D' + index).padEnd(1000, 'd') })) } } } },
+      { type: 'turn/end', seq: 5, data: { turn: 1, reason: { kind: 'completed' } } },
     ];
-    const records = projectTranscript(SESSION, events, received);
-    const clipped = clipTranscriptPage(records, 2000);
-    const fields = clipped.continuations.map(value => value.field + ':' + (value.option ?? ''));
-    expect(fields).toContain('context:');
-    expect(fields).toContain('option:0');
-    const contextFragment = clipped.continuations.find(value => value.field === 'context')!;
-    expect(contextFragment.characters).toBe(4000);
-    expect(clipped.records[0]!.question!.context!.length).toBe(contextFragment.nextOffset);
-    expect(clipped.records[0]!.question!.options![0]!.description!.length).toBe(clipped.continuations.find(value => value.field === 'option')!.nextOffset);
+    for (const count of [12, 64]) {
+      const records = projectTranscript(SESSION, form(count), received);
+      const clipped = clipTranscriptPage(records, 4800);
+      expect(clipped.records.length).toBeGreaterThanOrEqual(1);
+      expect(clipped.records.at(-1)!.kind).toBe('question');
+      expect(clipped.records.at(-1)!.truncated).toBe(true);
+      expect(clipped.continuations).toHaveLength(1);
+      expect(JSON.stringify(clipped.records).length).toBeLessThanOrEqual(4800);
+    }
   });
 });
 

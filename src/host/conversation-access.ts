@@ -90,10 +90,14 @@ export async function authorizeStandaloneSend(
   if (ports.bySession(callerSessionId) !== undefined) return undefined;
   const resolved = ports.byTask?.(targetTaskId);
   if (resolved === undefined) return undefined;
-  const scope = await callerScope(ports, callerSessionId);
-  // Standalone provenance is the caller's own workspace membership only. A lineage that
-  // resolves through a card proves inherited card scope, not a standalone chat, so the
-  // previous task-descendant refusal is preserved instead of widened.
-  if (scope === undefined || scope.via !== 'workspace' || scope.hubId !== resolved.hubId) return undefined;
+  // Standalone provenance is the caller's own native workspace membership. A delegated
+  // lineage, even one that climbs to an ordinary chat with a workspace, is not the
+  // caller's membership and is refused here, keeping the card route for descendants.
+  const own = (await ports.workspaces()).filter(workspace => workspace.sessionIds.includes(callerSessionId)).map(workspace => workspace.id);
+  if (own.length === 0) return undefined;
+  const owned = new Set(own);
+  const hubs = ports.hubs().filter(hub => hub.projects.some(project => project.workspaceId !== undefined && owned.has(project.workspaceId)));
+  // An ambiguous or absent Hub fails closed instead of guessing.
+  if (hubs.length !== 1 || hubs[0]!.id !== resolved.hubId) return undefined;
   return { hubId: resolved.hubId, taskId: targetTaskId };
 }

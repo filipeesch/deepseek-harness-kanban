@@ -4,7 +4,7 @@ import { authorizeStandaloneSend, authorizeTranscript, type ConversationAccessPo
 const ports: ConversationAccessPorts = {
   bySession: id => id === 'card-session' ? { hubId: 'hub', taskId: 'card-task' } : undefined,
   byTask: id => id === 'target-task' ? { hubId: 'hub' } : id === 'other-hub-task' ? { hubId: 'other' } : undefined,
-  lineage: async id => id === 'card-session' ? {} : id === 'descendant' ? { parentSessionId: 'card-session' } : id === 'standalone' ? {} : undefined,
+  lineage: async id => id === 'card-session' ? {} : id === 'descendant' ? { parentSessionId: 'card-session' } : id === 'standalone' ? {} : id === 'delegated' ? { parentSessionId: 'standalone' } : undefined,
   workspaces: async () => [{ id: 'workspace', sessionIds: ['standalone'] }],
   hubs: () => [{ id: 'hub', projects: [{ workspaceId: 'workspace' }] }, { id: 'other', projects: [] }],
 };
@@ -12,6 +12,13 @@ const ports: ConversationAccessPorts = {
 describe('standalone send provenance', () => {
   it('accepts only the caller\'s own verified workspace membership', async () => {
     await expect(authorizeStandaloneSend(ports, 'standalone', 'target-task')).resolves.toEqual({ hubId: 'hub', taskId: 'target-task' });
+  });
+
+  it('refuses a delegated lineage even when its ancestor owns a workspace', async () => {
+    // The caller itself is in no workspace; only its parent chat is. Borrowing that
+    // membership would allow an effectful standalone send from delegated work.
+    await expect(authorizeStandaloneSend(ports, 'delegated', 'target-task')).resolves.toBeUndefined();
+    await expect(authorizeTranscript(ports, 'delegated', 'standalone')).resolves.toBeUndefined();
   });
 
   it('refuses a card conversation and a verified descendant of one', async () => {

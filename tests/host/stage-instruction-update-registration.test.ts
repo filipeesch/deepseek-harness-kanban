@@ -32,7 +32,7 @@ const snapshotEvent = {
   data: { role: 'user', content: [{ type: 'text', text: mark }], source: { kind: 'runtime-context', form: 'snapshot', sections: [{ name: STAGE_INSTRUCTION_UPDATE_SECTION, text: mark }] } },
 };
 
-function setup(options: { historyEvents?: readonly unknown[]; loadedEvents?: readonly unknown[] } = {}) {
+function setup(options: { historyEvents?: readonly unknown[] } = {}) {
   const ctx = new Context();
   const registered: Array<{ name: string; order: number; required?: boolean; text: (context: unknown) => string }> = [];
   const off = ctx.provide('systemPrompt', { context: (input: typeof registered[number]) => { registered.push(input); return () => {}; } });
@@ -42,9 +42,8 @@ function setup(options: { historyEvents?: readonly unknown[]; loadedEvents?: rea
   const history = { read: vi.fn(async () => ({ events: options.historyEvents ?? [] })) };
   const durableEvents = { read: vi.fn(async () => ({ events: options.historyEvents ?? [] })) };
   const flush = vi.fn(async () => true);
-  const loadedEvents = vi.fn(() => options.loadedEvents);
   const locator = { bySession: (id: string) => id === 'session' ? { hubId: 'hub', hub: { name: 'Hub' }, board, project: {} as never, task } as never : undefined };
-  const dispose = registerStageInstructionUpdate(ctx, { locator, history: history as never, durableEvents: durableEvents as never, flush, ...(options.loadedEvents === undefined ? {} : { loadedEvents }), clear });
+  const dispose = registerStageInstructionUpdate(ctx, { locator, history: history as never, durableEvents: durableEvents as never, flush, clear });
   return { ctx, task, clear, history, durableEvents, flush, registered, dispose };
 }
 
@@ -92,13 +91,34 @@ describe('stage instruction update registration', () => {
     expect(f.clear).not.toHaveBeenCalled();
   });
 
-  it('reconciles the loaded persisted evidence before a resumed agent admits input', async () => {
-    const f = setup({ loadedEvents: [snapshotEvent] });
+  it('reconciles persisted evidence on the serial creation boundary before admission', async () => {
+    const f = setup({ historyEvents: [snapshotEvent] });
     const provider = f.registered[0]!.text as (context: unknown) => string;
-    f.ctx.emit('agent/created', { agent: { id: SessionId('session') }, source: 'resume' } as never);
+    const emitted = f.ctx.emit('agent/created', { agent: { id: SessionId('session') }, source: 'resume' } as never);
+    // The host awaits this serial listener; the persisted read decides.
+    await emitted;
+    await Promise.resolve();
+    expect(f.durableEvents.read).toHaveBeenCalledWith('session');
     expect(f.clear).toHaveBeenCalledWith('task', 'entry-1', 4);
-    // The exact version is observed before admission, so the resumed request is silent.
     expect(provider({ agent: { id: 'session' } })).toBe('');
+  });
+
+  it('keeps the version pending when a resumed conversation has no persisted delivery', async () => {
+    const f = setup({ historyEvents: [] });
+    const provider = f.registered[0]!.text as (context: unknown) => string;
+    await f.ctx.emit('agent/created', { agent: { id: SessionId('session') }, source: 'resume' } as never);
+    expect(f.clear).not.toHaveBeenCalled();
+    // Without persisted evidence the notice is still owed to the next admitted request.
+    expect(provider({ agent: { id: 'session' } })).toContain('Do the work.');
+  });
+
+  it('does not clear when the native flush reports no durable participant', async () => {
+    const f = setup({ historyEvents: [snapshotEvent] });
+    f.flush.mockResolvedValueOnce(false);
+    f.ctx.emit('session/event', { id: SessionId('session') } as never, { type: 'turn/end', seq: 10, data: { turn: 1, reason: { kind: 'completed' } } } as never);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(f.durableEvents.read).not.toHaveBeenCalled();
+    expect(f.clear).not.toHaveBeenCalled();
   });
 
   it('does nothing when the host offers no prompt registry', () => {

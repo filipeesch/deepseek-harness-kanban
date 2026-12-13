@@ -84,6 +84,27 @@ describe('send_task_message from a standalone DSH chat', () => {
     expect(steer).not.toHaveBeenCalled();
   });
 
+  it('refuses a replaced specialist through the exact open resolver before steering', async () => {
+    const target = fakeLocatedTask({ taskId: 'target', title: 'Target', open: ['main', 'old-specialist'], roles: { 'old-specialist': { agent: 'reviewer' } }, agents: ['reviewer'] });
+    const steer = vi.fn();
+    const delivery = { deliver: vi.fn(async (_sessionId: string, value: { verify?: () => Promise<void>; assertCurrent?: () => void }) => { await value.verify?.(); value.assertCurrent?.(); steer(); }) };
+    const service = new InterCardMessaging({
+      locateBySession: () => undefined,
+      locate: id => id === 'target' ? target : undefined,
+      prepare: vi.fn(async () => ({ sessionId: 'prepared-session', createdConversation: true })),
+      hold: vi.fn(async () => {}),
+      agentConversation: vi.fn(async () => 'old-specialist'),
+      // Selection would now run a different open conversation.
+      currentAgentConversation: () => 'new-specialist',
+      delivery,
+    });
+    await expect(service.send({
+      senderSessionId: 'standalone-session', targetTaskId: 'target', agent: 'reviewer',
+      standalone: { hubId: 'hub', hubName: 'Hub' }, body: 'Hello', callId: 'call-replaced',
+    })).rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+    expect(steer).not.toHaveBeenCalled();
+  });
+
   it('refuses an unauthorized target before preparing or delivering anything', async () => {
     const f = fixture();
     await expect(f.send.execute({ task_id: 'other', message: 'Hello' }, execution('standalone-session'))).rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });

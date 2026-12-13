@@ -41,6 +41,10 @@ export interface TranscriptRecord {
   readonly sender: TranscriptSender;
   readonly text: string;
   readonly question?: TranscriptQuestion;
+  /** True when the record exceeded its per-record budget and only an anchor is in the page. */
+  readonly truncated?: boolean;
+  /** The serialized record length, so a recovery plan can be framed. */
+  readonly characters?: number;
 }
 
 /** Resolve the actual sender of a received agent message from its durable source. */
@@ -250,117 +254,76 @@ export function selectTranscriptPage(
   };
 }
 
-/** One field of a visible record that a bounded response could not carry whole. */
-export type TranscriptField = 'text' | 'context' | 'option-title' | 'option';
-
-/** One recoverable fragment of a visible record, keyed by its field and option index. */
+/** One oversized record in a page, recoverable whole from its frozen identity and cut. */
 export interface TranscriptContinuation {
   readonly seq: number;
-  readonly field: TranscriptField;
-  /** The option position for a question option description; absent for text and context. */
-  readonly option?: number;
-  readonly offset: number;
-  readonly nextOffset: number;
+  readonly key: string;
   readonly characters: number;
 }
 
 export interface ClippedTranscriptPage {
   readonly records: readonly TranscriptRecord[];
   readonly continuations: readonly TranscriptContinuation[];
-  /** How many oldest records left this page for the next one; the caller must not skip them. */
   readonly dropped: number;
 }
 
-function renderedLength(records: readonly TranscriptRecord[]): number {
-  return JSON.stringify(records).length;
+/** The record identity a page and its recovery share, so seq alone is never a handle. */
+interface RecordAnchor {
+  readonly seq: number;
+  readonly key: string;
 }
 
-type FieldSlot = { field: TranscriptField; option?: number; length(): number; clip(keep: number): void };
-
-/** The mutable working copy one page is clipped in; the exported records stay immutable. */
-interface MutableRecord {
-  seq: number;
-  key: string;
-  kind: 'text' | 'question' | 'answer';
-  sender: TranscriptSender;
-  text: string;
-  question?: { question: string; context?: string; type: string; options?: Array<{ title: string; description?: string }> };
+function anchorOf(recordValue: TranscriptRecord): RecordAnchor {
+  return { seq: recordValue.seq, key: recordValue.key };
 }
 
-/** Every bounded field of one record, with its current retained length. */
-function fieldsOf(recordValue: MutableRecord): FieldSlot[] {
-  const slots: FieldSlot[] = [{
-    field: 'text',
-    length: () => recordValue.text.length,
-    clip: keep => { recordValue.text = recordValue.text.slice(0, keep); },
-  }];
-  if (recordValue.question?.context !== undefined) {
-    slots.push({
-      field: 'context',
-      length: () => recordValue.question!.context!.length,
-      clip: keep => { recordValue.question!.context = recordValue.question!.context!.slice(0, keep); },
-    });
-  }
-  for (const [index, option] of (recordValue.question?.options ?? []).entries()) {
-    slots.push({
-      field: 'option-title',
-      option: index,
-      length: () => recordValue.question!.options![index]!.title.length,
-      clip: keep => { recordValue.question!.options![index]!.title = recordValue.question!.options![index]!.title.slice(0, keep); },
-    });
-    if (option.description === undefined) continue;
-    slots.push({
-      field: 'option',
-      option: index,
-      length: () => recordValue.question!.options![index]!.description!.length,
-      clip: keep => { recordValue.question!.options![index]!.description = recordValue.question!.options![index]!.description!.slice(0, keep); },
-    });
-  }
-  return slots;
+/** A displayable prefix for a record that cannot be carried whole. */
+function stubOf(recordValue: TranscriptRecord): TranscriptRecord {
+  return {
+    ...recordValue,
+    text: recordValue.text.slice(0, 200),
+    ...(recordValue.question === undefined ? {} : { question: undefined }),
+    truncated: true,
+    characters: JSON.stringify(recordValue).length,
+  };
 }
 
 /**
- * Fit one page inside the response budget without skipping or miscounting a message.
+ * Fit a page while guaranteeing forward progress.
  *
- * A record whose bounded fields do not fit keeps a prefix and reports a continuation
- * for each clipped field; the serialized response includes escaping and structured
- * display fields, so the budget counts what the caller actually receives. A record
- * whose fields are exhausted leaves the page, and the caller advances the cursor from
- * the oldest delivered record so the dropped messages come back on the next page.
+ * A record larger than the per-record budget is replaced by a small anchor — never by a
+ * fan-out of field descriptors — so a valid form with many long options still yields a
+ * page with a recoverable record. The newest record is never dropped: the only visible
+ * item always leaves either itself or its anchor.
  */
-export function clipTranscriptPage(records: readonly TranscriptRecord[], budget: number): ClippedTranscriptPage {
-  const page = records.map(value => structuredClone(value) as MutableRecord);
+export function clipTranscriptPage(records: readonly TranscriptRecord[], budget: number, recordBudget = 2400): ClippedTranscriptPage {
+  let page = records.map(value => structuredClone(value));
   const continuations = new Map<string, TranscriptContinuation>();
-  const note = (recordValue: MutableRecord, slot: FieldSlot, keep: number, characters: number): void => {
-    const id = recordValue.seq + ':' + slot.field + ':' + (slot.option ?? '');
-    continuations.set(id, { seq: recordValue.seq, field: slot.field, ...(slot.option === undefined ? {} : { option: slot.option }), offset: 0, nextOffset: keep, characters });
+  const stubbed = (value: TranscriptRecord): TranscriptRecord => {
+    if (JSON.stringify(value).length <= recordBudget) return value;
+    const anchor = anchorOf(value);
+    continuations.set(anchor.seq + ':' + anchor.key, { ...anchor, characters: JSON.stringify(value).length });
+    return stubOf(value);
   };
+  page = page.map(stubbed);
   let dropped = 0;
-  for (let pass = 0; pass < 10_000; pass += 1) {
-    const over = renderedLength(page) - budget;
-    if (over <= 0 || page.length === 0) break;
-    const oldest = page[0]!;
-    const slots = fieldsOf(oldest).filter(slot => slot.length() > 0);
-    if (slots.length === 0) {
-      if (page.length > 1) { page.shift(); dropped += 1; continue; }
-      break;
-    }
-    const slot = slots.sort((left, right) => right.length() - left.length())[0]!;
-    const characters = slot.length();
-    const keep = Math.max(0, characters - over - 32);
-    if (keep <= 0 && page.length > 1) {
-      page.shift();
-      dropped += 1;
-      continue;
-    }
-    slot.clip(keep);
-    note(oldest, slot, keep, characters);
-    if (keep >= characters) break;
+  // The final object is measured by the tool; here the records array alone must fit, and
+  // only the newest record is protected from eviction.
+  const size = (values: readonly TranscriptRecord[]): number => JSON.stringify(values).length;
+  while (page.length > 1 && size(page) > budget) {
+    page.shift();
+    dropped += 1;
+  }
+  // A stub for the newest record is small even when its source was enormous.
+  while (size(page) > budget && page.length === 1) {
+    const only = page[0]!;
+    if (only.text.length > 0) page = [{ ...only, text: only.text.slice(0, 80), truncated: true }];
+    else break;
   }
   return { records: page, continuations: [...continuations.values()], dropped };
 }
 
-/** The visible record a content continuation names, when it is still in the projection. */
-export function transcriptRecordAt(records: readonly TranscriptRecord[], seq: number): TranscriptRecord | undefined {
-  return records.find(record => record.seq === seq);
+/** The visible record a continuation names by its exact identity, within the cut. */
+export function transcriptRecordAt(records: readonly TranscriptRecord[], seq: number, key?: string): TranscriptRecord | undefined {
+  return records.find(record => record.seq === seq && (key === undefined || record.key === key));
 }

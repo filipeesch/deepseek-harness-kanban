@@ -57,6 +57,7 @@ import { resolveHubSkillScope, type HubSkillLineageFacts } from './host/hub-skil
 import { authorizeStandaloneSend, authorizeTranscript, type ConversationAccessPorts } from './host/conversation-access.js';
 import { registerStageInstructionUpdate } from './host/stage-instruction-update.js';
 import { receivedMessageSender } from './host/task-message-provenance.js';
+import { createPersistedSessionReader } from './host/persisted-session-reader.js';
 import { conversationAgent } from './domain/conversation-role.js';
 import { createHostSessionRepair } from './host/session-repair-host.js';
 import { openScheduleRunStorage } from './host/schedule-run-storage.js';
@@ -232,21 +233,19 @@ export async function apply(ctx:Context):Promise<void>{
  // Persisted-log reader: the notice acknowledgement must rest on disk evidence, not on
  // the live observer, which prefers memory. The checkpoint below is the durability
  // barrier; this read-only handle is the proof it produced.
- const durableEvents={read:async(sessionId:string)=>{
-  // Optional: a composition without the persistence service keeps the notice pending
-  // and never acknowledges it; the service is not a required injection.
-  const persistence=(ctx.get('sessionPersistence') as {open(id:SessionId,access:'read'):Promise<{read(offset?:number):Promise<{events:readonly unknown[]}>;[Symbol.dispose]?:()=>void}>}|undefined);
+ // Optional: a composition without the persistence service keeps the notice pending
+ // and never acknowledges it; the service is not a required injection.
+ const persistenceReader=createPersistedSessionReader({open:async(id,access)=>{
+  const persistence=(ctx.get('sessionPersistence') as {open(id:SessionId,access:'read'):Promise<import('./host/persisted-session-reader.js').PersistedReadHandle>}|undefined);
   if(persistence===undefined)throw new Error('Session persistence is unavailable.');
-  const handle=await persistence.open(SessionId(sessionId),'read');
-  try{const read=await handle.read(0);return {events:read.events};}
-  finally{const disposable=handle as unknown as {[Symbol.dispose]?:()=>void};disposable[Symbol.dispose]?.();}
- }};
+  return persistence.open(id,access);
+ }});
+ const durableEvents=persistenceReader;
  const flushSession=async(sessionId:string):Promise<boolean>=>{
   const session=ctx.sessions.get(SessionId(sessionId));
   if(session===undefined)return false;
   return ctx.sessions.flush(session);
  };
- const loadedEvents=(sessionId:string):readonly unknown[]|undefined=>ctx.sessions.get(SessionId(sessionId))?.snapshotEvents();
  let conversationFacts!:Awaited<ReturnType<typeof registerConversationFacts>>;
  try{conversationFacts=await registerConversationFacts(ctx);ctx.effect(()=>()=>conversationFacts.dispose());}catch(error){conversationFacts?.dispose();await questions.close().catch(()=>undefined);await storage.close().catch(()=>undefined);throw error;}
  const native=createNativePorts(ctx,{conversationFacts,history});const hubs=await HubRepository.open(opened.storage);
@@ -369,7 +368,7 @@ export async function apply(ctx:Context):Promise<void>{
   });
   ctx.effect(()=>()=>runtimeFiber.dispose(),'kanban.optionalScriptedRuntime');
  }
- const taskMessages=new InterCardMessaging({locateBySession:id=>app.locator.bySession(id),locate:id=>app.locator.byTask(id),prepare:id=>app.prepareMessageConversation(id),hold:(taskId,message)=>app.holdMessage(taskId,message),agentConversation:(taskId,agent)=>app.conversationForAgent(taskId,agent),delivery:taskMessageDelivery,activity:task=>app.taskActivity(task)});
+ const taskMessages=new InterCardMessaging({locateBySession:id=>app.locator.bySession(id),locate:id=>app.locator.byTask(id),prepare:id=>app.prepareMessageConversation(id),hold:(taskId,message)=>app.holdMessage(taskId,message),agentConversation:(taskId,agent)=>app.conversationForAgent(taskId,agent),currentAgentConversation:(taskId,agent)=>{const located=app.locator.byTask(taskId);if(located===undefined)return undefined;return located.task.sessionIds.find(id=>!located.task.closedSessionIds.includes(id)&&located.task.sessionRoles?.[id]?.agent===agent);},delivery:taskMessageDelivery,activity:task=>app.taskActivity(task)});
  sharing.setNotify(()=>{app.sharingChanged();sharingChanged();});
  const scheduleRuns=new ScheduleRunRegistry({storage:schedules.storage,now:()=>new Date().toISOString(),onChange:()=>app.activityChanged(),report});
  const scheduleWatcher=new ScheduleArchiveWatcher({
@@ -510,7 +509,7 @@ offTools=registerProductTools(ctx,app,taskMessages,{revisions,images:createWorkf
  // A committed instruction change reaches the responsible conversation at its next
  // already-admitted request; the truthful log append clears the pending version.
  offStageUpdate=registerStageInstructionUpdate(ctx,{
-  locator:app.locator,history,durableEvents,flush:flushSession,loadedEvents,report,
+  locator:app.locator,history,durableEvents,flush:flushSession,report,
   clear:async(taskId,entryId,version)=>{
    const located=app.locator.byTask(taskId);
    if(located===undefined)return;

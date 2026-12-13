@@ -8,8 +8,6 @@ import {
   projectTranscript,
   selectTranscriptPage,
   transcriptRecordAt,
-  type TranscriptContinuation,
-  type TranscriptField,
   type TranscriptRecord,
   type TranscriptSender,
 } from '../../domain/transcript.js';
@@ -52,27 +50,19 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function fieldValue(message: TranscriptRecord, field: TranscriptField, option: number | undefined): string | undefined {
-  if (field === 'text') return message.text;
-  if (field === 'context') return message.question?.context;
-  if (field === 'option-title') return message.question?.options?.[option ?? -1]?.title;
-  return message.question?.options?.[option ?? -1]?.description;
-}
-
 /** One conversation a caller can read without waking it, and without exporting it. */
 export function conversationReadTools(ports: ConversationTranscriptPorts): ToolDefinition[] {
   return [
     normal('read_conversation',
-      'Read the latest visible messages of one Kanban card conversation by session ID, without waking it, messaging it, or starting a turn. Find the session ID with get_card, which lists each conversation of the card with its agent, open state, and stage ownership. This read is passive: it returns what a person would see, newest messages first in the page but oldest-first inside it. The caller chooses how many messages (limit) and can page backward with the returned next cursor (before); a new call without before reads the newest messages again. Counts and pages include only visible messages: human input, displayed structured questions and submitted answers, visible assistant text, and messages received from other agents with their actual sender. Tool calls, results, private reasoning, system instructions, notices, and automatic context are excluded. A record too large for one response is clipped and reported in continuations; read each fragment with record_seq, record_field, and record_offset, passing the record_cut from the same response so a later revision cannot change it. Reading requires an authorized card conversation or a verified standalone conversation of the same Hub, and never changes execution state.',
+      'Read the latest visible messages of one Kanban card conversation by session ID, without waking it, messaging it, or starting a turn. Find the session ID with get_card, which lists each conversation of the card with its agent, open state, and stage ownership. This read is passive: it returns what a person would see, newest messages first in the page but oldest-first inside it. The caller chooses how many messages (limit) and can page backward with the returned next cursor (before); a new call without before reads the newest messages again. Counts and pages include only visible messages: human input, displayed structured questions and submitted answers, visible assistant text, and messages received from other agents with their actual sender. Tool calls, results, private reasoning, system instructions, notices, and automatic context are excluded. A record too large for one response appears as a truncated anchor with its serialized length, listed once under continuations with its exact seq and key; recover it whole with record_seq, record_key, record_offset, and the record_cut from the same response, concatenating the returned JSON fragments. The cut freezes the record identity and content, so a later revision cannot change what is recovered. Reading requires an authorized card conversation or a verified standalone conversation of the same Hub, and never changes execution state.',
       {
         session_id: text('Card conversation session ID, as get_card lists it. Reading is authorized for the caller\'s verified Hub only; the identifier is not a grant.', true),
         limit: { type: 'integer', description: 'How many visible messages the page returns. Defaults to ' + DEFAULT_TRANSCRIPT_MESSAGES + ' and is capped at ' + MAX_TRANSCRIPT_MESSAGES + '.' },
         before: text('The next cursor a previous page returned. Pages strictly older than that cursor, keeping the original page order and extent.'),
-        record_seq: { type: 'integer', description: 'Read one field of one visible record from a continuations entry instead of a page.' },
-        record_field: { type: 'string', description: 'The continuations entry field to recover: text, context, or option.' },
-        record_option: { type: 'integer', description: 'The option index when record_field is option.' },
-        record_offset: { type: 'integer', description: 'Zero-based character offset inside the record field. Defaults to the first character.' },
-        record_cut: { type: 'integer', description: 'The observation cut reported beside a continuation; keeps the recovered fragment on the same immutable projection.' },
+        record_seq: { type: 'integer', description: 'The seq of one continuations entry, read as whole-record JSON fragments.' },
+        record_key: { type: 'string', description: 'The exact key of the continuations entry; seq alone is not a record identity.' },
+        record_offset: { type: 'integer', description: 'Zero-based character offset inside the serialized record. Defaults to the first character.' },
+        record_cut: { type: 'integer', description: 'The observation cut reported beside a continuation; keeps the recovered record on the same immutable projection.' },
       },
       async (args, exec) => {
         invariant(exec.agent, 'MISSING_SESSION', 'Reading a conversation requires an owning native conversation.');
@@ -80,7 +70,7 @@ export function conversationReadTools(ports: ConversationTranscriptPorts): ToolD
         const sessionId = args.session_id.trim();
         invariant(sessionId.length > 0, 'INVALID_INPUT', 'Pass a nonblank conversation session ID.');
         if (args.record_seq !== undefined) {
-          invariant(args.before === undefined, 'INVALID_INPUT', 'A field recovery names record_seq and its offset, not a page cursor.');
+          invariant(args.before === undefined, 'INVALID_INPUT', 'A record recovery names record_seq, its key, and an offset, not a page cursor.');
         }
         // Authorize before the history read: a denied call never touches target content.
         const authorized = await ports.authorize(callerSessionId, sessionId);
@@ -95,25 +85,22 @@ export function conversationReadTools(ports: ConversationTranscriptPorts): ToolD
         const conversation = ports.conversation(sessionId);
         if (conversation === undefined) throw denied();
         if (args.record_seq !== undefined) {
-          const cut = args.record_cut === undefined ? undefined : Math.trunc(args.record_cut);
-          const records = projectTranscript(sessionId, events, ports.receivedSender, cut === undefined ? {} : { cut });
-          const found = transcriptRecordAt(records, args.record_seq);
-          if (found === undefined) throw new KanbanError('RECORD_NOT_FOUND', 'No visible record has that sequence in this conversation at that cut.');
-          const field: TranscriptField = args.record_field === 'context'
-            ? 'context'
-            : args.record_field === 'option' ? 'option' : args.record_field === 'option-title' ? 'option-title' : 'text';
-          const option = field === 'option' || field === 'option-title' ? Math.trunc(args.record_option ?? 0) : undefined;
-          const value = fieldValue(found, field, option);
-          if (value === undefined) throw new KanbanError('RECORD_NOT_FOUND', 'That record has no such bounded field at that cut.');
-          const offset = Math.min(Math.max(Math.trunc(args.record_offset ?? 0), 0), value.length);
-          const end = Math.min(value.length, offset + TRANSCRIPT_FRAGMENT_CHARACTERS);
-          // The fragment is the only payload: the caller already knows the field, and
-          // shipping the whole record again would exceed the host's result budget.
+          invariant(typeof args.record_key === 'string' && args.record_key.length > 0, 'INVALID_INPUT', 'A record recovery requires the exact record_key from its continuation.');
+          invariant(args.record_cut !== undefined, 'INVALID_INPUT', 'A record recovery requires the record_cut from the same response.');
+          const cut = Math.trunc(args.record_cut);
+          const records = projectTranscript(sessionId, events, ports.receivedSender, { cut });
+          const found = transcriptRecordAt(records, args.record_seq, args.record_key);
+          if (found === undefined) throw new KanbanError('RECORD_NOT_FOUND', 'No visible record has that identity in this conversation at that cut.');
+          // The serialized record is the recovery unit: every field, including each option
+          // title and description, is recovered by concatenating fragments before parsing.
+          const serialized = JSON.stringify(found);
+          const offset = Math.min(Math.max(Math.trunc(args.record_offset ?? 0), 0), serialized.length);
+          const end = Math.min(serialized.length, offset + TRANSCRIPT_FRAGMENT_CHARACTERS);
           return {
             sessionId,conversation,
-            record: { seq: found.seq, field, ...(option === undefined ? {} : { option }), offset, characters: value.length, cut: cut ?? null },
-            text: value.slice(offset, end),
-            ...(end < value.length ? { nextOffset: end } : {}),
+            record: { seq: found.seq, key: found.key, characters: serialized.length, cut, offset, complete: end === serialized.length },
+            text: serialized.slice(offset, end),
+            ...(end < serialized.length ? { nextOffset: end } : {}),
           };
         }
         const cursor = args.before === undefined ? undefined : decodeTranscriptCursor(args.before);
@@ -142,9 +129,11 @@ export function conversationReadTools(ports: ConversationTranscriptPorts): ToolD
         const envelope = (messages: typeof delivered, fragments: typeof continuations): number => JSON.stringify({
           sessionId, conversation, messages, returned: messages.length, continuations: fragments,
         }, null, 2).length;
-        while (delivered.length > 0 && envelope(delivered, continuations) > TRANSCRIPT_RENDER_BUDGET) {
+        // Keep the newest record (or its anchor) no matter what: the only visible
+        // message must never become an empty, exhausted page.
+        while (delivered.length > 1 && envelope(delivered, continuations) > TRANSCRIPT_RENDER_BUDGET) {
           delivered = delivered.slice(1);
-          continuations = continuations.filter(fragment => delivered.some(message => message.seq === fragment.seq));
+          continuations = continuations.filter(fragment => delivered.some(message => message.seq === fragment.seq && message.key === fragment.key));
         }
         const next = delivered.length === 0 ? undefined : {
           v: 1 as const, sessionId,
@@ -159,7 +148,7 @@ export function conversationReadTools(ports: ConversationTranscriptPorts): ToolD
           returned: delivered.length,
           hasMore: next !== undefined,
           ...(next === undefined ? {} : { next: encodeTranscriptCursor(next) }),
-          continuations: clipped.continuations.map(continuation => ({ ...continuation, cut: cursor?.cut ?? rawCut })),
+          continuations: continuations.map(continuation => ({ ...continuation, cut: cursor?.cut ?? rawCut })),
         };
       },
       true),

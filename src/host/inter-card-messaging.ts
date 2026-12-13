@@ -29,6 +29,8 @@ export interface InterCardMessagingDeps {
   hold(taskId: string, message: HeldMessageWrite): Promise<void>;
   /** The sending task's agent conversation, created with its preset and model when missing. */
   agentConversation(taskId: string, agent: string): Promise<string>;
+  /** The open conversation the addressed specialist would run now; the exact final recipient. */
+  currentAgentConversation?(taskId: string, agent: string): string | undefined;
   delivery: TaskMessageDeliveryPort;
   /** The target's activity at delivery; absent reports it as unavailable. */
   activity?(task: TaskActivityScope): Promise<TaskActivity>;
@@ -66,6 +68,15 @@ export interface SendTaskMessageInput {
  */
 export class InterCardMessaging {
   constructor(private readonly deps: InterCardMessagingDeps) {}
+
+  /** The exact open specialist conversation selection would use now, not any stored role. */
+  private currentAgentRecipient(taskId: string, agentId: string): string | undefined {
+    const current = this.deps.currentAgentConversation?.(taskId, agentId);
+    if (current !== undefined) return current;
+    const located = this.deps.locate(taskId);
+    if (located === undefined) return undefined;
+    return located.task.sessionIds.find(id => !located.task.closedSessionIds.includes(id) && located.task.sessionRoles?.[id]?.agent === agentId);
+  }
 
   async send(input: SendTaskMessageInput): Promise<TaskMessageResult> {
     // Omitting the target is the one documented way to address the sending task; a
@@ -122,7 +133,7 @@ export class InterCardMessaging {
         'CONVERSATION_ACCESS_DENIED', 'The addressed conversation is no longer open in the target task; nothing was sent.');
       const stillRecipient = targetAgentId === undefined
         ? mainConversationId(currentTask.task) === sessionId
-        : currentTask.task.sessionRoles?.[sessionId]?.agent === targetAgentId;
+        : this.currentAgentRecipient(target.task.id, targetAgentId) === sessionId;
       invariant(stillRecipient, 'CONVERSATION_ACCESS_DENIED', 'The target recipient changed before delivery; nothing was sent.');
     };
     const delivery: TaskMessageDelivery = { requestId, senderSessionId: input.senderSessionId, senderTaskId: sender.task.id, senderKind: 'card', ...(senderAgentId === undefined ? {} : { senderAgent: senderAgentId }), text, summary, verify, assertCurrent };
@@ -179,7 +190,7 @@ export class InterCardMessaging {
       invariant(live.task.sessionIds.includes(sessionId) && !live.task.closedSessionIds.includes(sessionId), 'CONVERSATION_ACCESS_DENIED', 'The addressed conversation is no longer open in the target task; nothing was sent.');
       const recipient = targetAgentId === undefined
         ? mainConversationId(live.task) === sessionId
-        : live.task.sessionRoles?.[sessionId]?.agent === targetAgentId;
+        : this.currentAgentRecipient(target.task.id, targetAgentId) === sessionId;
       invariant(recipient, 'CONVERSATION_ACCESS_DENIED', 'The target recipient changed before delivery; nothing was sent.');
     };
     const delivery: TaskMessageDelivery = { requestId, senderSessionId: input.senderSessionId, senderKind: 'standalone', text, summary, verify, assertCurrent };

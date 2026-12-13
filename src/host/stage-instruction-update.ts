@@ -196,8 +196,7 @@ export interface StageInstructionUpdateDeps extends StageInstructionUpdateProvid
   readonly durableEvents?: SessionEventsReader;
   /** The native durability barrier; a successful flush makes the append durable. */
   readonly flush?: (sessionId: string) => Promise<boolean>;
-  /** The events a resumed conversation loaded from persisted storage, read synchronously. */
-  readonly loadedEvents?: (sessionId: string) => readonly unknown[] | undefined;
+
   /** Clear the pending version once a durable append proves it reached the log. */
   readonly clear: (taskId: string, entryId: string, version: number) => Promise<void>;
   readonly report?: (error: unknown) => void;
@@ -241,10 +240,13 @@ export function registerStageInstructionUpdate(ctx: Context, deps: StageInstruct
     if (located === undefined) return;
     const pending = located.task.instructionUpdate;
     if (pending === undefined) { provider.forget(sessionId); return; }
-    if (deps.flush !== undefined) {
-      try { await deps.flush(sessionId); }
-      catch (error) { report(error); return; }
-    }
+    // A positive native checkpoint is required: a persistence read can observe an
+    // append that no flush has made durable yet.
+    if (deps.flush === undefined) return;
+    let flushed = false;
+    try { flushed = await deps.flush(sessionId); }
+    catch (error) { report(error); return; }
+    if (!flushed) return;
     if (reader === undefined) return;
     let events: readonly unknown[];
     try { events = (await reader.read(sessionId)).events; }
@@ -266,23 +268,21 @@ export function registerStageInstructionUpdate(ctx: Context, deps: StageInstruct
     // The turn boundary is the first point where the checkpoint can be awaited.
     if (event.type === 'turn/end') void reconcile(sessionId).catch(report);
   });
-  const offCreated = ctx.on('agent/created', ({ agent }) => {
+  const offCreated = ctx.on('agent/created', async ({ agent }) => {
     const sessionId = String(agent.id);
     const located = deps.locator.bySession(sessionId);
     if (located === undefined) return undefined;
-    // A resumed conversation was loaded from persisted storage. Reconcile that exact
-    // evidence before its first queued request is admitted, without an I/O wait.
-    const loaded = deps.loadedEvents?.(sessionId);
-    if (loaded !== undefined) {
-      const pending = located.task.instructionUpdate;
-      if (pending === undefined) return undefined;
-      if (exactRecorded(loaded, pending)) {
-        provider.observe(sessionId, pending.entryId, pending.version);
-        void deps.clear(located.task.id, pending.entryId, pending.version).catch(report);
-      }
-      return undefined;
-    }
-    void reconcile(sessionId).catch(report);
+    const pending = located.task.instructionUpdate;
+    if (pending === undefined) return undefined;
+    if (reader === undefined) return undefined;
+    // The host's serial creation boundary awaits this listener before releasing queued
+    // work. Reconcile restored persisted evidence here, and never a live snapshot.
+    let events: readonly unknown[];
+    try { events = (await reader.read(sessionId)).events; }
+    catch { return undefined; }
+    if (!exactRecorded(events, pending)) return undefined;
+    provider.observe(sessionId, pending.entryId, pending.version);
+    await deps.clear(located.task.id, pending.entryId, pending.version).catch(report);
     return undefined;
   });
   return () => { offContext(); offEvent(); offCreated(); };
