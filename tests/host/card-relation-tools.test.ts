@@ -217,15 +217,19 @@ describe('card reads through tools', () => {
     expect(value.epicRollup.truncated).toBe(true);
   });
 
-  it('reads a running conversation through the durable read and reports an unresolved one as unavailable', async () => {
+  it('reports a resolved running conversation and an unresolved one as unavailable without reading bodies', async () => {
     const f = await setup();
     const task = await f.store.createTask({ projectId: f.project.id, title: 'Busy card', description: '' });
     await f.store.addSession(task.id, 'busy-session');
     f.sessions.busy.add('busy-session');
-    // A listing never waits on a cold native read, so the first scan is honest about not knowing.
+    // Neither a listing nor a detailed card read waits on a cold native read: both are
+    // honest about not knowing instead of fetching the conversation's history.
     const [cold] = await f.run('list_cards', { board_id: f.board.id }) as Array<{ activity: { available: boolean; running: boolean } }>;
     expect(cold!.activity).toMatchObject({ available: false, running: false });
-    // The durable read resolves it, and the next listing reports the running turn.
+    const coldCard = await f.run('get_card', { task_id: task.id }) as { activity: { available: boolean; running: boolean } };
+    expect(coldCard.activity).toMatchObject({ available: false, running: false });
+    // A snapshot resolves the facts, and both reads then report the running turn.
+    await f.app.snapshot({ refreshSessionIds: ['busy-session'] });
     const card = await f.run('get_card', { task_id: task.id }) as { activity: { available: boolean; running: boolean } };
     expect(card.activity).toMatchObject({ available: true, running: true });
     const [warm] = await f.run('list_cards', { board_id: f.board.id }) as Array<{ activity: { available: boolean; running: boolean } }>;

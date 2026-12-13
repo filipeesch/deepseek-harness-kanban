@@ -44,6 +44,44 @@ export function ownerConversationId(task: ConversationScope & Pick<Task, 'column
   return stageConversationId(task, workflow, task.columnId);
 }
 
+/** One conversation as a detailed card read lists it, without reading any message. */
+export interface ConversationIndexEntry {
+  /** The native Session identity a caller passes to the authorized transcript read. */
+  readonly sessionId: string;
+  /** Whether the conversation is still open; a closed one can still be read. */
+  readonly open: boolean;
+  /** The agent the conversation was created for; absent for the main and side conversations. */
+  readonly agent?: string;
+  /** The main conversation, a bound agent conversation, or an unrelated side conversation. */
+  readonly role: 'main' | 'agent' | 'side';
+  /** Whether this exact open conversation is the one the task's current stage runs in. */
+  readonly currentStageOwner: boolean;
+}
+
+/**
+ * The conversations of one task, in record order, resolved from bindings alone. It is
+ * the index a card read reports so a caller can find the executor conversation; it
+ * never reads a message body and never depends on which tab the interface shows.
+ */
+export function conversationIndex(
+  scope: Pick<Task, 'sessionIds' | 'closedSessionIds' | 'sessionRoles' | 'columnId'>,
+  workflow: Pick<Workflow, 'columns'>,
+): ConversationIndexEntry[] {
+  const main = mainConversationId({ sessionIds: scope.sessionIds, closedSessionIds: scope.closedSessionIds, sessionRoles: scope.sessionRoles });
+  return scope.sessionIds.map(sessionId => {
+    const agent = conversationAgent(scope, sessionId);
+    const open = !scope.closedSessionIds.includes(sessionId);
+    return {
+      sessionId,
+      open,
+      ...(agent === undefined ? {} : { agent }),
+      role: agent === undefined ? (sessionId === main ? 'main' : 'side') : 'agent',
+      // Only an open conversation can run the current stage; a closed one owns nothing now.
+      currentStageOwner: open && ownsStage(scope, workflow, scope.columnId, sessionId),
+    };
+  });
+}
+
 /**
  * Whether one conversation is the one a stage belongs to: the declared agent's
  * conversation, or any conversation with no binding when the stage names none.

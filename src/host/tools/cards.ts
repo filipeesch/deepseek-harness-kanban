@@ -3,6 +3,7 @@ import type { HubState, HubTask } from '../../shared/types.js';
 import type { KanbanApp } from '../app.js';
 import { invariant } from '../../shared/errors.js';
 import { relationsOf } from '../../domain/card-relation.js';
+import { conversationIndex } from '../../domain/conversation-role.js';
 import { UNAVAILABLE_TASK_ACTIVITY, type TaskActivity, type TaskActivityOptions, type TaskActivitySource } from '../../domain/task-activity.js';
 import { compactCard, detailCard, detailRelations, directChildren, plainCard, type EpicRollup } from '../card-projection.js';
 import { flag, normal, text } from './support.js';
@@ -85,7 +86,7 @@ export function cardTools(app: KanbanApp, activity: TaskActivitySource = { activ
         activity: activities.get(task.id) ?? UNAVAILABLE_TASK_ACTIVITY,
       }));
     }, true),
-    normal('get_card', 'Read one task in full: its description, project, board and Hub, its relations with the other card, its activity, and the direct children of an epic. The description and the epic roll-up are only available through this read.', {
+    normal('get_card', 'Read one task in full: its description, project, board and Hub, its relations with the other card, its activity, and the direct children of an epic. The description and the epic roll-up are only available through this read. The payload lists the card\'s conversations by session ID with the agent, the open or closed state, and which one currently runs the stage; the session ID and closed-session fields remain. This read never fetches message bodies. Use read_conversation, under its own authorization, to read one conversation\'s latest visible messages without waking it.', {
       task_id: text('Task ID. Optional in a task conversation.'),
     }, async (args, exec) => {
       // A status read is also the supported recovery edge for an accepted first start
@@ -99,8 +100,10 @@ export function cardTools(app: KanbanApp, activity: TaskActivitySource = { activ
       // host already resolved, so a large roll-up never waits on that many native reads.
       // A card whose first start is still running reports activity from facts the host
       // already resolved: its own durable read must not wait on that startup I/O.
+      // A detailed card read never fetches message bodies: it reports only the facts the
+      // host already resolved, and says the activity is unavailable when they are cold.
       const [ownActivity, childActivities] = await Promise.all([
-        readActivity(activity, task, { wait: task.firstStart?.status !== 'pending' }),
+        readActivity(activity, task, { wait: false }),
         activityByTask(activity, children.tasks, { wait: false }),
       ]);
       const epicRollup: EpicRollup | undefined = children.total === 0 ? undefined : {
@@ -123,6 +126,7 @@ export function cardTools(app: KanbanApp, activity: TaskActivitySource = { activ
         activity: ownActivity,
         relationDetails: detailRelations(hub, relations, task.id),
         firstExecution: firstExecutionOutcome(task),
+        conversations: conversationIndex(task, located.board.workflow),
         // Each attachment reports the path an agent reads with its own file tools,
         // so a file added after the conversation began is still discoverable.
         attachmentDetails: app.taskAttachmentPaths(task).map(entry => ({

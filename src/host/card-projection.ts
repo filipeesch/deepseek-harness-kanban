@@ -1,5 +1,6 @@
 import type { Board, FirstExecutionOutcome, HubRelation, HubState, HubTask, Project } from '../shared/types.js';
 import type { TaskActivity } from '../domain/task-activity.js';
+import type { ConversationIndexEntry } from '../domain/conversation-role.js';
 import { EPIC_ROLLUP_LIMIT, epicChildren, otherEndpoint, relationReference, type RelationReference } from '../domain/card-relation.js';
 
 /**
@@ -74,6 +75,11 @@ export interface DetailCardInput {
   epicRollup?: EpicRollup;
   /** One entry per attachment, each naming the path an agent can read. */
   attachmentDetails?: readonly DetailAttachment[];
+  /**
+   * The card's conversations by session ID. It is bindings and open state only, so a
+   * detailed read never fetches a message body to list them.
+   */
+  conversations?: readonly ConversationIndexEntry[];
 }
 
 /** One attachment as a detail read reports it, with its readable host path. */
@@ -95,6 +101,7 @@ export function detailCard(input: DetailCardInput): Record<string, unknown> {
     relations: input.relationDetails,
     firstExecution: input.firstExecution ?? { status: 'not-applicable' },
     attachments: input.attachmentDetails ?? [],
+    conversations: input.conversations ?? [],
     ...(input.epicRollup === undefined ? {} : { epicRollup: input.epicRollup }),
   };
 }
