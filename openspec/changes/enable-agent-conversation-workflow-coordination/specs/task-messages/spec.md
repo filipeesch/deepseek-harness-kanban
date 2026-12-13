@@ -33,6 +33,14 @@ The reported activity SHALL be the per-task activity a card read reports, and it
 - **THEN** the already-submitted registration MAY complete
 - **AND** when the plugin detects the revocation, it SHALL refuse the send before binding a conversation or delivering a message
 
+#### Scenario: Access is revoked during an already-submitted directory or preset operation
+
+- **GIVEN** a standalone sender was authorized when the plugin submitted a working-directory change or preset selection for a provisional conversation
+- **WHEN** access is revoked before DSH finishes that already-submitted operation
+- **THEN** the directory or preset operation MAY complete
+- **AND** when the plugin detects the revocation, it SHALL stop subsequent preparation, refuse card binding and delivery, and attempt to archive the incomplete conversation
+- **AND** the refused send SHALL NOT start a turn in the target conversation
+
 #### Scenario: Reject a subagent descendant
 
 - **WHEN** an agent calls `send_task_message` from a subagent descendant of a task conversation
