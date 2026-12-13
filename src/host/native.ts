@@ -362,13 +362,15 @@ export function createNativePorts(ctx: Context, options: NativePortsOptions = {}
       invariant(await sessions.directory(id) === observed, 'CONTEXT_CHANGED', 'The native conversation directory changed while execution was being validated.');
       invariant(await existing(expected) === target, 'CONTEXT_CHANGED', 'The expected execution directory changed while it was being validated.');
     },
-    async setDirectory(id, path, signal) {
+    async setDirectory(id, path, signal, admit) {
       signal?.throwIfAborted();
       const target = await directoryPath(path);
       invariant(await sessions.isIdle(id), 'SESSION_ACTIVE', 'Wait for the conversation and all owned activity before changing directories.');
       const agent = await resolveAgent(id);
       signal?.throwIfAborted();
       invariant(await sessions.isIdle(id), 'SESSION_ACTIVE', 'Conversation activity resumed before its directory could change.');
+      await admit?.();
+      signal?.throwIfAborted();
       await ctx.workingDirectory.set(agent, target, signal);
       invariant(ctx.workingDirectory.get(agent.session) === target, 'DIRECTORY_SWITCH_FAILED', 'The native conversation did not commit the requested directory.');
     },

@@ -83,7 +83,7 @@ export interface SessionPort extends SessionTopologyPort {
   directory(sessionId: string): Promise<string>;
   /** Fail closed unless the expected canonical directory exists and the native effective directory resolves to it. Never recover or grant access. */
   validateDirectory(sessionId: string, expected: string): Promise<void>;
-  setDirectory(sessionId: string, directory: string, signal?: AbortSignal): Promise<void>;
+  setDirectory(sessionId: string, directory: string, signal?: AbortSignal, admit?: () => Promise<void>): Promise<void>;
   isIdle(sessionId: string): Promise<boolean>;
   /** The same verdict with the bounded facts behind it; absent keeps only the boolean contract. */
   idleReport?(sessionId: string): Promise<ConversationIdleReport>;

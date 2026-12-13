@@ -197,6 +197,23 @@ describe('native conversations', () => {
     expect(topology.related.find(value => value.sessionId === 'cold')).toEqual({ sessionId: 'cold', directory: root });
   });
 
+  it('refuses a directory write when access is revoked during resolution', async () => {
+    const f = fixture();
+    const destination = join(root, 'tree');
+    await mkdir(destination);
+    let allowed = true;
+    f.resolveAgent.mockImplementationOnce(async () => {
+      allowed = false;
+      return { agent: f.agent };
+    });
+    const revoked = new Error('Permission revoked');
+    await expect(f.sessions.setDirectory('a', destination, undefined, async () => {
+      if (!allowed) throw revoked;
+    })).rejects.toBe(revoked);
+    expect(f.resolveAgent).toHaveBeenCalledOnce();
+    expect(f.set).not.toHaveBeenCalled();
+  });
+
   it('keeps identity when changing the native effective directory', async () => {
     const f = fixture(); const destination = join(root, 'tree'); await mkdir(destination);
     await f.sessions.setDirectory('a', destination);

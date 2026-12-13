@@ -42,6 +42,20 @@ describe('session preset port', () => {
     expect(f.resolveAgent).not.toHaveBeenCalled();
   });
 
+  it('refuses selection when access is revoked during agent resolution', async () => {
+    let allowed = true;
+    const f = harness({ resolve: async () => {
+      allowed = false;
+      return { agent: { id: 'target' } };
+    } });
+    const revoked = new Error('Permission revoked');
+    await expect(createSessionPresetPort(f.ctx).apply('session-1', 'standard', async () => {
+      if (!allowed) throw revoked;
+    })).rejects.toBe(revoked);
+    expect(f.resolveAgent).toHaveBeenCalledOnce();
+    expect(f.select).not.toHaveBeenCalled();
+  });
+
   it('selects the preset on the conversation Agent and never touches the installation default', async () => {
     const harnessed = harness();
     const port = createSessionPresetPort(harnessed.ctx);

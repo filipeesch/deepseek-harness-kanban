@@ -16,10 +16,10 @@ export type PresetApplyOutcome =
 export interface SessionPresetPort {
   /**
    * Select one preset for exactly one blank conversation, before its first turn.
-   * It never rejects: every refusal comes back as an outcome with its reason, so
-   * each caller chooses the cost of that reason instead of catching it.
+   * Host refusals come back as outcomes. An optional admission callback runs
+   * after resolution and before selection; its rejection propagates to the caller.
    */
-  apply(sessionId: string, presetId: string): Promise<PresetApplyOutcome>;
+  apply(sessionId: string, presetId: string, admit?: () => Promise<void>): Promise<PresetApplyOutcome>;
   /** Inspect a declared preset without creating or changing any conversation. */
   checkAvailability?(presetId: string): Promise<PresetApplyOutcome>;
 }
@@ -83,11 +83,12 @@ export function createSessionPresetPort(ctx: Context): SessionPresetPort {
         return { applied: false, reason: unavailableReason(refusalCode(error)) };
       }
     },
-    async apply(sessionId, presetId) {
+    async apply(sessionId, presetId, admit) {
       const presets = presetsOf(ctx);
       if (presets === undefined) return { applied: false, reason: 'unsupported' };
       const agent = await resolveSessionAgent(ctx, sessionId);
       if (agent === undefined) return { applied: false, reason: 'failed' };
+      await admit?.();
       try {
         await presets.select(agent, presetId);
         return { applied: true };

@@ -1657,15 +1657,16 @@ export class KanbanApp {
   * someone asked for is still created, and the outcome rides on the receipt so
   * the client can say which model it actually starts on.
   */
- private async applyBoardDefaultModel(board:Board,sessionId:string):Promise<ConversationModelOutcome|undefined>{
+ private async applyBoardDefaultModel(board:Board,sessionId:string,admit?:()=>Promise<void>):Promise<ConversationModelOutcome|undefined>{
   const models=this.options.models;
   const requested=resolveTaskConversationModel({boardModel:effectiveBoardModel(board.workflow)});
   if(models===undefined||requested===undefined)return undefined;
   try{
-   const outcome=await models.apply(sessionId,requested);
+   const outcome=await (admit===undefined?models.apply(sessionId,requested):models.apply(sessionId,requested,admit));
    return {requested,applied:outcome.applied,...(outcome.applied?{}:{reason:outcome.reason,...(outcome.inUse===undefined?{}:{inUse:outcome.inUse})})};
   }catch(error){
-   // The port reports every refusal as an outcome, so this is a defect guard and
+   if(admit!==undefined)throw error;
+   // The port reports every host refusal as an outcome, so this is a defect guard and
    // not a policy branch. Whatever it is, the conversation someone asked for is
    // still created and the fallback is still reported.
    this.options.report?.(error);
@@ -1874,16 +1875,17 @@ export class KanbanApp {
   if(tools===undefined)return;
   try{await tools.apply(sessionId);}catch(error){this.options.report?.(error);}
  }
- private async applyBoardDefaultPreset(board:Board,sessionId:string):Promise<ConversationPresetOutcome|undefined>{
+ private async applyBoardDefaultPreset(board:Board,sessionId:string,admit?:()=>Promise<void>):Promise<ConversationPresetOutcome|undefined>{
   const presets=this.options.presets;
   const requested=effectiveBoardPreset(board).preset;
   if(requested===undefined)return undefined;
   if(presets===undefined)return {requested,applied:false,reason:'unsupported'};
   try{
-   const outcome=await presets.apply(sessionId,requested);
+   const outcome=await (admit===undefined?presets.apply(sessionId,requested):presets.apply(sessionId,requested,admit));
    return {requested,...outcome};
   }catch(error){
-   // The port reports every refusal as an outcome, so this is a defect guard and
+   if(admit!==undefined)throw error;
+   // The port reports every host refusal as an outcome, so this is a defect guard and
    // not a policy branch. Whatever it is, the conversation someone asked for is
    // still created and the fallback is still reported.
    this.options.report?.(error);
@@ -1917,7 +1919,10 @@ export class KanbanApp {
   const id=await this.sessions.create(projectDirectory,workspaceId,options.admit);
   try{
    await options.admit?.();
-   if(before.effectiveCwd!==projectDirectory)await this.sessions.setDirectory(id,before.effectiveCwd);
+   if(before.effectiveCwd!==projectDirectory){
+    if(options.admit===undefined)await this.sessions.setDirectory(id,before.effectiveCwd);
+    else await this.sessions.setDirectory(id,before.effectiveCwd,undefined,options.admit);
+   }
    const agent=options.agent;
    // The conversation's name is its tab title, set before it can be read: the agent's
    // for a specialist, the authored main agent's for the main conversation.
@@ -1929,9 +1934,9 @@ export class KanbanApp {
    // The preset recomposes the Agent, so it is selected before the model, which is a
    // per-session selection applied afterwards.
    await options.admit?.();
-   const preset=agent===undefined?await this.applyBoardDefaultPreset(located.board,id):await this.applyAgentPreset(agent,id);
+   const preset=agent===undefined?await this.applyBoardDefaultPreset(located.board,id,options.admit):await this.applyAgentPreset(agent,id,options.admit);
    await options.admit?.();
-   const model=agent===undefined?await this.applyBoardDefaultModel(located.board,id):await this.applyAgentModel(located.board,agent,id,options.admit);
+   const model=agent===undefined?await this.applyBoardDefaultModel(located.board,id,options.admit):await this.applyAgentModel(located.board,agent,id,options.admit);
    // The commit arbitrates ensure-first reuse: another path may have opened the main
    // conversation while this native session was being created. Only the persisted
    // winner is messaged; a speculative loser is archived, never persisted.
@@ -1966,12 +1971,12 @@ export class KanbanApp {
   * refusal, not a fallback: the conversation is archived and the entry is held, so the
   * stage never runs on an agent nobody chose.
   */
- private async applyAgentPreset(agent:WorkflowAgent,sessionId:string):Promise<ConversationPresetOutcome|undefined>{
+ private async applyAgentPreset(agent:WorkflowAgent,sessionId:string,admit?:()=>Promise<void>):Promise<ConversationPresetOutcome|undefined>{
   const requested=agent.preset;
   if(requested===undefined)return undefined;
   const presets=this.options.presets;
   if(presets===undefined)throw new KanbanError('AGENT_PRESET_UNAVAILABLE','The agent preset cannot be selected in this host.',{agent:agent.id,preset:requested});
-  const outcome=await presets.apply(sessionId,requested);
+  const outcome=await (admit===undefined?presets.apply(sessionId,requested):presets.apply(sessionId,requested,admit));
   if(!outcome.applied)throw new KanbanError('AGENT_PRESET_UNAVAILABLE','The stage agent preset is not available on this host.',{agent:agent.id,preset:requested,reason:outcome.reason});
   return {requested,applied:true};
  }
@@ -1987,15 +1992,15 @@ export class KanbanApp {
   const requested=agent.model??mainModel;
   if(requested===undefined)return undefined;
   try{
-   const primary=await models.apply(sessionId,requested);
+   const primary=await (admit===undefined?models.apply(sessionId,requested):models.apply(sessionId,requested,admit));
    if(primary.applied)return {requested,applied:true};
    if(agent.model!==undefined&&mainModel!==undefined){
     await admit?.();
-    const fallback=await models.apply(sessionId,mainModel);
+    const fallback=await (admit===undefined?models.apply(sessionId,mainModel):models.apply(sessionId,mainModel,admit));
     if(fallback.applied)return {requested,applied:false,reason:primary.reason,inUse:mainModel};
    }
    return {requested,applied:false,reason:primary.reason,...(primary.inUse===undefined?{}:{inUse:primary.inUse})};
-  }catch(error){this.options.report?.(error);return {requested,applied:false,reason:'failed'};}
+  }catch(error){if(admit!==undefined)throw error;this.options.report?.(error);return {requested,applied:false,reason:'failed'};}
  }
  /** Hold one stage entry because its agent preset is unavailable, without pausing auto mode. */
  private async recordAgentPresetHold(taskId:string,columnId:string,agent:WorkflowAgent):Promise<void>{
