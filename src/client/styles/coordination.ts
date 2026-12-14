@@ -22,6 +22,10 @@ export const coordinationStyles = [
   '.dsh-kanban .kb-coordination-row-reason{font-size:11.5px;line-height:1.4;overflow-wrap:anywhere}',
   // The kind says which actual request waits; it is a neutral chip, never a signal color.
   '.dsh-kanban .kb-coordination-row-kind{align-self:flex-start;padding:1px 6px;border:1px solid var(--kb-line);border-radius:999px;background:var(--kb-soft);color:var(--dsw-alias-label-secondary,currentColor);font-size:10px;font-weight:650;letter-spacing:.04em;text-transform:uppercase;opacity:.86}',
+  // Automatic-start states are distinct from holds: text first, a dashed neutral chip second.
+  '.dsh-kanban .kb-coordination-auto-state{align-self:flex-start;max-width:100%;padding:1px 6px;border:1px dashed var(--kb-line);border-radius:999px;color:var(--dsw-alias-label-secondary,currentColor);font-size:10px;font-weight:650;letter-spacing:.04em;text-transform:uppercase;overflow-wrap:anywhere}',
+  '.dsh-kanban .kb-coordination-auto-reason{font-size:11.5px;line-height:1.4;overflow-wrap:anywhere}',
+  '.dsh-kanban .kb-coordination-release-origin{font-size:10.5px;font-weight:650;letter-spacing:.04em;text-transform:uppercase;overflow-wrap:anywhere}',
   '.dsh-kanban .kb-coordination-gate{display:flex;flex-direction:column;gap:8px;padding:10px;border:1px solid var(--kb-line);border-radius:9px;min-width:0}',
   '.dsh-kanban .kb-coordination-issues{font-size:12px;line-height:1.45;color:var(--kb-state-attention-text);overflow-wrap:anywhere}',
   '.dsh-kanban .kb-coordination-milestone{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding:5px 7px;border:1px solid color-mix(in srgb,var(--kb-line) 70%,transparent);border-radius:6px;font-size:12px;min-width:0;overflow-wrap:anywhere}',

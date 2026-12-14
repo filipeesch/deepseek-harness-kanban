@@ -23,10 +23,12 @@ interface GateArgument {
   column_id: string;
   prerequisites?: Array<{ task_id: string; column_id: string }>;
   unlock_context: string;
+  auto_start?: boolean;
 }
 
 interface CreateArguments {
   owner_task_id: string;
+  max_in_progress?: number;
   members?: string[];
   gates?: GateArgument[];
 }
@@ -36,6 +38,7 @@ interface ListArguments { board_id?: string; project_id?: string; owner_task_id?
 interface PatchArguments {
   plan_id: string;
   expected_revision: number;
+  max_in_progress?: number;
   add_members?: string[];
   remove_members?: string[];
   upsert_gates?: GateArgument[];
@@ -59,7 +62,7 @@ const PREREQUISITE_ARGUMENTS = {
 function gateArguments(edit: boolean) {
   return {
     type: 'array' as const,
-    description: 'Gates to author, one per card and destination stage. Each gate holds that card entry until its milestones are proven and the plan is active, then delivers its paragraph into the destination entry.',
+    description: 'Gates to author, one per card and destination stage. Each gate holds that card entry until its milestones are proven and the plan is active, then delivers its paragraph into the destination entry. With auto_start on, Start of the reviewed revision authorizes the host to admit that configured route automatically once every milestone is proven.',
     items: {
       type: 'object' as const,
       additionalProperties: false,
@@ -69,6 +72,7 @@ function gateArguments(edit: boolean) {
         column_id: text('Destination stage identifier the gate guards on that card\'s own board.', true),
         prerequisites: PREREQUISITE_ARGUMENTS,
         unlock_context: text('Paragraph delivered once into the destination entry; at most ' + COORDINATION_LIMITS.paragraphLength + ' characters. It is context, never script input or an instruction to execute.', true),
+        auto_start: { type: 'boolean' as const, description: 'Opt-in automatic start: while the plan is active and every milestone is proven, the host admits the already configured route to this destination without auto mode or a source turn. Defaults to off; a gate without it only guards.' },
       },
     },
   };
@@ -94,6 +98,7 @@ function gateResult(gate: CoordinationGate) {
       stageIdentity: value.stage.stageIdentity,
     })),
     unlockContext: gate.unlockContext,
+    ...(gate.autoStart === undefined ? {} : { autoStart: gate.autoStart }),
   };
 }
 
@@ -107,6 +112,7 @@ function planResult(plan: CoordinationPlan) {
     state: plan.state,
     revision: plan.revision,
     ...(plan.lastActive === undefined ? {} : { activeRevision: plan.lastActive.revision }),
+    ...(plan.maxInProgress === undefined ? {} : { maxInProgress: plan.maxInProgress }),
     members: [...plan.members],
     gates: plan.gates.map(gateResult),
   };
@@ -125,6 +131,7 @@ function gateInput(gate: GateArgument): CoordinationGateInput {
     columnId: gate.column_id,
     ...(gate.prerequisites === undefined ? {} : { prerequisites: gate.prerequisites.map(value => ({ taskId: value.task_id, columnId: value.column_id })) }),
     unlockContext: gate.unlock_context,
+    ...(gate.auto_start === undefined ? {} : { autoStart: gate.auto_start }),
   };
 }
 
@@ -135,14 +142,16 @@ function planExists(deps: CoordinationPlanToolDeps, planId: string): boolean {
 
 export function coordinationPlanTools(deps: CoordinationPlanToolDeps): ToolDefinition[] {
   return [
-    normal('create_coordination_plan', 'Create one inert Coordination Plan draft owned by a planning card. Only the project planner holds this surface. Use it when the person asked for a reviewed plan of stage-entry gates. Creating never moves a card, starts execution, or delivers context; Start is a separate explicit step. A plan spans the whole Hub: the owner and every member are cards of this Hub, on any board or project, and each stage resolves on the board of the card it names, including homonymous stage identifiers. Cross-Hub references are impossible because the plan is Hub state. members are the planned cards; each gate also makes its own card a member.', {
+    normal('create_coordination_plan', 'Create one inert Coordination Plan draft owned by a planning card. Only the project planner holds this surface. Use it when the person asked for a reviewed plan of stage-entry gates. Creating never moves a card, starts execution, or delivers context; Start is a separate explicit step. A plan spans the whole Hub: the owner and every member are cards of this Hub, on any board or project, and each stage resolves on the board of the card it names, including homonymous stage identifiers. Cross-Hub references are impossible because the plan is Hub state. members are the planned cards; each gate also makes its own card a member. max_in_progress bounds automatic starts (1 to 20, default 6) and counts every member in progress.', {
       owner_task_id: text('The planning card that owns this plan. It may live on any board of this Hub.', true),
+      max_in_progress: { type: 'integer' as const, description: 'Maximum members in progress for automatic starts, an integer from ' + COORDINATION_LIMITS.minInProgress + ' to ' + COORDINATION_LIMITS.maxInProgress + '. Absent uses the default ' + COORDINATION_LIMITS.defaultMaxInProgress + '.' },
       members: { type: 'array' as const, items: { type: 'string' as const }, description: 'Cards the plan coordinates. Every gate card joins them; an unknown card refuses the whole write.' },
       gates: CREATE_GATE_ARGUMENTS,
     }, async args => {
       const input = args as CreateArguments;
       const plan = await deps.coordinationPlans.create({
         ownerTaskId: input.owner_task_id,
+        ...(input.max_in_progress === undefined ? {} : { maxInProgress: input.max_in_progress }),
         ...(input.members === undefined ? {} : { members: input.members }),
         ...(input.gates === undefined ? {} : { gates: input.gates.map(gateInput) }),
       });
@@ -175,9 +184,10 @@ export function coordinationPlanTools(deps: CoordinationPlanToolDeps): ToolDefin
       if (validation === undefined) throw planNotFound(planId);
       return { planId, ok: validation.ok, findings: validation.ok ? [] : validation.findings };
     }, true),
-    normal('patch_coordination_plan', 'Apply one atomic batch of membership and gate changes to a draft or stopped plan. Only the project planner holds this surface; an active plan refuses edits, so stop it first. expected_revision guards the reviewed revision: any accepted patch writes the next authored revision, and a stale value is refused. An edited gate may change only its unlock_context; remove it and author a new gate to retarget its card, destination, or milestones. Every change applies together or nothing does. It never moves a card, starts execution, or delivers context.', {
+    normal('patch_coordination_plan', 'Apply one atomic batch of membership, gate, and limit changes to a draft or stopped plan. Only the project planner holds this surface; an active plan refuses edits, so stop it first. expected_revision guards the reviewed revision: any accepted patch writes the next authored revision, and a stale value is refused. An edited gate may change only its unlock_context and auto_start opt-in; remove it and author a new gate to retarget its card, destination, or milestones. max_in_progress changes the plan limit (1 to 20). Every change applies together or nothing does. It never moves a card, starts execution, or delivers context; Start of the exact revision authorizes automatic starts.', {
       plan_id: text(PLAN_ID_ARGUMENT, true),
       expected_revision: { type: 'integer' as const, description: EXPECTED_REVISION_ARGUMENT, required: true as const },
+      max_in_progress: { type: 'integer' as const, description: 'New maximum members in progress for automatic starts, an integer from ' + COORDINATION_LIMITS.minInProgress + ' to ' + COORDINATION_LIMITS.maxInProgress + '.' },
       add_members: { type: 'array' as const, items: { type: 'string' as const }, description: 'Cards to add to the plan. Every card must belong to this Hub; boards and projects may differ.' },
       remove_members: { type: 'array' as const, items: { type: 'string' as const }, description: 'Cards to remove. Removing a member also removes the gates guarding its entries.' },
       upsert_gates: PATCH_GATE_ARGUMENTS,
@@ -187,6 +197,7 @@ export function coordinationPlanTools(deps: CoordinationPlanToolDeps): ToolDefin
       if (!planExists(deps, input.plan_id)) throw planNotFound(input.plan_id);
       const plan = await deps.coordinationPlans.patch(input.plan_id, {
         expectedRevision: input.expected_revision,
+        ...(input.max_in_progress === undefined ? {} : { maxInProgress: input.max_in_progress }),
         ...(input.add_members === undefined ? {} : { addMembers: input.add_members }),
         ...(input.remove_members === undefined ? {} : { removeMembers: input.remove_members }),
         ...(input.upsert_gates === undefined ? {} : { upsertGates: input.upsert_gates.map(gateInput) }),
@@ -194,7 +205,7 @@ export function coordinationPlanTools(deps: CoordinationPlanToolDeps): ToolDefin
       });
       return planResult(plan);
     }),
-    normal('start_coordination_plan', 'Activate exactly the reviewed Coordination Plan revision. Only the project planner holds this surface, and the caller must already have the person\'s explicit request to start that revision: a matching number is a review guard, not proof of consent. expected_revision is required and must match the current authored revision; validation runs again and a plan that cannot start is refused. Repeating Start on the active revision is a no-op. It never moves a card or dispatches an entry by itself: gates govern entries that are already authorized.', {
+    normal('start_coordination_plan', 'Activate exactly the reviewed Coordination Plan revision. Only the project planner holds this surface, and the caller must already have the person\'s explicit request to start that revision: a matching number is a review guard, not proof of consent. expected_revision is required and must match the current authored revision; validation runs again and a plan that cannot start is refused. Repeating Start on the active revision is a no-op. Start authorizes the automatic starts of the gates marked auto_start in that revision; a gate without auto_start still only guards entries that are already authorized.', {
       plan_id: text(PLAN_ID_ARGUMENT, true),
       expected_revision: { type: 'integer' as const, description: EXPECTED_REVISION_ARGUMENT, required: true as const },
     }, async args => {
@@ -202,7 +213,7 @@ export function coordinationPlanTools(deps: CoordinationPlanToolDeps): ToolDefin
       if (!planExists(deps, input.plan_id)) throw planNotFound(input.plan_id);
       return planResult(await deps.coordinationPlans.start(input.plan_id, input.expected_revision));
     }),
-    normal('stop_coordination_plan', 'Stop an active Coordination Plan. Only the project planner holds this surface. An admitted release keeps its delivery; a request not yet committed stays held even when its milestones are met, and the last active rules keep governing existing holds until Start again. A stopped plan keeps its last active revision and can be patched for a later Start.', {
+    normal('stop_coordination_plan', 'Stop an active Coordination Plan. Only the project planner holds this surface. Stop starts nothing new and moves, interrupts, or undoes no already admitted member; an admitted release keeps its delivery, a request not yet committed stays held even when its milestones are met, and the last active rules keep governing existing holds until Start again. A stopped plan keeps its last active revision and can be patched for a later Start.', {
       plan_id: text(PLAN_ID_ARGUMENT, true),
     }, async args => {
       const planId = (args as { plan_id: string }).plan_id;

@@ -1,5 +1,8 @@
 import type { Column, Task } from '../../shared/types.js';
 import type {
+  CoordinationAutoStartGateState,
+  CoordinationAutoStartSkipReason,
+  CoordinationAutoStartSlots,
   CoordinationBoardGateView,
   CoordinationBoardHeldView,
   CoordinationBoardPlanView,
@@ -47,6 +50,11 @@ export interface CoordinationIndexRow {
   readonly kindLabel?: string;
   /** The card's board, when it differs from the board this overview is read on. */
   readonly boardName?: string;
+  /** The read-only automatic-start state of a member's gate, when one applies. */
+  readonly autoStartState?: CoordinationAutoStartGateState;
+  readonly autoStartLabel?: string;
+  /** Why a ready automatic-start gate is not starting now. */
+  readonly autoStartReasonLabel?: string;
   readonly tone: CoordinationRowTone;
 }
 
@@ -61,12 +69,30 @@ export interface CoordinationPlanOverview {
   /** The revision a stopped plan will activate, distinguished from the active one. */
   readonly pendingRevisionLabel?: string;
   readonly summary: string;
+  /** The plan's in-progress slots, when the projection carries them. */
+  readonly slots?: CoordinationAutoStartSlots;
+  readonly slotsLabel?: string;
   readonly counts: Readonly<Record<CoordinationView, number>>;
   readonly rows: Readonly<Record<CoordinationView, readonly CoordinationIndexRow[]>>;
 }
 
 /** The state word one gate shows; each is a distinct fact, never only a color. */
-export type CoordinationGateState = 'draft' | 'held' | 'waiting-for-start' | 'future' | 'released-pending' | 'confirmed' | 'unconfirmed' | 'recorded-without-turn';
+export type CoordinationGateState = 'draft' | 'held' | 'waiting-for-start' | 'future' | 'ready-waiting' | 'auto-started' | 'released-pending' | 'confirmed' | 'unconfirmed' | 'recorded-without-turn';
+
+/** The written reason a ready automatic-start gate waits. */
+export function autoStartReasonLabel(reason: CoordinationAutoStartSkipReason): string {
+  switch (reason) {
+    case 'not-startable': return 'No direct configured route from the current stage.';
+    case 'busy': return 'The card is busy or paused.';
+    case 'no-slot': return 'No in-progress slot is free.';
+    case 'invalid': return 'The gate has an invalid reference.';
+  }
+}
+
+/** The read-only label of an automatic-start state. */
+export function autoStartStateLabel(state: CoordinationAutoStartGateState): string {
+  return state === 'auto-started' ? 'Started automatically' : 'Ready, waiting for a slot';
+}
 
 /** A verified fact is reached; a future possibility is only reachable; a broken reference is invalid. */
 export type CoordinationMilestoneState = 'reached' | 'reachable' | 'missing' | 'invalid';
@@ -96,6 +122,9 @@ export interface CoordinationReleaseRow {
   readonly paragraph: string;
   readonly outcome: CoordinationReleaseOutcome;
   readonly outcomeLabel: string;
+  /** The release began with an automatic start. */
+  readonly origin?: 'auto-start';
+  readonly originLabel?: string;
   readonly moment: string;
   readonly deliveredMoment?: string;
 }
@@ -114,6 +143,11 @@ export interface CoordinationGateDetail {
   readonly route: string;
   readonly state: CoordinationGateState;
   readonly stateLabel: string;
+  /** The read-only automatic-start state and its written reason. */
+  readonly autoStartState?: CoordinationAutoStartGateState;
+  readonly autoStartLabel?: string;
+  readonly autoStartReason?: CoordinationAutoStartSkipReason;
+  readonly autoStartReasonLabel?: string;
   /** Why an actual held rule waits, distinguishing Start-only from a missing milestone. */
   readonly holdReason?: string;
   readonly issues: readonly string[];
@@ -293,6 +327,11 @@ function memberRows(plan: CoordinationBoardPlanView, gatesByTask: CoordinationOv
     const navigable = task !== undefined || targetBoardId !== undefined;
     const origin = member?.stageName ?? currentStage(task, columns);
     const cardBoardName = member?.boardName ?? hold?.boardName;
+    const autoStarted = gates.find(value => value.autoStartState === 'auto-started');
+    const autoWaiting = gates.find(value => value.autoStartState === 'ready-waiting');
+    const autoGate = autoStarted ?? autoWaiting;
+    const autoStartReason = autoWaiting?.autoStartReason === undefined ? undefined : autoStartReasonLabel(autoWaiting.autoStartReason);
+    const autoStartReasonText = autoStartReason ?? (autoWaiting === undefined ? undefined : 'Waiting for the host to admit the start.');
     rows.push({
       key: 'member:' + taskId,
       ...(navigable ? { taskId } : {}),
@@ -302,6 +341,11 @@ function memberRows(plan: CoordinationBoardPlanView, gatesByTask: CoordinationOv
       ...(destinations.length === 1 ? { destination: destinations[0] } : {}),
       reason,
       ...(cardBoardName === undefined || cardBoardName === boardName ? {} : { boardName: cardBoardName }),
+      ...(autoGate?.autoStartState === undefined ? {} : {
+        autoStartState: autoGate.autoStartState,
+        autoStartLabel: autoStartStateLabel(autoGate.autoStartState),
+        ...(autoStartReasonText === undefined ? {} : { autoStartReasonLabel: autoStartReasonText }),
+      }),
       tone: hold !== undefined ? 'hold' : 'member',
     });
   }
@@ -333,6 +377,7 @@ export function buildCoordinationOverview(input: CoordinationOverviewInput): Coo
     ...(activeRevisionLabel === undefined ? {} : { activeRevisionLabel }),
     ...(pendingRevisionLabel === undefined ? {} : { pendingRevisionLabel }),
     summary: summaryParts.join(' · '),
+    ...(plan.slots === undefined ? {} : { slots: plan.slots, slotsLabel: plan.slots.used + ' of ' + plan.slots.limit + ' slots in progress' }),
     counts,
     rows: { held, issues, all },
   };
@@ -355,6 +400,7 @@ export function releaseOutcomeLabel(outcome: CoordinationReleaseOutcome): string
 function gateState(gate: CoordinationBoardGateView): { state: CoordinationGateState; label: string } {
   if (gate.planState === 'draft') return { state: 'draft', label: 'Draft' };
   if (gate.held) return { state: 'held', label: 'Held now' };
+  if (gate.autoStartState !== undefined) return { state: gate.autoStartState, label: autoStartStateLabel(gate.autoStartState) };
   // The last committed release is the entry's current delivery fact.
   const latest = gate.releases[gate.releases.length - 1];
   if (latest !== undefined) {
@@ -408,6 +454,7 @@ function releaseRow(release: CoordinationReleaseView, gate: { readonly gateId: s
     paragraph: release.paragraph,
     outcome: release.outcome,
     outcomeLabel: releaseOutcomeLabel(release.outcome),
+    ...(release.origin === undefined ? {} : { origin: release.origin, originLabel: 'Started automatically' }),
     moment: release.at,
     ...(release.deliveredAt === undefined ? {} : { deliveredMoment: release.deliveredAt }),
   };
@@ -446,6 +493,9 @@ export function buildCoordinationGates(input: CoordinationGatesInput): Coordinat
     // The rule that actually retains the request comes first; an unrequested future rule
     // stays below it and never competes with the current hold.
     if (left.held !== right.held) return left.held ? -1 : 1;
+    const leftActive = left.autoStartState !== undefined ? 1 : 0;
+    const rightActive = right.autoStartState !== undefined ? 1 : 0;
+    if (leftActive !== rightActive) return rightActive - leftActive;
     const leftDestination = left.destinationStageName ?? left.destinationStageId;
     const rightDestination = right.destinationStageName ?? right.destinationStageId;
     return leftDestination < rightDestination ? -1 : leftDestination > rightDestination ? 1 : 0;
@@ -465,6 +515,11 @@ export function buildCoordinationGates(input: CoordinationGatesInput): Coordinat
       route: origin === undefined ? destination : origin + ' → ' + destination,
       state: state.state,
       stateLabel: state.label,
+      ...(gate.autoStartState === undefined ? {} : { autoStartState: gate.autoStartState, autoStartLabel: autoStartStateLabel(gate.autoStartState) }),
+      ...(gate.autoStartReason === undefined ? {} : { autoStartReason: gate.autoStartReason }),
+      ...(gate.autoStartState === 'ready-waiting'
+        ? { autoStartReasonLabel: gate.autoStartReason === undefined ? 'Waiting for the host to admit the start.' : autoStartReasonLabel(gate.autoStartReason) }
+        : {}),
       ...(gate.holdReason === undefined ? {} : { holdReason: gate.holdReason }),
       issues: [...gate.issues],
       paragraph: gate.paragraph,

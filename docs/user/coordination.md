@@ -1,6 +1,6 @@
 # Coordination plans
 
-A Coordination Plan is a Hub-wide dependency map: it holds stage-entry gates across the cards of one Hub, and the harness applies them deterministically when an authorized entry reaches its destination. The planner authors the plan; the host decides when an entry may place and what context it carries. No coordinator agent, board client, or model turn is needed to release a held entry.
+A Coordination Plan is a Hub-wide dependency map: it holds stage-entry gates across the cards of one Hub, and the harness applies them deterministically when an authorized entry reaches its destination. The planner authors the plan; the host decides when an entry may place and what context it carries. A gate can also opt into starting its member automatically while the reviewed plan is active and every milestone is proven, so a plan can coordinate cards without a source turn, auto mode, board client, or coordinator agent.
 
 A plan belongs to one Hub and is owned by a planning card. Its owner may live on the planning board while members and milestones live on any board or registered project of that Hub; every step resolves its stage on the board of the card it names, including homonymous stage identifiers, and a destination project still follows the eligibility rules of the destination board. It is never published, exported with a workflow, or shared with a team, and its gates never decide a route, answer an approval, or execute a paragraph.
 
@@ -10,9 +10,9 @@ A plan is always at one authored revision. Creating it produces an inert **draft
 
 The planner patches a draft or a stopped plan in one atomic batch by stable member and gate identities. A patch that targets a stale revision is refused, and so is any patch to an active plan. Removing a member never deletes its card and never rewrites a release already recorded; it retires the gates that guarded that member's entries.
 
-**Start** activates exactly the reviewed revision. Start needs that revision number explicitly, and it refuses a revision whose validation reports a blocking finding. Repeating Start on the already-active revision changes nothing.
+**Start** activates exactly the reviewed revision. Start needs that revision number explicitly, and it refuses a revision whose validation reports a blocking finding. Repeating Start on the already-active revision changes nothing. Start of the exact reviewed revision is the authorization for every automatic start that revision contains; an active plan is immutable, so enabling automatic start on a running plan takes Stop, patch, and Start of the new revision.
 
-**Stop** keeps the last active rules in force while refusing new releases: a request whose milestones are all proven still waits for Start. Work already admitted keeps its delivery. A stopped plan can be patched into a later revision, which the next Start activates.
+**Stop** keeps the last active rules in force while refusing new releases: a request whose milestones are all proven still waits for Start. Stop starts nothing new without moving, interrupting, or undoing a member already admitted. A stopped plan can be patched into a later revision, which the next Start activates.
 
 A draft is validated before it is stored and again before Start. Validation reports two kinds of finding: a structure that cannot be stored, such as a gate on a card or stage that no longer exists, and an activation finding, such as a gate whose milestone the workflow cannot reach from the source card's current stage. A reciprocal pair of cards is not a deadlock: only an entry the workflow routes cannot reach is reported.
 
@@ -33,6 +33,16 @@ When the last milestone lands, when the plan starts, or when a patch or Stop cha
 
 A matching gate that is already satisfied at admission places normally: it never visibly holds the entry, and the paragraph still rides that entry.
 
+## Automatic start
+
+A gate marked `autoStart` opts into automatic start for its member while the plan is active. When every milestone is proven, the host admits the member's already configured route to the gate's destination through the same placement, gate, release, worktree, and delivery path as an ordinary entry; when the destination authors an entry instruction, the automatic start uses the instructed entry path so the instruction and the paragraph deliver together, and a destination without an instruction moves without starting an agent turn. A source stage that authors no transition list permits any other stage and therefore counts as a configured route. The paragraph is delivered once with that entry, the release records the plan revision and paragraph, and no source turn, auto mode, board client, or coordinator agent is involved. Once a gate commits a release for a member, it never starts that member again, even after Stop and Start of the same revision or when a milestone card leaves and re-enters its stage; removing and re-authoring the gate creates a new gate that may start again. A gate without `autoStart` only guards entries that are already authorized, and a draft or stopped plan starts nothing.
+
+A plan has a `maxInProgress` limit: an integer from 1 to 20 whose effective default is 6, frozen with each activated revision. A member counts as in progress when its current stage is neither its board's initial stage nor a terminal stage, or when an admitted transition is pending toward such a stage. Automatic starts are admitted only while that count is below the limit, evaluated in the same durable transaction that admits the start; the limit counts every member in progress, including members started by a person, the Manager, or an agent, but it never blocks or moves those other starts. Satisfied automatic-start gates beyond the limit wait in a first-in-first-out queue ordered by when each gate's last milestone was proven, with ties broken by member order, and a queued gate starts in the same reconciliation in which a slot frees.
+
+An automatic start is not attempted while its member is busy or paused: the member has an operation, a pending or held transition, an unresolved stage entry instruction, a pending question or approval, a running turn, a pause set by `pause_task`, or its project is being relocated. A gate whose destination no configured route reaches from a stage the member can occupy stays a guard and is reported as not startable now, not as an error; it starts if the member later reaches an eligible source stage. Start refuses a revision whose `autoStart` gate names a destination no configured route can reach.
+
+Validation and Start are the authorization boundary: validation refuses an out-of-range limit and an unreachable automatic-start destination, the planner tools are the only surface that writes `autoStart` and `maxInProgress`, and a committed start keeps its own revision and paragraph if the gate is later edited or removed. A gate for a destination that designates no agent turn records the paragraph with a no-turn outcome and never hands it to a script.
+
 ## Delivered context
 
 On release, the host freezes the plan revision and the paragraph with the entry and includes the paragraph once in the destination's normal entry context, beside the stage instruction and route details. The paragraph is context; it never becomes script input, never answers a question, and never creates an extra conversation turn.
@@ -51,13 +61,13 @@ Three compact views share the section:
 
 - **Held** is the default. It lists the requests the host actually retains, with the card, its current stage, the destination, and the written reason. A future rule, a stopped plan, or a pending delivery is not a hold.
 - **Issues** lists invalid references and deliveries the host could not confirm. These are independent of Held: an invalid held gate appears in both, and an unconfirmed delivery need not be held.
-- **All cards** lists every member, including one that authors no gate yet.
+- **All cards** lists every member, including one that authors no gate yet, and shows a member's automatic-start state when one applies.
 
-The index never expands a paragraph. It is read-only: the planner's plan tools are the only writers. The chosen view survives closing and reopening the drawer and switching tasks.
+The index also states the plan's slots in use out of its limit. The states read distinctly: a satisfied `autoStart` gate that is queued, not startable, busy, or ready for the host's next reconciliation reads **ready, waiting for a slot** with its written reason, and a member whose release began with an automatic start reads **started automatically**. A ready gate whose only blocker is a running turn or pending user work that the board projection cannot see shows the generic reason that the host will admit the start. These are not holds and never use the workflow's hold marker. The index never expands a paragraph. It is read-only: the planner's plan tools are the only writers. The chosen view survives closing and reopening the drawer and switching tasks.
 
 ## The member drawer
 
-A member card's drawer carries a read-only **Entry gates** section. For each destination it states the gate's state, the destination stage, the card's current stage, its milestones as navigable cards with reached, missing, or invalid state, the full paragraph, and the release history with the revision each release used. The states read distinctly: future rule, held, released with delivery pending, confirmed, unconfirmed, and recorded without a turn.
+A member card's drawer carries a read-only **Entry gates** section. For each destination it states the gate's state, the destination stage, the card's current stage, its milestones as navigable cards with reached, missing, or invalid state, the full paragraph, and the release history with the revision each release used. The states read distinctly: future rule, held, ready, waiting for a slot (with its reason, including the generic host-admission reason when native busy facts are not projected), started automatically, released with delivery pending, confirmed, unconfirmed, and recorded without a turn.
 
 Opening a milestone card keeps the native drawer navigation. Returning restores the overview's view, scroll position, and the row that was focused when it survives; when the row is gone, focus returns to a meaningful control in the same overview. Live updates do not take focus or reset the view.
 
@@ -71,4 +81,4 @@ Typed links between cards no longer exist as an active feature. An upgrade copie
 
 ## Limits
 
-A plan is local to its Hub and spans that Hub's boards and projects, so there is no cross-Hub or shared-plan execution, no visual editor, and no manual bypass of a gate. Start requires the reviewed revision, not an automatic consequence of saving. Stopping a plan never moves a card, and deleting a card leaves any gate that names it reported as an invalid reference rather than waived.
+A plan is local to its Hub and spans that Hub's boards and projects, so there is no cross-Hub or shared-plan execution, no visual editor, and no manual bypass of a gate. Start requires the reviewed revision, not an automatic consequence of saving. Stopping a plan never moves a card and starts nothing new, and deleting a card leaves any gate that names it reported as an invalid reference rather than waived.

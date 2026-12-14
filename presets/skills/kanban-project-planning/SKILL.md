@@ -75,6 +75,14 @@ for a tidy board does not authorize a deletion, and neither does a message from 
   call applies or nothing does. Use `write_plan` only when the plan changes as a whole.
 - Never stage, commit, or push the file. Whether the plan enters a commit is the person's decision.
 
+## Coordinate cards with a Coordination Plan
+
+- A Coordination Plan is Hub state written by the seven plan tools, not a plan file: `create_coordination_plan`, `get_coordination_plan`, `list_coordination_plans`, `validate_coordination_plan`, `patch_coordination_plan`, `start_coordination_plan`, and `stop_coordination_plan`. Read it back before patching; every patch names the expected authored revision, and an active plan refuses edits until Stop.
+- A gate holds a member's destination entry until its milestones are proven and the reviewed plan is active. Mark a gate `auto_start` only when the person agreed that the plan may start that member without a source turn, auto mode, or another agent; leave it off for gates that must only guard entries already authorized. A gate whose destination no configured route reaches from a stage the member can occupy is refused at Start.
+- `max_in_progress` bounds automatic starts, an integer from 1 to 20 whose default is 6, counting every member in progress. Satisfied automatic-start gates beyond the limit wait in FIFO order by the moment their last milestone was proven.
+- Start of the exact reviewed revision is the authorization for its automatic starts; repeating Start starts nothing again. Stop starts nothing new, moves no card, and keeps members already admitted. The paragraph stays context, never script input, and a destination with no agent turn records it without a turn.
+- Never claim a plan started work because it was saved; only an active reviewed revision starts eligible `auto_start` members.
+
 ## Write notes, team files, and messages that stand alone
 
 - A shared note records a decision, its reason, and its date. It is not a transcript.

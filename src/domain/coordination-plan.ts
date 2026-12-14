@@ -12,12 +12,25 @@ import type {
   CoordinationStageRef,
 } from '../shared/coordination.js';
 import { COORDINATION_LIMITS } from '../shared/coordination.js';
-import type { CoordinationDecision, CoordinationFinding, CoordinationGateView, CoordinationMilestoneView, CoordinationPlanView, CoordinationValidation } from './coordination-types.js';
+import type {
+  CoordinationAutoStartAnalysis,
+  CoordinationAutoStartCandidate,
+  CoordinationAutoStartPlan,
+  CoordinationAutoStartSkip,
+  CoordinationDecision,
+  CoordinationFinding,
+  CoordinationGateView,
+  CoordinationMilestoneView,
+  CoordinationPlanView,
+  CoordinationValidation,
+} from './coordination-types.js';
 import type { OperationDeps } from './hub-operations.js';
 import { ensureLocalStageIdentity } from './stage-identity.js';
+import { hasUnresolvedEntry } from './stage-entry.js';
 import { ownedStageTargets } from './coordination-route.js';
+import { hasOnwardRoute, ownsStageRouting, transitionAccess } from './transitions.js';
 
-export type { CoordinationDecision, CoordinationFinding, CoordinationGateView, CoordinationMilestoneView, CoordinationPlanView, CoordinationValidation } from './coordination-types.js';
+export type { CoordinationAutoStartAnalysis, CoordinationAutoStartCandidate, CoordinationAutoStartPlan, CoordinationAutoStartSkip, CoordinationDecision, CoordinationFinding, CoordinationGateView, CoordinationMilestoneView, CoordinationPlanView, CoordinationValidation } from './coordination-types.js';
 export type { CoordinationGate, CoordinationGateInput, CoordinationPlan, CoordinationPlanPatch } from '../shared/coordination.js';
 
 /** The board-scoped identity a stage currently resolves to; absent on a stage the board never identified. */
@@ -130,7 +143,15 @@ function sameMilestones(current: readonly CoordinationPrerequisite[], next: read
   return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
-/** One gate as a caller authors it; an existing gate id may change only its paragraph. */
+/** Normalize the optional plan limit; a supplied value must be an integer in the authored range. */
+export function normalizeMaxInProgress(value: unknown): number {
+  invariant(typeof value === 'number' && Number.isSafeInteger(value)
+    && value >= COORDINATION_LIMITS.minInProgress && value <= COORDINATION_LIMITS.maxInProgress,
+    'INVALID_INPUT', 'Plan max in progress must be an integer from ' + COORDINATION_LIMITS.minInProgress + ' to ' + COORDINATION_LIMITS.maxInProgress + '.');
+  return value;
+}
+
+/** One gate as a caller authors it; an existing gate id may change only its paragraph and automatic-start opt-in. */
 function normalizeGate(hub: HubState, input: CoordinationGateInput, deps: OperationDeps, existing?: CoordinationGate): CoordinationGate {
   const taskId = requiredText(input?.taskId, 'Gate card', 200);
   const cardBoard = boardOfTask(hub, taskId);
@@ -143,9 +164,11 @@ function normalizeGate(hub: HubState, input: CoordinationGateInput, deps: Operat
       'INVALID_INPUT', 'A gate keeps its card and destination stage. Remove it and author a new gate to retarget it.');
     invariant(sameMilestones(existing.prerequisites, prerequisites),
       'INVALID_INPUT', 'A gate keeps its milestones. Remove it and author a new gate to change them.');
-    return { ...existing, unlockContext };
+    const autoStart = input.autoStart === undefined ? existing.autoStart : input.autoStart === true;
+    return { ...existing, unlockContext, ...(autoStart === undefined ? {} : { autoStart }) };
   }
-  return { id: deps.id(), taskId, stage, prerequisites, unlockContext };
+  const autoStart = input.autoStart === undefined ? undefined : input.autoStart === true;
+  return { id: deps.id(), taskId, stage, prerequisites, unlockContext, ...(autoStart === undefined ? {} : { autoStart }) };
 }
 
 function uniqueGateTargets(gates: readonly CoordinationGate[]): boolean {
@@ -161,6 +184,7 @@ function uniqueGateTargets(gates: readonly CoordinationGate[]): boolean {
 export interface CoordinationPlanInput {
   readonly id?: string;
   readonly ownerTaskId: string;
+  readonly maxInProgress?: number;
   readonly members?: readonly string[];
   readonly gates?: readonly CoordinationGateInput[];
 }
@@ -188,10 +212,11 @@ export function createCoordinationPlan(hub: HubState, input: CoordinationPlanInp
   invariant(requested.length + gates.length <= COORDINATION_LIMITS.membersPerPlan, 'PLAN_LIMIT', 'A plan can hold at most ' + COORDINATION_LIMITS.membersPerPlan + ' members.');
   const members = [...new Set([...requested, ...gates.map(gate => gate.taskId)])];
   invariant(members.length <= COORDINATION_LIMITS.membersPerPlan, 'PLAN_LIMIT', 'A plan can hold at most ' + COORDINATION_LIMITS.membersPerPlan + ' members.');
+  const maxInProgress = input.maxInProgress === undefined ? undefined : normalizeMaxInProgress(input.maxInProgress);
   const at = deps.now();
   const plan: CoordinationPlan = {
     id: input.id ?? deps.id(), ownerTaskId, boardId: board.id, projectId: owner.projectId,
-    state: 'draft', revision: 1, members, gates, createdAt: at, updatedAt: at,
+    state: 'draft', revision: 1, ...(maxInProgress === undefined ? {} : { maxInProgress }), members, gates, createdAt: at, updatedAt: at,
   };
   const findings = structuralFindings(hub, plan);
   invariant(findings.length === 0, 'INVALID_PLAN', findings[0]?.message ?? 'The coordination plan is invalid.');
@@ -215,7 +240,8 @@ export function patchCoordinationPlan(hub: HubState, planId: string, patch: Coor
   const removes = (patch.removeMembers ?? []).map(value => requiredText(value, 'Plan member task', 200));
   const removeGates = [...new Set(patch.removeGates ?? [])];
   const upserts = patch.upsertGates ?? [];
-  invariant(adds.length + removes.length + removeGates.length + upserts.length > 0, 'INVALID_INPUT', 'A patch must change at least one member or gate.');
+  const maxInProgress = patch.maxInProgress === undefined ? undefined : normalizeMaxInProgress(patch.maxInProgress);
+  invariant(adds.length + removes.length + removeGates.length + upserts.length + (maxInProgress === undefined ? 0 : 1) > 0, 'INVALID_INPUT', 'A patch must change at least one member, gate, or limit.');
   for (const id of removeGates) invariant(plan.gates.some(gate => gate.id === id), 'GATE_NOT_FOUND', 'The gate to remove does not exist.');
   const gates = plan.gates.filter(gate => !removeGates.includes(gate.id)).map(gate => ({ ...gate }));
   for (const input of upserts) {
@@ -234,7 +260,7 @@ export function patchCoordinationPlan(hub: HubState, planId: string, patch: Coor
   const members = [...new Set([...retained, ...adds, ...survivingGates.map(gate => gate.taskId)])];
   invariant(members.length <= COORDINATION_LIMITS.membersPerPlan, 'PLAN_LIMIT', 'A plan can hold at most ' + COORDINATION_LIMITS.membersPerPlan + ' members.');
   for (const member of members) invariant(hub.tasks.some(task => task.id === member), 'INVALID_TARGET', 'A plan member must be a card of this Hub.');
-  const next: CoordinationPlan = { ...plan, members, gates: survivingGates, revision: plan.revision + 1, updatedAt: deps.now() };
+  const next: CoordinationPlan = { ...plan, ...(maxInProgress === undefined ? {} : { maxInProgress }), members, gates: survivingGates, revision: plan.revision + 1, updatedAt: deps.now() };
   const findings = structuralFindings(hub, next);
   invariant(findings.length === 0, 'INVALID_PLAN', findings[0]?.message ?? 'The coordination plan is invalid.');
   hub.coordination!.plans[hub.coordination!.plans.indexOf(plan)] = next;
@@ -267,9 +293,18 @@ export function freezePlan(plan: CoordinationPlan, activatedAt: string): NonNull
   return {
     revision: plan.revision,
     activatedAt,
+    ...(plan.maxInProgress === undefined ? {} : { maxInProgress: plan.maxInProgress }),
     members: [...plan.members],
     gates: plan.gates.map(gate => ({ ...gate, stage: { ...gate.stage }, prerequisites: gate.prerequisites.map(value => ({ ...value, stage: { ...value.stage } })) })),
   };
+}
+
+/** The effective automatic-start limit: the frozen activated value, or the authored value, or the default. */
+export function effectiveMaxInProgress(plan: CoordinationPlan): number {
+  if (plan.lastActive?.maxInProgress !== undefined) return plan.lastActive.maxInProgress;
+  if (plan.state === 'active' && plan.maxInProgress !== undefined) return plan.maxInProgress;
+  if (plan.state === 'draft' && plan.maxInProgress !== undefined) return plan.maxInProgress;
+  return COORDINATION_LIMITS.defaultMaxInProgress;
 }
 
 /** Stop releasing entries while the last active rules keep governing existing holds. */
@@ -284,9 +319,9 @@ export function stopCoordinationPlan(hub: HubState, planId: string, deps: Operat
 }
 
 /** The gates and revision a stopped or active plan still enforces. */
-export function effectiveCoordinationRules(plan: CoordinationPlan): { revision: number; gates: readonly CoordinationGate[] } | undefined {
-  if (plan.state === 'active') return { revision: plan.revision, gates: plan.gates };
-  if (plan.state === 'stopped' && plan.lastActive !== undefined) return { revision: plan.lastActive.revision, gates: plan.lastActive.gates };
+export function effectiveCoordinationRules(plan: CoordinationPlan): { revision: number; gates: readonly CoordinationGate[]; maxInProgress: number } | undefined {
+  if (plan.state === 'active') return { revision: plan.revision, gates: plan.gates, maxInProgress: effectiveMaxInProgress(plan) };
+  if (plan.state === 'stopped' && plan.lastActive !== undefined) return { revision: plan.lastActive.revision, gates: plan.lastActive.gates, maxInProgress: plan.lastActive.maxInProgress ?? COORDINATION_LIMITS.defaultMaxInProgress };
   return undefined;
 }
 
@@ -439,6 +474,15 @@ export function achievableEntryFacts(hub: HubState, candidate?: CoordinationPlan
 export function validateCoordinationPlan(hub: HubState, plan: CoordinationPlan): CoordinationValidation {
   const structural = structuralFindings(hub, plan);
   const activation: CoordinationFinding[] = [];
+  if (plan.maxInProgress !== undefined
+    && (!Number.isSafeInteger(plan.maxInProgress)
+      || plan.maxInProgress < COORDINATION_LIMITS.minInProgress
+      || plan.maxInProgress > COORDINATION_LIMITS.maxInProgress)) {
+    activation.push({
+      code: 'invalid-limit',
+      message: 'Plan max in progress must be an integer from ' + COORDINATION_LIMITS.minInProgress + ' to ' + COORDINATION_LIMITS.maxInProgress + '.',
+    });
+  }
   const achieved = achievableEntryFacts(hub, plan);
   for (const gate of plan.gates) {
     for (const prerequisite of gate.prerequisites) {
@@ -456,9 +500,235 @@ export function validateCoordinationPlan(hub: HubState, plan: CoordinationPlan):
         gateId: gate.id,
       });
     }
+    if (gate.autoStart !== true) continue;
+    const card = hub.tasks.find(value => value.id === gate.taskId);
+    const board = boardOfTask(hub, gate.taskId);
+    if (card === undefined || board === undefined) continue;
+    const destination = resolveCoordinationStage(board, gate.stage);
+    if (destination === undefined) continue;
+    const occupiable = occupiableColumns(board, card.columnId);
+    if (![...occupiable].some(columnId => ownsStageTarget(board, columnId, destination.id))) {
+      activation.push({
+        code: 'unreachable-auto-start',
+        message: 'Gate ' + gate.id + ' cannot start automatically: no configured route reaches ' + destination.name + ' from any stage ' + (card.title || card.id) + ' can occupy.',
+        gateId: gate.id,
+      });
+    }
   }
   const findings = [...structural, ...activation];
   return findings.length === 0 ? { ok: true } : { ok: false, findings };
+}
+
+/** Every stage id a card can occupy from one stage through the workflow's configured routes. */
+function occupiableColumns(board: Board, fromColumnId: string): Set<string> {
+  const seen = new Set<string>();
+  if (!board.workflow.columns.some(column => column.id === fromColumnId)) return seen;
+  const queue = [fromColumnId];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    if (seen.has(current)) continue;
+    seen.add(current);
+    for (const next of ownedStageTargets(board.workflow, current)) if (!seen.has(next)) queue.push(next);
+  }
+  return seen;
+}
+
+/** Whether one stage configures a direct route into the destination. */
+function ownsStageTarget(board: Board, fromColumnId: string, destinationId: string): boolean {
+  if (fromColumnId === destinationId) return true;
+  return ownedStageTargets(board.workflow, fromColumnId).includes(destinationId);
+}
+
+/** The moment a milestone entry was last proven, from the recorded entry facts. */
+function milestoneProvenAt(hub: HubState, taskId: string, stageIdentity: string): string {
+  let latest: string | undefined;
+  for (const fact of hub.coordination?.entries ?? []) {
+    if (fact.taskId !== taskId || fact.stageIdentity !== stageIdentity) continue;
+    if (latest === undefined || fact.at > latest) latest = fact.at;
+  }
+  if (latest !== undefined) return latest;
+  const task = hub.tasks.find(value => value.id === taskId);
+  const board = task === undefined ? undefined : hub.boards.find(value => value.id === task.boardId);
+  if (task !== undefined && board !== undefined && currentStageIdentity(board, task.columnId) === stageIdentity) {
+    return task.stageEntry?.enteredAt ?? task.updatedAt;
+  }
+  return '';
+}
+
+/** Whether one member counts as in progress: a non-initial, non-terminal stage or a transition toward one. */
+function memberInProgress(board: Board, task: Pick<HubTask, 'columnId' | 'pendingTransition'>): boolean {
+  const active = (columnId: string): boolean => columnId !== board.workflow.initialColumnId && hasOnwardRoute(board.workflow, columnId);
+  if (active(task.columnId)) return true;
+  const pending = task.pendingTransition?.columnId;
+  return pending !== undefined && active(pending);
+}
+
+/** How many members of one plan are in progress right now. */
+export function coordinationInProgress(hub: Pick<HubState, 'tasks' | 'boards'>, plan: CoordinationPlan): number {
+  let count = 0;
+  for (const memberId of plan.members) {
+    const task = hub.tasks.find(value => value.id === memberId);
+    const board = task === undefined ? undefined : hub.boards.find(value => value.id === task.boardId);
+    if (task === undefined || board === undefined) continue;
+    if (memberInProgress(board, task)) count += 1;
+  }
+  return count;
+}
+
+/** The plan's slots in use out of its effective limit. */
+export function coordinationPlanSlots(hub: Pick<HubState, 'tasks' | 'boards'>, plan: CoordinationPlan): { used: number; limit: number } {
+  return { used: coordinationInProgress(hub, plan), limit: effectiveMaxInProgress(plan) };
+}
+
+/** The persisted reasons one member cannot be started right now. */
+function memberBusy(hub: HubState, task: HubTask, nativeBusy: ((taskId: string) => boolean) | undefined): boolean {
+  if (task.operation !== null && task.operation !== undefined) return true;
+  if (task.pendingTransition !== undefined) return true;
+  if (hasUnresolvedEntry(task)) return true;
+  if (task.autoMode?.hold !== undefined || task.autoMode?.pause !== undefined) return true;
+  const project = hub.projects.find(value => value.id === task.projectId);
+  if (project?.operation !== undefined) return true;
+  return nativeBusy?.(task.id) === true;
+}
+
+/**
+ * Compute the automatic starts one Hub's active plans may admit now. Pure: it reads
+ * only the Hub state and an optional native busy predicate, so table tests can drive
+ * every eligibility rule without a host. Gates are ordered FIFO by the moment their
+ * last milestone was proven (or the plan's activation for an empty gate), then by
+ * member order in the plan; the per-plan in-progress count is evaluated against all
+ * members before any candidate is accepted.
+ */
+export function autoStartCandidates(hub: HubState, nativeBusy?: (taskId: string) => boolean): CoordinationAutoStartAnalysis {
+  const plans: CoordinationAutoStartPlan[] = [];
+  const allCandidates: CoordinationAutoStartCandidate[] = [];
+  const allSkipped: CoordinationAutoStartSkip[] = [];
+  const slots: Record<string, { used: number; limit: number }> = {};
+  for (const plan of hub.coordination?.plans ?? []) {
+    if (plan.state !== 'active') continue;
+    const rules = effectiveCoordinationRules(plan);
+    if (rules === undefined) continue;
+    const limit = rules.maxInProgress ?? COORDINATION_LIMITS.defaultMaxInProgress;
+    const inProgress = coordinationInProgress(hub, plan);
+    const activationAt = plan.lastActive?.activatedAt ?? plan.updatedAt;
+    interface Eligible {
+      readonly sorted: string;
+      readonly memberOrder: number;
+      readonly gateOrder: number;
+      readonly candidate: CoordinationAutoStartCandidate;
+      readonly skipTemplate: Omit<CoordinationAutoStartSkip, 'reason'>;
+    }
+    const eligible: Eligible[] = [];
+    const skipped: Array<CoordinationAutoStartSkip & { readonly gateOrder: number }> = [];
+    for (const [gateOrder, gate] of rules.gates.entries()) {
+      if (gate.autoStart !== true) continue;
+      const memberOrder = plan.members.indexOf(gate.taskId);
+      const memberIndex = memberOrder < 0 ? plan.members.length : memberOrder;
+      const task = hub.tasks.find(value => value.id === gate.taskId);
+      const board = task === undefined ? undefined : hub.boards.find(value => value.id === task.boardId);
+      const destination = board === undefined ? undefined : resolveCoordinationStage(board, gate.stage);
+      const destinationStageId = destination?.id ?? gate.stage.columnId;
+      const base = {
+        planId: plan.id,
+        planRevision: rules.revision,
+        gateId: gate.id,
+        taskId: gate.taskId,
+        destinationStageId,
+        destinationStageIdentity: gate.stage.stageIdentity,
+      };
+      const findings = gateFindings(hub, gate);
+      if (findings.length > 0 || task === undefined || board === undefined || destination === undefined) {
+        skipped.push({ ...base, reason: 'invalid', provenAt: activationAt, memberOrder: memberIndex, gateOrder });
+        continue;
+      }
+      // A gate that already committed a release for this member started once and never
+      // starts again, even after Stop/Start rewrites the activation or a milestone card
+      // re-enters its stage. A removed and re-authored gate has a new identity and may start.
+      const alreadyReleased = (hub.coordination?.releases ?? []).some(release => release.gateId === gate.id && release.taskId === gate.taskId);
+      if (alreadyReleased) continue;
+      // Only a gate whose every milestone is proven is ready to consider.
+      if (!gate.prerequisites.every(prerequisite => reachedCoordinationStage(hub, prerequisite.taskId, prerequisite.stage.stageIdentity))) continue;
+      const provenAt = gate.prerequisites.length === 0
+        ? activationAt
+        : gate.prerequisites.reduce((latest, prerequisite) => {
+          const at = milestoneProvenAt(hub, prerequisite.taskId, prerequisite.stage.stageIdentity);
+          return at > latest ? at : latest;
+        }, '');
+      const baseline = gate.prerequisites.length === 0 ? activationAt : provenAt;
+      // Already in or admitted to the destination: the gate has nothing left to start.
+      if (task.columnId === destination.id) continue;
+      const admitted = (hub.coordination?.entries ?? []).some(fact => fact.taskId === task.id
+        && fact.stageIdentity === gate.stage.stageIdentity && fact.at > baseline);
+      if (admitted) continue;
+      if (memberBusy(hub, task, nativeBusy)) {
+        skipped.push({ ...base, reason: 'busy', provenAt, memberOrder: memberIndex, gateOrder });
+        continue;
+      }
+      const source = board.workflow.columns.find(column => column.id === task.columnId);
+      const routeAllowed = source !== undefined && !ownsStageRouting(source)
+        && transitionAccess(board.workflow, task.columnId, destination.id) === 'allowed';
+      if (!routeAllowed) {
+        skipped.push({ ...base, reason: 'not-startable', provenAt, memberOrder: memberIndex, gateOrder });
+        continue;
+      }
+      const candidate: CoordinationAutoStartCandidate = {
+        ...base,
+        paragraph: gate.unlockContext,
+        provenAt,
+        memberOrder: memberIndex,
+      };
+      eligible.push({
+        sorted: provenAt,
+        memberOrder: memberIndex,
+        gateOrder,
+        candidate,
+        skipTemplate: { ...base, provenAt, memberOrder: memberIndex },
+      });
+    }
+    eligible.sort((left, right) => {
+      if (left.sorted !== right.sorted) return left.sorted < right.sorted ? -1 : 1;
+      if (left.memberOrder !== right.memberOrder) return left.memberOrder - right.memberOrder;
+      return left.gateOrder - right.gateOrder;
+    });
+    const free = Math.max(0, limit - inProgress);
+    const candidates: CoordinationAutoStartCandidate[] = [];
+    const reservedMembers = new Set<string>();
+    for (const entry of eligible) {
+      if (candidates.length >= free) {
+        skipped.push({ ...entry.skipTemplate, reason: 'no-slot', gateOrder: entry.gateOrder });
+        continue;
+      }
+      if (reservedMembers.has(entry.candidate.taskId)) {
+        skipped.push({ ...entry.skipTemplate, reason: 'busy', gateOrder: entry.gateOrder });
+        continue;
+      }
+      reservedMembers.add(entry.candidate.taskId);
+      candidates.push(entry.candidate);
+    }
+    skipped.sort((left, right) => {
+      if (left.provenAt !== right.provenAt) return left.provenAt < right.provenAt ? -1 : 1;
+      if (left.memberOrder !== right.memberOrder) return left.memberOrder - right.memberOrder;
+      return left.gateOrder - right.gateOrder;
+    });
+    const publicSkipped: CoordinationAutoStartSkip[] = skipped.map(entry => {
+      const { gateOrder: _gateOrder, ...skip } = entry;
+      return skip;
+    });
+    const planSlots = { used: inProgress, limit };
+    plans.push({
+      planId: plan.id,
+      planRevision: rules.revision,
+      inProgress,
+      limit,
+      slots: planSlots,
+      candidates,
+      skipped: publicSkipped,
+    });
+    slots[plan.id] = planSlots;
+    allCandidates.push(...candidates);
+    allSkipped.push(...publicSkipped);
+  }
+  return { plans, candidates: allCandidates, skipped: allSkipped, slots };
 }
 
 /** Every stable stage identity a card can still reach from one stage through its authored routes. */
@@ -540,6 +810,12 @@ export function settleCoordinationRelease(hub: HubState, releaseId: string, outc
 export function coordinationGatesOfTask(hub: HubState, board: Board, taskId: string): CoordinationGateView[] {
   const views: CoordinationGateView[] = [];
   const achievable = achievableEntryFacts(hub);
+  const analysis = autoStartCandidates(hub);
+  const autoStartByGate = new Map<string, { state?: 'ready-waiting' | 'auto-started'; reason?: 'not-startable' | 'busy' | 'no-slot' | 'invalid' }>();
+  for (const planResult of analysis.plans) {
+    for (const candidate of planResult.candidates) autoStartByGate.set(planResult.planId + '\u0000' + candidate.gateId, { state: 'ready-waiting' });
+    for (const skipped of planResult.skipped) autoStartByGate.set(planResult.planId + '\u0000' + skipped.gateId, { state: 'ready-waiting', reason: skipped.reason });
+  }
   for (const plan of hub.coordination?.plans ?? []) {
     const rules = effectiveCoordinationRules(plan);
     if (rules === undefined) continue;
@@ -571,13 +847,19 @@ export function coordinationGatesOfTask(hub: HubState, board: Board, taskId: str
         || (card?.deferredFirstStart?.status === 'held' && card.stageEntry?.stageIdentity === gate.stage.stageIdentity);
       const edited = plan.state === 'stopped' && plan.lastActive !== undefined && plan.revision !== plan.lastActive.revision;
       const authored = edited ? plan.gates.find(value => value.id === gate.id) : undefined;
+      const releases = releasesOfTask(hub, taskId).filter(release => release.gateId === gate.id);
+      const autoStartInfo = autoStartByGate.get(plan.id + '\u0000' + gate.id);
+      const autoStarted = releases.some(release => release.origin === 'auto-start');
       views.push({
         planId: plan.id, gateId: gate.id, planState: plan.state, planRevision: rules.revision,
         ...(edited ? { authoredRevision: plan.revision, ...(authored === undefined ? { pendingRemoval: true } : { authoredParagraph: authored.unlockContext }) } : {}),
         destinationStageId: gate.stage.columnId,
         ...(destination === undefined ? {} : { destinationStageName: destination.name }),
         paragraph: gate.unlockContext, milestones, held, issues,
-        releases: releasesOfTask(hub, taskId).filter(release => release.gateId === gate.id),
+        ...(gate.autoStart === true ? { autoStart: true } : {}),
+        ...(autoStarted ? { autoStartState: 'auto-started' as const } : autoStartInfo?.state === undefined ? {} : { autoStartState: autoStartInfo.state }),
+        ...(autoStartInfo?.reason === undefined ? {} : { autoStartReason: autoStartInfo.reason }),
+        releases,
       });
     }
   }
@@ -600,6 +882,7 @@ export function coordinationPlanView(hub: HubState, plan: CoordinationPlan): Coo
     id: plan.id, ownerTaskId: plan.ownerTaskId, ...(owner === undefined ? {} : { ownerTitle: owner.title }),
     boardId: plan.boardId, projectId: plan.projectId, state: plan.state, revision: plan.revision,
     ...(plan.lastActive === undefined ? {} : { activeRevision: plan.lastActive.revision }),
+    slots: coordinationPlanSlots(hub, plan),
     members: [...plan.members], held, issues: findings.ok ? 0 : findings.findings.length,
     findings: findings.ok ? [] : findings.findings,
   };

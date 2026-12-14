@@ -1,9 +1,11 @@
 /** In-memory protocol/race tests only. These mocks are NOT native gate evidence. */
-import {describe,expect,it,vi} from 'vitest';
+import {afterEach,describe,expect,it,vi} from 'vitest';
 import type {ContextOperation,Project,Task} from '../../src/shared/types.js';
 import {BoardStateSchema,initialState} from '../../src/domain/schema.js';
 // @ts-expect-error The source-only .mjs preparation has no generated declaration file.
 import {PLAN,INTEGRATION_CONTRACT,PINNED_API_PROOF,createRunnerKanbanGate,installNativeLifecycleTransaction} from '../../scripts/native-coordination-lifecycle.mjs';
+import {KanbanApp} from '../../src/host/app.js';
+import {fixture as hostFixture,taskWithConversation} from '../host/helpers.js';
 
 type NativeStatus='running'|'stopping'|'completed'|'failed'|'killed';
 type View={id:string;owner:string;kind:string;label:string;startedAt:number;status:NativeStatus;output:{total:number;earliest:number}};
@@ -262,5 +264,36 @@ describe('one-server-function lifecycle preparation (in-memory only)',()=>{
   });
   it('cancellation intent never writes canonical native job state',async()=>{
     const f=fixture();const controller=f.make();controller.requestCancel();controller.start();const result=await controller.result();expect(result.errors).toContain('LIFECYCLE_CANCELLED');expect(f.manager.setBundleEnabled).not.toHaveBeenCalled();expect(f.jobs.get).not.toHaveBeenCalled();expect(f.records.get(f.config.jobs[0]!.id)!.status).toBe('running');
+  });
+});
+describe('auto-start restart lifecycle',()=>{
+  const active: Array<Awaited<ReturnType<typeof hostFixture>>> = [];
+  afterEach(async()=>{ for(const f of active.splice(0)) await f.close(); });
+  it('releases exactly one entry and sentence after an auto-start transition survives a restart',async()=>{
+    const f=await hostFixture();
+    active.push(f);
+    await f.store.setWorkflow(['name: Flow','initial_column: backlog','columns:','  - id: backlog','    label: Backlog','    allowed_transitions: [done]','  - id: done','    label: Done','    allowed_transitions: []',''].join(String.fromCharCode(10)));
+    const planner=await f.app.createTask({projectId:f.project.id,title:'Planner',description:''});
+    const member=await taskWithConversation(f.app,{projectId:f.project.id,title:'Member',description:''});
+    const plan=await f.store.createCoordinationPlan({ownerTaskId:planner.id,gates:[{taskId:member.id,columnId:'done',prerequisites:[],unlockContext:'Restart lifecycle.',autoStart:true}]});
+    await f.app.close();
+    await f.store.startCoordinationPlan(plan.id,plan.revision);
+    await f.store.transact(draft=>{
+      const task=draft.tasks.find(value=>value.id===member.id)!;
+      task.pendingTransition={id:'lifecycle-auto-pending',fromColumnId:'backlog',columnId:'done',mode:'move',status:'waiting',coordinationAutoStart:true,reason:'Coordination Plan: gate satisfied (revision '+plan.revision+')',...(task.stageEntry===undefined?{}:{sourceEntryId:task.stageEntry.id})};
+    });
+    const restarted=new KanbanApp(f.hubs,f.sessions,f.git,{probe:f.probe},f.workspaces);
+    try{
+      await restarted.initialize();
+      await expect.poll(()=>f.store.requireTask(member.id).columnId).toBe('done');
+      await new Promise(resolve=>setTimeout(resolve,60));
+      const hub=f.hubs.requireHub(f.hubs.defaultHubId());
+      const entries=(hub.coordination?.entries??[]).filter(entry=>entry.taskId===member.id).map(entry=>entry.columnId);
+      const releases=(hub.coordination?.releases??[]).filter(release=>release.taskId===member.id);
+      expect(entries).toEqual(['backlog','done']);
+      expect(releases).toHaveLength(1);
+      expect(releases[0]).toMatchObject({origin:'auto-start',outcome:'no-turn',paragraph:'Restart lifecycle.'});
+      expect(f.sessions.sent).toHaveLength(0);
+    }finally{await restarted.close();}
   });
 });

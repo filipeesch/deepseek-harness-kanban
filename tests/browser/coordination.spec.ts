@@ -453,6 +453,73 @@ async function renderedContrast(page: Page, selector: string): Promise<number> {
   });
 }
 
+
+for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 }] as const) {
+  test('automatic-start labels, slots, wrapping and live-update focus at ' + viewport.width + ' CSS pixels', async ({ page }) => {
+    for (const scheme of ['light', 'dark'] as const) {
+      await page.setViewportSize(viewport);
+      await openPlanOverview(page, 'coordination-auto-start', scheme);
+      await expect.poll(() => page.locator('body').getAttribute('data-ds-dark-theme')).toBe(scheme === 'dark' ? '' : null);
+      const panel = page.locator(PANEL);
+      await expect(panel.getByText('2 of 3 slots in progress')).toBeVisible();
+      await filter(page, 'All cards · 5').click();
+      const readyRow = panel.locator(ROW).filter({ hasText: 'Ready member' });
+      await expect(readyRow).toContainText('Ready, waiting for a slot');
+      await expect(readyRow).toContainText('Waiting for the host to admit the start.');
+      const busyRow = panel.locator(ROW).filter({ hasText: 'Busy member' });
+      await expect(busyRow).toContainText('Ready, waiting for a slot');
+      await expect(busyRow).toContainText('The card is busy or paused.');
+      const waitingRow = panel.locator(ROW).filter({ hasText: 'Waiting member' });
+      await expect(waitingRow).toContainText('Ready, waiting for a slot');
+      await expect(waitingRow).toContainText('No in-progress slot is free.');
+      const startedRow = panel.locator(ROW).filter({ hasText: 'Auto started member' });
+      await expect(startedRow).toContainText('Started automatically');
+
+      const focusButton = readyRow.getByRole('button', { name: 'Ready member' });
+      await focusButton.focus();
+      await page.evaluate(() => {
+        const harness = (window as unknown as { __harness: { mutate: (change: (state: { hubs: Array<{ coordination: { plans: Array<{ maxInProgress?: number; lastActive?: { maxInProgress?: number } }> } }> }) => void) => void } }).__harness;
+        harness.mutate(state => {
+          const plan = state.hubs[0]!.coordination.plans[0]!;
+          plan.maxInProgress = 4;
+          if (plan.lastActive !== undefined) plan.lastActive.maxInProgress = 4;
+        });
+      });
+      await expect(panel.getByText('2 of 4 slots in progress')).toBeVisible();
+      expect(await page.evaluate(() => (document.activeElement as HTMLElement | null)?.getAttribute('data-coordination-row-focus'))).toBe('member:auto-ready');
+      await expect(filter(page, 'All cards · 5')).toHaveAttribute('aria-checked', 'true');
+      expect(await page.locator('.kb-drawer').evaluate(element => element.scrollWidth <= element.clientWidth + 2)).toBe(true);
+      expect(await page.locator('.kb-drawer-panel').evaluate(element => element.scrollWidth <= element.clientWidth + 2)).toBe(true);
+      expect(await panel.evaluate(element => element.scrollWidth <= element.clientWidth + 2)).toBe(true);
+      await page.screenshot({ path: path.join(OUT, 'coordination-auto-start-overview-' + viewport.width + '-' + scheme + '.png') });
+      await page.evaluate(() => {
+        const harness = (window as unknown as { __harness: { mutate: (change: (state: { hubs: Array<{ coordination: { plans: Array<{ maxInProgress?: number; lastActive?: { maxInProgress?: number } }> } }> }) => void) => void } }).__harness;
+        harness.mutate(state => {
+          const plan = state.hubs[0]!.coordination.plans[0]!;
+          plan.maxInProgress = 3;
+          if (plan.lastActive !== undefined) plan.lastActive.maxInProgress = 3;
+        });
+      });
+      await expect(panel.getByText('2 of 3 slots in progress')).toBeVisible();
+
+      for (const [title, labels] of [
+        ['Auto started member', ['Started automatically', 'The plan started this card automatically.']],
+        ['Ready member', ['Ready, waiting for a slot', 'Waiting for the host to admit the start.', 'This card is ready for the next review.']],
+        ['Busy member', ['Ready, waiting for a slot', 'The card is busy or paused.', 'This card waits while it is paused.']],
+        ['Waiting member', ['Ready, waiting for a slot', 'No in-progress slot is free.', 'This card waits for a slot.']],
+      ] as const) {
+        await page.locator('.kb-drawer').getByRole('button', { name: 'Close task details' }).click();
+        await openEntryGates(page, title);
+        for (const label of labels) await expect(page.locator(PANEL).getByText(label).first()).toBeVisible();
+        expect(await page.locator('.kb-drawer').evaluate(element => element.scrollWidth <= element.clientWidth + 2)).toBe(true);
+        expect(await page.locator('.kb-drawer-panel').evaluate(element => element.scrollWidth <= element.clientWidth + 2)).toBe(true);
+        expect(await page.locator(PANEL).evaluate(element => element.scrollWidth <= element.clientWidth + 2)).toBe(true);
+        if (title === 'Ready member') await page.screenshot({ path: path.join(OUT, 'coordination-auto-start-entry-gates-' + viewport.width + '-' + scheme + '.png') });
+      }
+    }
+  });
+}
+
 test('reachable milestones stay readable and usable in both themes', async ({ page }) => {
   for (const scheme of ['light', 'dark'] as const) {
     for (const width of [390, 1280]) {
