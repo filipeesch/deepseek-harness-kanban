@@ -7,7 +7,7 @@ person for a transcript.
 
 ## Diagnose a handoff without waking the executor
 
-`read_conversation` returns the latest visible messages of one card conversation by session ID,
+`read_conversation` returns the latest visible messages of one card or standalone conversation by session ID,
 open or closed, without starting a turn, delivering a message, resuming the agent, or exporting a log.
 The caller chooses `limit` and pages backward with the `next` cursor; a new call without `before`
 reads the newest page again. Visible messages are counted after filtering and returned oldest-first
@@ -21,11 +21,14 @@ instructions, notices, and automatic context injections never appear. A record t
 response is clipped and reported under `continuations`; read the rest with `record_seq` and
 `record_offset`.
 
-Access is authorized by the caller's verified Hub, not by knowing an ID: a card conversation belongs
-to its card's Hub, and a standalone chat belongs to the one Hub whose projects recorded its native
-workspace. An unknown target and an unauthorized one receive the same refusal before any history is
-read, and authorization is checked again before the result is returned. Reading is passive; it is not a
-message and it approves nothing.
+Access is authorized by the calling conversation's kind: a card conversation or its verified delegated
+descendant reads only card conversations of its own Hub, while a standalone chat reads any card
+conversation of any Hub and any other root standalone conversation. A delegated subagent of a card, a
+subagent chat, an unreadable session, and an unknown ID are refused. The result carries `kind: "card"`
+with the card identity, or `kind: "standalone"` with no path, workspace, Hub, or title. An unknown
+target and an unauthorized one receive the same refusal before any history is read, and authorization is
+checked again before the result is returned. Reading is passive; it is not a message and it approves
+nothing.
 
 ## Contact a task from a standalone chat
 

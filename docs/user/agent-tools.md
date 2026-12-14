@@ -19,7 +19,7 @@ Board, note, and Coordination Plan writes require the user's explicit request; t
 | Shared task notes | `create_note`, `list_notes`, `update_note` |
 | Hub team files | `search_team_files`, `read_team_file`, `create_team_file`, `edit_team_file`, `delete_team_file` |
 | Optional question page | `decision_request` |
-| Passive read of one card conversation | `read_conversation` |
+| Passive read of one card or standalone conversation | `read_conversation` |
 | Message from a task conversation or an authorized standalone chat | `send_task_message` |
 
 The registry is defined by [the product tool names](<../../src/host/tools/names.ts>) and the implementations live under [the host tools](<../../src/host/tools/index.ts>).
@@ -80,11 +80,11 @@ The epic roll-up lists direct children with their title, stage, and activity, bo
 
 ## Reading a conversation without waking it
 
-`read_conversation` returns the latest visible messages of one card conversation by session ID, open or closed, without starting a turn, delivering a message, resuming the agent, or exporting a transcript. The caller chooses `limit` and can page backward with the `next` cursor the previous page returned; a new call without `before` reads the newest messages again. Visible messages are counted after filtering and returned oldest-first within each page.
+`read_conversation` returns the latest visible messages of one card or standalone conversation by session ID, open or closed, without starting a turn, delivering a message, resuming the agent, or exporting a transcript. The caller chooses `limit` and can page backward with the `next` cursor the previous page returned; a new call without `before` reads the newest messages again. Visible messages are counted after filtering and returned oldest-first within each page.
 
 The page contains human input, displayed structured questions and their submitted answers, visible assistant text, and messages other agents addressed to the conversation, attributed to the human, the conversation's assistant, or the actual sending agent, with a card sender distinguished from a standalone one. Tool calls, arguments, and results, private reasoning, system instructions, notices, and automatic context injections never appear, and a wholly nonvisible assistant event does not count toward a page. A page never skips a message: the cursor comes from the oldest record actually delivered, and older records that did not fit return on the next page. A record too large for one response appears as a truncated anchor carrying its `seq`, `key`, and serialized `characters`, listed once under `continuations` with that `cut`. Read it whole with `record_seq`, `record_key`, `record_offset`, and that `record_cut`; each call returns one bounded JSON fragment and the concatenated fragments parse as the complete record, including every question option title and description. The newest record is never dropped, so the only visible message cannot produce an empty page. The cut is the raw event position the page was folded at, so a revision completed after that cut cannot change the page's anchors or its recovered text; a fresh read without `before` shows the revision.
 
-A manager or a connected architect in an ordinary chat reaches the conversation only when the caller's Hub scope is verified: a task conversation belongs to its card's Hub, and an ordinary chat belongs to the one Hub whose projects recorded its native workspace. A session ID is not a grant. An unknown target and an unauthorized one receive the same refusal before any history is read, a cursor never bypasses that check, and authorization is checked again before the result is returned.
+The result names the target kind: a card conversation reports `kind: "card"` with its task, agent, open state, and stage, and a standalone conversation reports `kind: "standalone"` with no path, workspace, Hub, or title. A card conversation or its verified delegated descendant reads only card conversations of its own Hub, while a standalone chat reads any card conversation of any Hub and any other root standalone conversation; a standalone chat does not need its workspace to belong to a Hub for that read. A delegated subagent of a card, a subagent chat, an unreadable session, and an unknown ID are refused. An unknown target and an unauthorized one receive the same refusal before any history is read, a cursor never bypasses that check, and authorization is checked again before the result is returned.
 
 ## Card deletion
 

@@ -21,7 +21,7 @@ function assistant(seq: number, id: string, content: unknown[]) {
   return { type: 'assistant/message', seq, data: { turn: 1, step: 1, message: { id, role: 'assistant', source: { kind: 'model', provider: 'p', model: 'm' }, content } } };
 }
 
-async function setup(options: { revokeOnRead?: boolean } = {}) {
+async function setup(options: { revokeOnRead?: boolean; revalidate?: 'kind' | 'hub' | 'standalone-to-card' } = {}) {
   let revoked = false;
   const events = new Map<string, unknown[]>([
     ['target-main', [
@@ -35,6 +35,8 @@ async function setup(options: { revokeOnRead?: boolean } = {}) {
     ['target-agent', [
       user(1, 'n1', { kind: 'agent-message', form: 'relay', senderSessionId: 'manager-session' }, 'native agent message'),
     ]],
+    ['standalone-target', [user(1, 's1', { kind: 'user' }, 'standalone visible')]],
+    ['foreign-session', [user(1, 'f1', { kind: 'user' }, 'foreign visible')]],
   ]);
   const history = vi.fn(async (sessionId: string) => {
     const value = [...(events.get(sessionId) ?? [])];
@@ -51,6 +53,12 @@ async function setup(options: { revokeOnRead?: boolean } = {}) {
   await f.store.closeSession(target.id, 'target-closed');
   const manager = await f.store.createTask({ projectId: f.project.id, title: 'Manager', description: '' });
   await f.store.addSession(manager.id, 'manager-session');
+  const otherHub = await f.hubs.createHub('Other Hub');
+  const otherStore = f.hubs.hub(otherHub.id);
+  await otherStore.addBoard('Other board');
+  const otherProject = await otherStore.saveProject({ name: 'Other', projectPath: f.projectPath, gitRootPath: f.gitRoot });
+  const foreignTask = await otherStore.createTask({ projectId: otherProject.id, title: 'Foreign', description: '' });
+  await otherStore.addSession(foreignTask.id, 'foreign-session');
   const access: ConversationAccessPorts = {
     bySession: id => {
       if (revoked && id === 'manager-session') return undefined;
@@ -58,13 +66,30 @@ async function setup(options: { revokeOnRead?: boolean } = {}) {
       return located === undefined ? undefined : { hubId: located.hubId, taskId: located.task.id };
     },
     byTask: id => { const located = f.app.locator.byTask(id); return located === undefined ? undefined : { hubId: located.hubId }; },
-    lineage: async id => id === 'standalone' ? {} : undefined,
+    lineage: async id => {
+      if (id === 'standalone' || id === 'standalone-target') return {};
+      if (id === 'standalone-delegate') return { origin: 'subagent', parentSessionId: 'standalone' };
+      if (id === 'target-card-delegate') return { origin: 'subagent', parentSessionId: 'manager-session' };
+      if (id === 'target-standalone-delegate') return { origin: 'subagent', parentSessionId: 'standalone' };
+      return undefined;
+    },
     workspaces: async () => [{ id: 'workspace', sessionIds: ['standalone'] }],
-    hubs: () => [{ id: f.hub.id, projects: [{ workspaceId: 'workspace' }] }],
+    hubs: () => [
+      { id: f.hub.id, projects: [{ workspaceId: 'workspace' }] },
+      { id: otherHub.id, projects: [] },
+    ],
   };
+  let authorizeCalls = 0;
   const ports: ConversationTranscriptPorts = {
     history,
-    authorize: (caller, sessionId) => authorizeTranscript(access, caller, sessionId),
+    authorize: async (caller, sessionId) => {
+      const result = await authorizeTranscript(access, caller, sessionId);
+      authorizeCalls += 1;
+      if (authorizeCalls === 1 || options.revalidate === undefined) return result;
+      if (options.revalidate === 'kind') return { kind: 'standalone' };
+      if (options.revalidate === 'standalone-to-card') return { kind: 'card', hubId: otherHub.id, taskId: target.id };
+      return { kind: 'card', hubId: otherHub.id, taskId: result?.kind === 'card' ? result.taskId : 'other-task' };
+    },
     conversation: sessionId => {
       const located = f.app.locator.bySession(sessionId);
       if (located === undefined) return undefined;
@@ -81,7 +106,7 @@ async function setup(options: { revokeOnRead?: boolean } = {}) {
   };
   const tools = productToolDefinitions(f.app, f.app.boards, undefined, { conversations: ports });
   const read = (args: Record<string, unknown>, caller = 'manager-session') => named(tools, 'read_conversation').execute(args, exec(caller));
-  return { f, events, history, read };
+  return { f, events, history, read, target, foreignTask };
 }
 
 function named(definitions: ToolDefinition[], name: string): ToolDefinition {
@@ -111,7 +136,8 @@ describe('read_conversation', () => {
 
   it('reads a closed conversation under the same authorization without reopening it', async () => {
     const { read } = await setup();
-    const value = await read({ session_id: 'target-closed' }) as { conversation: { open: boolean }; messages: Array<{ text: string }> };
+    const value = await read({ session_id: 'target-closed' }) as { conversation: { kind: string; open: boolean }; messages: Array<{ text: string }> };
+    expect(value.conversation.kind).toBe('card');
     expect(value.conversation.open).toBe(false);
     expect(value.messages.map(message => message.text)).toEqual(['closed but readable']);
   });
@@ -122,15 +148,48 @@ describe('read_conversation', () => {
     expect(history).not.toHaveBeenCalled();
   });
 
-  it('denies an unknown target exactly like an unauthorized one', async () => {
-    const { read } = await setup();
-    await expect(read({ session_id: 'ghost-session' })).rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+  it('denies an unknown target exactly like an unauthorized one before reading history', async () => {
+    const { history, read } = await setup();
+    const failure = async (sessionId: string): Promise<{ code: string; message: string }> => {
+      try {
+        await read({ session_id: sessionId });
+      } catch (error) {
+        return error as { code: string; message: string };
+      }
+      throw new Error('Expected a refusal.');
+    };
+    const unknown = await failure('ghost-session');
+    const unauthorized = await failure('standalone-target');
+    expect(unknown).toEqual(unauthorized);
+    expect(history).not.toHaveBeenCalled();
   });
 
-  it('lets a verified standalone conversation read its Hub', async () => {
-    const { read } = await setup();
-    const value = await read({ session_id: 'target-main' }, 'standalone') as { messages: Array<{ text: string }> };
-    expect(value.messages.map(message => message.text)).toEqual(['first', 'second visible', 'third', 'from another card']);
+  it('lets a standalone chat read card conversations of every Hub and a root standalone conversation', async () => {
+    const { read, target, foreignTask } = await setup();
+    const own = await read({ session_id: 'target-main' }, 'standalone') as { conversation: { kind: string; taskId?: string }; messages: Array<{ text: string }> };
+    expect(own.conversation).toMatchObject({ kind: 'card', taskId: target.id });
+    expect(own.messages.map(message => message.text)).toEqual(['first', 'second visible', 'third', 'from another card']);
+    const foreign = await read({ session_id: 'foreign-session' }, 'standalone') as { conversation: { kind: string; taskId?: string }; messages: Array<{ text: string }> };
+    expect(foreign.conversation).toMatchObject({ kind: 'card', taskId: foreignTask.id });
+    expect(foreign.messages.map(message => message.text)).toEqual(['foreign visible']);
+    const standalone = await read({ session_id: 'standalone-target' }, 'standalone') as { conversation: Record<string, unknown>; messages: Array<{ text: string }> };
+    expect(standalone.conversation).toEqual({ kind: 'standalone' });
+    expect(standalone.messages.map(message => message.text)).toEqual(['standalone visible']);
+  });
+
+  it('denies a card caller reading another Hub card or a standalone target before reading history', async () => {
+    const { history, read } = await setup();
+    await expect(read({ session_id: 'foreign-session' })).rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+    await expect(read({ session_id: 'standalone-target' })).rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+    expect(history).not.toHaveBeenCalled();
+  });
+
+  it('denies a standalone caller reading targets that are not user-facing conversations before reading history', async () => {
+    const { history, read } = await setup();
+    for (const sessionId of ['target-card-delegate', 'target-standalone-delegate', 'unreadable-target']) {
+      await expect(read({ session_id: sessionId }, 'standalone')).rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+    }
+    expect(history).not.toHaveBeenCalled();
   });
 
   it('attributes a native agent message to the card that owns its sending session', async () => {
@@ -141,8 +200,23 @@ describe('read_conversation', () => {
   });
 
   it('refuses the result when authorization is lost before the response', async () => {
-    const { read } = await setup({ revokeOnRead: true });
+    const { history, read } = await setup({ revokeOnRead: true });
     await expect(read({ session_id: 'target-main' })).rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+    expect(history).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses the result when the post-read authorization changes kind or Hub', async () => {
+    for (const revalidate of ['kind', 'hub'] as const) {
+      const { history, read } = await setup({ revalidate });
+      await expect(read({ session_id: 'target-main' })).rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+      expect(history).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('refuses a standalone-to-card kind flip after the history read', async () => {
+    const { history, read } = await setup({ revalidate: 'standalone-to-card' });
+    await expect(read({ session_id: 'standalone-target' }, 'standalone')).rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+    expect(history).toHaveBeenCalledTimes(1);
   });
 
   it('refuses a cursor from another conversation and a malformed one', async () => {
