@@ -42,7 +42,7 @@ describe('PreparationRunController', () => {
     h.set(task({ worktree: { path: '/t', branch: 'b', owned: true, status: 'ready' } }));
     h.observe();
     await expect(running).resolves.toBeUndefined();
-    expect(h.createConversation).toHaveBeenCalledWith('t1');
+    expect(h.createConversation).toHaveBeenCalledWith('t1', 'review');
   });
 
   it('reports a failed creation and creates no conversation', async () => {
@@ -69,7 +69,7 @@ describe('PreparationRunController', () => {
     const h = harness(task({ worktreeDismissed: true }));
     await h.controller.start(entry, 'base');
     expect(h.dismissWorktree).toHaveBeenCalledWith('t1');
-    expect(h.createConversation).toHaveBeenCalledWith('t1');
+    expect(h.createConversation).toHaveBeenCalledWith('t1', 'review');
   });
 
   it('creates the first conversation when no worktree answer applies', async () => {
@@ -77,14 +77,14 @@ describe('PreparationRunController', () => {
     await h.controller.start(entry, 'none');
     expect(h.createWorktree).not.toHaveBeenCalled();
     expect(h.dismissWorktree).not.toHaveBeenCalled();
-    expect(h.createConversation).toHaveBeenCalledWith('t1');
+    expect(h.createConversation).toHaveBeenCalledWith('t1', 'review');
   });
 
   it('skips a checkout that another surface already made ready', async () => {
     const h = harness(task({ worktree: { path: '/t', branch: 'b', owned: true, status: 'ready' } }));
     await h.controller.start(entry, 'create');
     expect(h.createWorktree).not.toHaveBeenCalled();
-    expect(h.createConversation).toHaveBeenCalledWith('t1');
+    expect(h.createConversation).toHaveBeenCalledWith('t1', 'review');
   });
 
   it('abandons the run when the board unmounts while the creation command is in flight', async () => {

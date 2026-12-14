@@ -1,4 +1,5 @@
 import type { Task, Workflow } from '../shared/types.js';
+import { MAIN_AGENT_ID } from '../shared/types.js';
 import { openSessionIds } from '../shared/conversations.js';
 import { stageAgentId } from './agents.js';
 
@@ -27,6 +28,17 @@ export function agentConversationId(scope: ConversationScope, agent: string): st
  */
 export function addressedConversationId(scope: ConversationScope, agent: string | undefined): string | undefined {
   return agent === undefined ? mainConversationId(scope) : agentConversationId(scope, agent);
+}
+
+/**
+ * The agent a message addresses when its recipient follows a stage: an explicit identity
+ * wins, `main` is the main conversation whatever the stage runs, and an absent request
+ * follows the stage's declared agent (undefined for the main conversation).
+ */
+export function stageRecipientAgent(workflow: Pick<Workflow, 'columns'>, requested: string | undefined, columnId: string): string | undefined {
+  if (requested === MAIN_AGENT_ID) return undefined;
+  if (requested !== undefined) return requested;
+  return stageAgentId(workflow.columns.find(column => column.id === columnId));
 }
 
 /**

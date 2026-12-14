@@ -2,29 +2,67 @@ import { describe, expect, it, vi } from 'vitest';
 import { InterCardMessaging, type InterCardMessagingDeps } from '../../src/host/inter-card-messaging.js';
 import type { LocatedTask } from '../../src/host/hub-repository.js';
 import type { TaskActivity } from '../../src/shared/types.js';
+import { KanbanError } from '../../src/shared/errors.js';
 import { fakeLocatedTask } from './helpers.js';
 
-function setup(options: { hubId?: string; targetOpen?: string[]; activity?: InterCardMessagingDeps['activity']; agents?: readonly string[]; senderRole?: string } = {}) {
-  const sender = fakeLocatedTask({ taskId: 'sender', title: 'Sender', open: ['sender-session'], ...(options.agents === undefined ? {} : { agents: options.agents }), ...(options.senderRole === undefined ? {} : { roles: { 'sender-session': { agent: options.senderRole } } }) });
+interface SetupOptions {
+  hubId?: string;
+  targetOpen?: string[];
+  activity?: InterCardMessagingDeps['activity'];
+  agents?: readonly string[];
+  senderRole?: string;
+  targetColumn?: string;
+  stageAgents?: Record<string, string>;
+  targetRoles?: Record<string, { agent: string }>;
+  prepareAgent?: InterCardMessagingDeps['prepareAgent'];
+  checkDelivery?: boolean;
+}
+
+function setup(options: SetupOptions = {}) {
+  const sender = fakeLocatedTask({ taskId: 'sender', title: 'Sender', open: ['sender-session'], ...(options.agents === undefined ? {} : { agents: options.agents }), ...(options.stageAgents === undefined ? {} : { stageAgents: options.stageAgents }), ...(options.senderRole === undefined ? {} : { roles: { 'sender-session': { agent: options.senderRole } } }) });
+  const openAgent = (taskId: string, agent: string): string | undefined => {
+    const target = targets.get(taskId);
+    return target?.task.sessionIds.find(id => !target.task.closedSessionIds.includes(id) && target.task.sessionRoles?.[id]?.agent === agent);
+  };
   const targets = new Map<string, LocatedTask>([
     ['sender', sender],
-    ['target', fakeLocatedTask({ taskId: 'target', title: 'Target', open: options.targetOpen ?? [], ...(options.agents === undefined ? {} : { agents: options.agents }), ...(options.hubId === undefined ? {} : { hubId: options.hubId }) })],
+    ['target', fakeLocatedTask({
+      taskId: 'target', title: 'Target', open: options.targetOpen ?? [],
+      ...(options.agents === undefined ? {} : { agents: options.agents }),
+      ...(options.hubId === undefined ? {} : { hubId: options.hubId }),
+      ...(options.targetColumn === undefined ? {} : { columnId: options.targetColumn }),
+      ...(options.stageAgents === undefined ? {} : { stageAgents: options.stageAgents }),
+      ...(options.targetRoles === undefined ? {} : { roles: options.targetRoles }),
+    })],
   ]);
-  const delivery = { deliver: vi.fn(async (_sessionId: string, _delivery: unknown) => {}) };
+  const delivery = { deliver: vi.fn(async (_sessionId: string, value: { verify?: () => Promise<void>; assertCurrent?: () => void }) => {
+    if (options.checkDelivery === true) { await value.verify?.(); value.assertCurrent?.(); }
+  }) };
   const hold = vi.fn(async (_taskId: string, _message: unknown) => {});
   const prepare = vi.fn(async () => ({ sessionId: 'prepared-session', createdConversation: true, createdWorktree: { path: '/tree', branch: 'target' } }));
-  const agentConversation = vi.fn(async () => 'agent-session');
+  const agentConversation = vi.fn(async (taskId: string, agent: string) => openAgent(taskId, agent) ?? 'agent-session');
+  const prepareAgent = options.prepareAgent ?? vi.fn(async (taskId: string, agent: string) => {
+    const open = openAgent(taskId, agent);
+    return { sessionId: open ?? 'agent-session', createdConversation: open === undefined };
+  });
   const service = new InterCardMessaging({
     locateBySession: id => id === 'sender-session' ? sender : undefined,
     locate: id => targets.get(id),
     prepare,
     hold,
     agentConversation,
+    prepareAgent,
     delivery,
     ...(options.activity === undefined ? {} : { activity: options.activity }),
   });
-  return { service, sender, targets, delivery, prepare, hold, agentConversation, setTarget: (next: LocatedTask) => { targets.set('target', next); } };
+  return { service, sender, targets, delivery, prepare, prepareAgent, hold, agentConversation, setTarget: (next: LocatedTask) => { targets.set('target', next); } };
 }
+
+const PRINCIPAL = {
+  agents: ['principal'] as const,
+  targetRoles: { 'principal-session': { agent: 'principal' } },
+  stageAgents: { todo: 'principal' },
+};
 
 describe('inter-card messaging service', () => {
   it('delivers to the first open conversation and reports the result', async () => {
@@ -177,7 +215,7 @@ describe('inter-card messaging service', () => {
     // A reply to a specialist reaches that specialist's conversation on the other task.
     const result = await f.service.send({ senderSessionId: 'sender-session', targetTaskId: 'target', body: 'Hi', agent: 'designer', callId: 'c' });
     expect(result).toMatchObject({ delivered: true, target: { sessionId: 'agent-session' } });
-    expect(f.agentConversation).toHaveBeenCalledWith('target', 'designer');
+    expect(f.prepareAgent).toHaveBeenCalledWith('target', 'designer');
     await expect(f.service.send({ senderSessionId: 'sender-session', targetTaskId: 'target', body: 'Hi', agent: 'missing', callId: 'c' }))
       .rejects.toMatchObject({ code: 'AGENT_NOT_FOUND' });
     // A destination stage still addresses only the sending task.
@@ -206,5 +244,73 @@ describe('inter-card messaging service', () => {
     const f = setup();
     await expect(f.service.send({ senderSessionId: 'sender-session', targetTaskId: 'sender', body: 'Hi', deliverAt: 'missing', callId: 'c' }))
       .rejects.toMatchObject({ code: 'STAGE_NOT_FOUND' });
+  });
+
+  it('delivers an unaddressed message to the conversation that owns the target stage', async () => {
+    const f = setup({ ...PRINCIPAL, targetOpen: ['target-main', 'principal-session'] });
+    const result = await f.service.send({ senderSessionId: 'sender-session', targetTaskId: 'target', body: 'Continue the diagnosis.', callId: 'probe' });
+    expect(result).toMatchObject({ delivered: true, target: { sessionId: 'principal-session' } });
+    expect(f.delivery.deliver.mock.calls.map(call => call[0])).toEqual(['principal-session']);
+    expect(f.prepareAgent).toHaveBeenCalledWith('target', 'principal');
+    expect(f.delivery.deliver).not.toHaveBeenCalledWith('target-main', expect.anything());
+  });
+
+  it('keeps the main conversation for a stage that names no agent', async () => {
+    const f = setup({ targetOpen: ['target-session'] });
+    const result = await f.service.send({ senderSessionId: 'sender-session', targetTaskId: 'target', body: 'Hi', callId: 'c' });
+    expect(result).toMatchObject({ delivered: true, target: { sessionId: 'target-session' } });
+    expect(f.prepareAgent).not.toHaveBeenCalled();
+  });
+
+  it('addresses the main conversation explicitly during an agent stage', async () => {
+    const f = setup({ ...PRINCIPAL, targetOpen: ['target-main', 'principal-session'] });
+    const result = await f.service.send({ senderSessionId: 'sender-session', targetTaskId: 'target', body: 'Hi', agent: 'main', callId: 'c' });
+    expect(result).toMatchObject({ delivered: true, target: { sessionId: 'target-main' } });
+    expect(f.prepareAgent).not.toHaveBeenCalled();
+  });
+
+  it('creates only the agent conversation for an agent stage with no open conversation', async () => {
+    const f = setup({ ...PRINCIPAL, targetOpen: [] });
+    const result = await f.service.send({ senderSessionId: 'sender-session', targetTaskId: 'target', body: 'Start.', callId: 'c' });
+    expect(result).toMatchObject({ delivered: true, createdConversation: true, target: { sessionId: 'agent-session' } });
+    expect(f.prepare).not.toHaveBeenCalled();
+    expect(f.delivery.deliver.mock.calls.map(call => call[0])).toEqual(['agent-session']);
+  });
+
+  it('refuses an unaddressed send when the target agent preset is unavailable', async () => {
+    const unavailable = vi.fn(async () => { throw new KanbanError('AGENT_PRESET_UNAVAILABLE', 'The stage agent preset is not available on this host.'); });
+    const f = setup({ ...PRINCIPAL, targetOpen: ['target-main'], prepareAgent: unavailable });
+    await expect(f.service.send({ senderSessionId: 'sender-session', targetTaskId: 'target', body: 'Hi', callId: 'c' }))
+      .rejects.toMatchObject({ code: 'AGENT_PRESET_UNAVAILABLE' });
+    expect(f.delivery.deliver).not.toHaveBeenCalled();
+    expect(f.prepare).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unaddressed send when the target stage changes before delivery', async () => {
+    const changed = vi.fn(async () => {
+      f.setTarget(fakeLocatedTask({
+        taskId: 'target', title: 'Target', open: ['target-main', 'principal-session'],
+        agents: ['principal'], roles: { 'principal-session': { agent: 'principal' } }, columnId: 'plan',
+      }));
+      return { sessionId: 'principal-session', createdConversation: false };
+    });
+    const f = setup({ ...PRINCIPAL, targetOpen: ['target-main', 'principal-session'], prepareAgent: changed, checkDelivery: true });
+    await expect(f.service.send({ senderSessionId: 'sender-session', targetTaskId: 'target', body: 'Hi', callId: 'c' }))
+      .rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+  });
+
+  it('holds a message for the destination stage owner and keeps an explicit main address', async () => {
+    const f = setup({ agents: ['principal'], stageAgents: { plan: 'principal' } });
+    await f.service.send({ senderSessionId: 'sender-session', targetTaskId: 'sender', body: 'For the principal.', deliverAt: 'plan', callId: 'c1' });
+    expect(f.hold.mock.calls[0]![1]).toMatchObject({ columnId: 'plan', agent: 'principal', body: 'For the principal.' });
+    await f.service.send({ senderSessionId: 'sender-session', targetTaskId: 'sender', body: 'For main.', deliverAt: 'plan', agent: 'main', callId: 'c2' });
+    expect(f.hold.mock.calls[1]![1]).not.toHaveProperty('agent');
+  });
+
+  it('delivers a main reply to the target main conversation during an agent stage', async () => {
+    const f = setup({ ...PRINCIPAL, targetOpen: ['target-main', 'principal-session'] });
+    const result = await f.service.send({ senderSessionId: 'sender-session', targetTaskId: 'target', body: 'Reply.', agent: 'main', callId: 'reply' });
+    expect(result.target.sessionId).toBe('target-main');
+    expect(f.delivery.deliver.mock.calls[0]![0]).toBe('target-main');
   });
 });

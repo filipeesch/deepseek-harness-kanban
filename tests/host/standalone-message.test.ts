@@ -17,10 +17,17 @@ function tool(tools: ToolDefinition[], name: string): ToolDefinition {
   return definition;
 }
 
-function fixture(input: { targetHubId?: string; targetOpen?: string[] } = {}) {
-  const opens = (): string[] => input.targetOpen ?? ['target-session'];
+function fixture(input: { targetHubId?: string; targetOpen?: string[]; agents?: readonly string[]; stageAgents?: Record<string, string>; roles?: Record<string, { agent: string }>; columnId?: string; current?: () => { columnId?: string; sessionIds?: string[] } } = {}) {
+  const opens = (): string[] => input.current?.().sessionIds ?? input.targetOpen ?? ['target-session'];
   let preparedSession: string | undefined;
-  const target = () => fakeLocatedTask({ taskId: 'target', title: 'Target', hubId: input.targetHubId ?? 'hub', open: preparedSession === undefined ? opens() : [...opens(), preparedSession] });
+  const target = () => fakeLocatedTask({
+    taskId: 'target', title: 'Target', hubId: input.targetHubId ?? 'hub',
+    open: preparedSession === undefined ? opens() : [...opens(), preparedSession],
+    ...(input.agents === undefined ? {} : { agents: input.agents }),
+    ...(input.stageAgents === undefined ? {} : { stageAgents: input.stageAgents }),
+    ...(input.roles === undefined ? {} : { roles: input.roles }),
+    ...(input.current?.().columnId === undefined ? {} : { columnId: input.current!().columnId }),
+  });
   // The native seam resolves and dedupes first, then awaits verify and runs the
   // synchronous recipient check immediately before steering.
   const delivery = { deliver: vi.fn(async (_sessionId: string, value: { verify?: () => Promise<void>; assertCurrent?: () => void }) => { await value.verify?.(); value.assertCurrent?.(); }) };
@@ -29,20 +36,33 @@ function fixture(input: { targetHubId?: string; targetOpen?: string[] } = {}) {
     preparedSession = 'prepared-session';
     return { sessionId: 'prepared-session', createdConversation: true };
   });
+  const agentConversation = vi.fn(async () => 'agent-session');
+  const prepareAgent = vi.fn(async () => {
+    const open = (input.targetOpen ?? []).find(id => input.roles?.[id]?.agent !== undefined);
+    return { sessionId: open ?? 'agent-session', createdConversation: open === undefined };
+  });
   const service = new InterCardMessaging({
     locateBySession: () => undefined,
     locate: id => id === 'target' ? target() : undefined,
     prepare,
     hold: vi.fn(async () => {}),
-    agentConversation: vi.fn(async () => 'agent-session'),
+    agentConversation,
+    prepareAgent,
     delivery,
   });
   const authorize = vi.fn(async (_caller: string, targetId: string) => targetId === 'target' ? { hubId: 'hub', hubName: 'Hub' } : undefined);
   const executable = vi.fn<StandaloneMessageAccess['executable']>(() => send);
   const access: StandaloneMessageAccess = { hasTask: () => false, authorize, executable, currentHub: (_caller, target) => target === 'target' ? 'hub' : undefined };
   const send = tool(messageTools(service, access), 'send_task_message');
-  return { send, delivery, prepare, authorize, executable };
+  return { send, delivery, prepare, prepareAgent, authorize, executable };
 }
+
+const PRINCIPAL_STANDALONE = {
+  agents: ['principal'] as const,
+  stageAgents: { todo: 'principal' },
+  roles: { 'principal-session': { agent: 'principal' } },
+  targetOpen: ['target-main', 'principal-session'],
+};
 
 describe('send_task_message from a standalone DSH chat', () => {
   it('delivers exactly once to the explicitly addressed task with the real sender identity', async () => {
@@ -171,6 +191,36 @@ describe('send_task_message from a standalone DSH chat', () => {
     await expect(f.send.execute({ task_id: 'target', deliver_at: 'review', message: 'Hello' }, execution('standalone-session'))).rejects.toMatchObject({ code: 'STANDALONE_STAGE_ADDRESS' });
     expect(f.prepare).not.toHaveBeenCalled();
     expect(f.delivery.deliver).not.toHaveBeenCalled();
+  });
+
+  it('delivers an unaddressed message to the conversation that owns the target stage', async () => {
+    const f = fixture(PRINCIPAL_STANDALONE);
+    const value = await f.send.execute({ task_id: 'target', message: 'Continue.' }, execution('standalone-session')) as { delivered: boolean; target: { sessionId: string } };
+    expect(value.delivered).toBe(true);
+    expect(value.target.sessionId).toBe('principal-session');
+    expect(f.delivery.deliver.mock.calls.map(call => call[0])).toEqual(['principal-session']);
+    expect(f.prepareAgent).toHaveBeenCalledWith('target', 'principal', expect.any(Function));
+    expect(f.prepare).not.toHaveBeenCalled();
+  });
+
+  it('addresses the main conversation explicitly during an agent stage', async () => {
+    const f = fixture(PRINCIPAL_STANDALONE);
+    const value = await f.send.execute({ task_id: 'target', message: 'Hi main.', agent: 'main' }, execution('standalone-session')) as { target: { sessionId: string } };
+    expect(value.target.sessionId).toBe('target-main');
+    expect(f.delivery.deliver.mock.calls.map(call => call[0])).toEqual(['target-main']);
+  });
+
+  it('refuses an unaddressed send when the target stage changes before delivery', async () => {
+    let columnId = 'todo';
+    const f = fixture({ ...PRINCIPAL_STANDALONE, current: () => ({ columnId, sessionIds: ['target-main', 'principal-session'] }) });
+    // The stage moves to one without an agent while the delivery is being resolved.
+    f.prepareAgent.mockImplementation(async () => {
+      columnId = 'plan';
+      return { sessionId: 'principal-session', createdConversation: false };
+    });
+    await expect(f.send.execute({ task_id: 'target', message: 'Hi' }, execution('standalone-session')))
+      .rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+    expect(f.delivery.deliver).toHaveBeenCalledTimes(1);
   });
 
   it('keeps a card sender on the existing card path', async () => {

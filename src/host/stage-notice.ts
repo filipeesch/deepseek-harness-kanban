@@ -2,6 +2,8 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import { boundContextSummary, createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm';
 import type { Column, Workflow } from '../shared/types.js';
+import { stageAgent, stageAgentId } from '../domain/agents.js';
+import { ownsStage } from '../domain/conversation-role.js';
 import { stageKind } from '../domain/stage-kind.js';
 import { orientStage } from '../domain/stage-orientation.js';
 import { renderOrientationBlock } from './stage-orientation-text.js';
@@ -35,6 +37,18 @@ const ENTRY_SOURCE_KINDS: ReadonlySet<string> = new Set(['kanban-task', 'stage-i
 
 /** Why no entry instruction accompanied the change, stated as a fact about the stage. */
 export type StageNoticeStatus = 'no-instruction' | 'decision' | 'scripted' | 'undelivered';
+
+/**
+ * Which conversation owns the stage the notice is about. A conversation that does not own
+ * it is told so as a fact, so it keeps answering normally instead of acting on a stage
+ * whose instruction belongs to another conversation.
+ */
+export interface StageNoticeOwnership {
+  /** Whether the receiving conversation owns the stage. */
+  readonly owns: boolean;
+  /** The declared agent's name when an agent owns the stage; absent means the main conversation. */
+  readonly ownerName?: string;
+}
 
 /** Said when the last stage message before the notice names an earlier entry. */
 const OUT_OF_DATE_TEXT = 'The stage message just before it names an earlier entry and is out of date.';
@@ -80,13 +94,22 @@ export function stageNoticeStatus(column: Pick<Column, 'decision' | 'scripted' |
  * stage's orientation. When the conversation was already told about the entry, the notice is a
  * correction instead: it names the stage and carries the orientation, with no status line.
  */
-export function createStageNoticeMessage(workflow: Workflow, columnId: string, entryId: string, options: { supersedes?: boolean; told?: boolean } = {}): UserMessage | undefined {
+export function createStageNoticeMessage(workflow: Workflow, columnId: string, entryId: string, options: { supersedes?: boolean; told?: boolean; ownership?: StageNoticeOwnership } = {}): UserMessage | undefined {
   const column = workflow.columns.find(value => value.id === columnId);
   const orientation = orientStage(workflow, columnId);
   if (column === undefined || orientation === undefined) return undefined;
+  // A conversation that does not own the stage is told who does, and an agent stage no
+  // longer claims its instruction was not sent here: it goes to that owner instead.
+  const ownership = options.ownership !== undefined && !options.ownership.owns
+    ? 'The stage belongs to the ' + (options.ownership.ownerName ?? 'main') + ' conversation.'
+    : undefined;
+  const status = stageNoticeStatus(column);
+  const statusText = ownership !== undefined && stageAgentId(column) !== undefined && status === 'undelivered'
+    ? 'Its entry instruction goes to that conversation.'
+    : STATUS_TEXT[status];
   const lead = options.told === true
-    ? 'the task is in the ' + column.name + ' stage.'
-    : 'the task moved to the ' + column.name + ' stage. ' + STATUS_TEXT[stageNoticeStatus(column)];
+    ? 'the task is in the ' + column.name + ' stage.' + (ownership === undefined ? '' : ' ' + ownership)
+    : 'the task moved to the ' + column.name + ' stage. ' + (ownership === undefined ? statusText : ownership + ' ' + statusText);
   const text = 'Stage notice: ' + lead + (options.supersedes === true ? ' ' + OUT_OF_DATE_TEXT : '') + '\n\n' + renderOrientationBlock(orientation);
   return createUserMessage({
     content: [{ type: 'text', text }],
@@ -166,7 +189,12 @@ export function registerStageNotice(ctx: Context, locator: Pick<TaskLocator, 'by
         // Nothing to compare: an earlier conversation records no entry and this batch carries none.
         if (state.known.size === 0) return undefined;
       }
-      const notice = createStageNoticeMessage(located.board.workflow, located.task.columnId, entry.id, { supersedes: stale, told: announced });
+      const owner = stageAgent(located.board.workflow, located.task.columnId);
+      const ownership: StageNoticeOwnership = {
+        owns: ownsStage(located.task, located.board.workflow, located.task.columnId, agent.id),
+        ...(owner === undefined ? {} : { ownerName: owner.name }),
+      };
+      const notice = createStageNoticeMessage(located.board.workflow, located.task.columnId, entry.id, { supersedes: stale, told: announced, ownership });
       if (notice === undefined) return undefined;
       state.unconfirmed = true;
       // It follows the last stage message of the batch, so the stage statement the conversation ends on is the

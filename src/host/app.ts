@@ -2148,6 +2148,30 @@ export class KanbanApp {
   if(agent===undefined)return this.ensureMainConversation(taskId,options);
   return this.ensureAgentConversation(taskId,agent.id,columnId,options);
  }
+ /**
+  * The conversation a first execution creates for one stage: the stage owner's existing
+  * conversation, a closed one reopened, or a new conversation on the agent's preset and
+  * model. It never creates a second conversation beside that owner, so a first execution
+  * in an agent stage leaves no empty main conversation behind. A stage without an agent
+  * keeps the main path, including its ensure-first arbitration.
+  */
+ private async createStageConversationNow(taskId:string,columnId:string):Promise<CreatedConversation>{
+  const located=this.locatedTask(taskId);
+  const agent=stageAgent(located.board.workflow,columnId);
+  if(agent===undefined)return this.createConversationNow(taskId,{ensureFirst:true});
+  const open=agentConversationId(located.task,agent.id);
+  if(open!==undefined)return {sessionId:open};
+  const closed=located.task.sessionIds.find(sessionId=>located.task.closedSessionIds.includes(sessionId)&&conversationAgent(located.task,sessionId)===agent.id);
+  if(closed!==undefined){await this.hubs.hub(located.hubId).reopenSession(taskId,closed);return {sessionId:closed};}
+  try{
+   return await this.createConversationNow(taskId,{allowUndecided:true,agent,columnId});
+  }catch(error){
+   // The stage entry is already held by the same condition, so the card names the
+   // missing preset instead of reporting a conversation that was never created.
+   if(error instanceof KanbanError&&error.code==='AGENT_PRESET_UNAVAILABLE')await this.recordAgentPresetHold(taskId,columnId,agent);
+   throw error;
+  }
+ }
  /** The main conversation, created for the board's main agent when none is open. */
  private async ensureMainConversation(taskId:string,options:{outsideLane?:boolean}={}):Promise<string>{
   const located=this.locatedTask(taskId);
@@ -2746,7 +2770,7 @@ export class KanbanApp {
     if(service!==undefined)await this.sweepTaskAttachments(command.taskId,removalIds.length>0);
     break;
    }
-   case 'conversation.create':{const created=await this.createConversationNow(command.taskId,{ensureFirst:command.ensureFirst===true});commandReceipt={kind:'conversation',id:created.sessionId,...(created.model===undefined?{}:{model:created.model}),...(created.preset===undefined?{}:{preset:created.preset})};break;}
+   case 'conversation.create':{const created=command.columnId===undefined?await this.createConversationNow(command.taskId,{ensureFirst:command.ensureFirst===true}):await this.createStageConversationNow(command.taskId,command.columnId);commandReceipt={kind:'conversation',id:created.sessionId,...(created.model===undefined?{}:{model:created.model}),...(created.preset===undefined?{}:{preset:created.preset})};break;}
    case 'conversation.close':{const located=this.locatedTask(command.taskId);await this.hubs.hub(located.hubId).closeSession(command.taskId,command.sessionId);if(located.task.recordedTransition?.exception?.sessionId===command.sessionId)this.exceptionalTurn.forget(command.taskId);break;}
    case 'conversation.reopen':{const located=this.locatedTask(command.taskId);await this.hubs.hub(located.hubId).reopenSession(command.taskId,command.sessionId);break;}
    case 'conversation.attach':{

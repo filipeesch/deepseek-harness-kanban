@@ -31,12 +31,13 @@ const enter = (messages: UserMessage[]) => async () => ({ kind: 'enter' as const
 const instruction = (entryId: string) => createUserMessage({ content: [{ type: 'text', text: 'Review it.' }], source: { kind: 'stage-instruction', form: 'notice', summary: 'Stage: Review', requestId: 'r-' + entryId, entryId, columnId: 'review' } });
 const textOf = (message: { content: ReadonlyArray<unknown> }) => (message.content[0] as { text: string }).text;
 
-function setup(options: { events?: readonly unknown[]; read?: () => Promise<{ events: readonly unknown[] }>; task?: HubTask } = {}) {
+function setup(options: { events?: readonly unknown[]; read?: () => Promise<{ events: readonly unknown[] }>; task?: HubTask; workflow?: Workflow } = {}) {
   const ctx = new Context();
   const state = { task: options.task ?? baseTask('review', 'e2'), events: options.events ?? [durable('kanban-task', 'e1')] };
   const read = vi.fn(options.read ?? (async () => ({ events: state.events })));
   const report = vi.fn();
-  const locator = { bySession: (id: string) => (id === 'session-1' || id === 'session-2') ? { hubId: 'hub', hub: { name: 'Hub' }, board, project: {}, task: state.task } as never : undefined };
+  const usedBoard: Board = options.workflow === undefined ? board : { ...board, workflow: options.workflow };
+  const locator = { bySession: (id: string) => (id === 'session-1' || id === 'session-2') ? { hubId: 'hub', hub: { name: 'Hub' }, board: usedBoard, project: {}, task: state.task } as never : undefined };
   const dispose = registerStageNotice(ctx, locator, { history: { read }, report });
   const step = (agent: Agent, messages: UserMessage[], signal = new AbortController().signal) =>
     ctx.waterfall('agent/pre-step', { agent, turn: 1, step: 1, modelSelection: { provider: 'fixture', model: 'fixture' }, signal, messages }, enter(messages));
@@ -353,6 +354,67 @@ describe('stage notice', () => {
   it('stops announcing once it is disposed', async () => {
     const f = setup(); f.dispose();
     expect(await entered(await f.step(f.agent(), [user('Hello')]))).toHaveLength(1);
+  });
+});
+
+describe('stage ownership in the notice', () => {
+  const AGENT_FLOW: Workflow = {
+    name: 'Delivery', initialColumnId: 'plan',
+    agents: [{ id: 'designer', name: 'UX Design' }],
+    columns: [...columns, { id: 'design', name: 'Design', agent: 'designer', onEnterPrompt: 'Design it.' }],
+    groups: [],
+  };
+  const agentTask = (columnId: string, roles: Record<string, { agent: string }>): HubTask => ({ ...baseTask(columnId, 'e2'), sessionIds: ['session-1', 'session-2'], sessionRoles: roles });
+
+  it('names the agent conversation that owns an agent stage to another conversation', async () => {
+    const f = setup({ workflow: AGENT_FLOW, task: agentTask('design', { 'session-2': { agent: 'designer' } }) });
+    const [notice] = await entered(await f.step(f.agent('session-1'), [user('Hello')]));
+    const text = textOf(notice!);
+    expect(text).toContain('The stage belongs to the UX Design conversation.');
+    expect(text).toContain('Its entry instruction goes to that conversation.');
+    expect(text).not.toContain('has not been sent in this conversation');
+    expect(notice!.source).toMatchObject({ kind: 'stage-notice', entryId: 'e2' });
+  });
+
+  it('leaves the owning conversation notice unchanged', async () => {
+    const f = setup({ workflow: AGENT_FLOW, task: agentTask('design', { 'session-2': { agent: 'designer' } }) });
+    const [notice] = await entered(await f.step(f.agent('session-2'), [user('Hello')]));
+    const text = textOf(notice!);
+    expect(text.startsWith('Stage notice: the task moved to the Design stage. ')).toBe(true);
+    expect(text).toContain('Its entry instruction has not been sent in this conversation.');
+    expect(text).not.toContain('The stage belongs to');
+    expect(text).not.toContain('goes to that conversation');
+  });
+
+  it('names the main conversation as the owner of an agent-less stage', async () => {
+    const f = setup({ task: agentTask('review', { 'session-2': { agent: 'designer' } }) });
+    const [notice] = await entered(await f.step(f.agent('session-2'), [user('Hello')]));
+    const text = textOf(notice!);
+    expect(text).toContain('The stage belongs to the main conversation.');
+    expect(text).toContain('Its entry instruction has not been sent in this conversation.');
+  });
+
+  it('keeps each stage status and adds the ownership sentence for a non-owner', async () => {
+    const gate = setup({ task: agentTask('gate', { 'session-2': { agent: 'designer' } }) });
+    const [gateNotice] = await entered(await gate.step(gate.agent('session-2'), [user('Hello')]));
+    expect(textOf(gateNotice!)).toContain('It is a decision gate that waits for a person, so no entry instruction was sent.');
+    expect(textOf(gateNotice!)).toContain('The stage belongs to the main conversation.');
+    const park = setup({ task: agentTask('park', { 'session-2': { agent: 'designer' } }) });
+    const [parkNotice] = await entered(await park.step(park.agent('session-2'), [user('Hello')]));
+    expect(textOf(parkNotice!)).toContain('It has no entry instruction, so none was sent.');
+    expect(textOf(parkNotice!)).toContain('The stage belongs to the main conversation.');
+  });
+
+  it('tells each conversation its own ownership sentence once per entry', async () => {
+    const f = setup({ workflow: AGENT_FLOW, task: agentTask('design', { 'session-2': { agent: 'designer' } }) });
+    const owner = await entered(await f.step(f.agent('session-2'), [user('Hello')]));
+    const other = await entered(await f.step(f.agent('session-1'), [user('Hello')]));
+    expect(textOf(owner[0]!)).not.toContain('The stage belongs to');
+    expect(textOf(other[0]!)).toContain('The stage belongs to the UX Design conversation.');
+    // Both notices are recorded, so a second step in either conversation adds nothing.
+    f.state.events = [durable('kanban-task', 'e1'), durable('stage-notice', 'e2')];
+    expect(await entered(await f.step(f.agent('session-1'), [user('Later')]))).toHaveLength(1);
+    expect(await entered(await f.step(f.agent('session-2'), [user('Later')]))).toHaveLength(1);
   });
 });
 

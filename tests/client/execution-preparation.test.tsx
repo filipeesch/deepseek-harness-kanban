@@ -28,6 +28,14 @@ function firstTaskWithoutConversation(overrides: Partial<TestSnapshot['state']['
   return value;
 }
 
+function agentStageFixture(): TestSnapshot {
+  const value = firstTaskWithoutConversation();
+  const board = value.state.hubs[0]!.boards[0]!;
+  board.workflow.agents = [{ id: 'designer', name: 'UX Design' }];
+  board.workflow.columns.find(column => column.id === 'review')!.agent = 'designer';
+  return value;
+}
+
 describe('first-execution preparation', () => {
   it('asks for the worktree before moving and completes in the background after the move', async () => {
     const { user, command, get } = mount(firstTaskWithoutConversation());
@@ -43,6 +51,30 @@ describe('first-execution preparation', () => {
     // The move leads, and the preparation that needs the host follows it.
     await waitFor(() => expect(command.mock.calls.map(([value]) => value.type)).toEqual(['task.move', 'worktree.dismiss', 'conversation.create']));
     await waitFor(() => expect(screen.getAllByRole('button', { name: 'Cancel automatic Review instruction' }).length).toBeGreaterThan(0));
+    // A stage that names no agent still creates the main conversation.
+    expect(command).toHaveBeenCalledWith({ type: 'conversation.create', taskId: 't1', columnId: 'review' });
+    const current = get().state.tasks[0]!;
+    expect(current.sessionIds).toHaveLength(1);
+    expect(current.sessionRoles?.[current.sessionIds[0]!]).toBeUndefined();
+  });
+
+  it('moves into an agent stage with exactly one conversation, owned by its agent', async () => {
+    const { user, command, get } = mount(agentStageFixture());
+    await openAlpha(user);
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Move task to' }), 'review');
+    const dialog = await screen.findByRole('dialog', { name: 'Create a worktree?' });
+    await user.click(within(dialog).getByRole('button', { name: 'Continue in base project' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(command.mock.calls.map(([value]) => value.type)).toEqual(['task.move', 'worktree.dismiss', 'conversation.create']));
+    const creates = command.mock.calls.map(([value]) => value).filter(value => value.type === 'conversation.create');
+    expect(creates).toEqual([{ type: 'conversation.create', taskId: 't1', columnId: 'review' }]);
+    const current = get().state.tasks[0]!;
+    expect(current.sessionIds).toHaveLength(1);
+    const created = current.sessionIds[0]!;
+    expect(current.sessionRoles?.[created]).toEqual({ agent: 'designer' });
+    // The countdown is armed only after the stage owner's conversation exists and targets it.
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Cancel automatic Review instruction' }).length).toBeGreaterThan(0));
+    expect(get().state.tasks[0]!.sessionIds).toEqual([created]);
   });
 
   it('creates the worktree in the background after the move and arms the countdown once the conversation exists', async () => {
