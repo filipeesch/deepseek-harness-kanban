@@ -21,13 +21,33 @@ const QuestionEventSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('revision-request'), seq, roundId: z.string().min(1).max(300), questionId: callId, requestId: z.string().min(1).max(500) }).strict(),
 ]);
 
-/** Durable shape of one conversation's question projection. */
-export const QuestionSessionRecordSchema = z.object({
+const questionSessionFields = {
   version: z.literal(1),
-  sessionId: z.string().min(1),
   events: z.array(QuestionEventSchema),
   dismissedTurns: z.array(turn).optional(),
+};
+
+/** Durable shape of one conversation's question projection. */
+export const QuestionSessionRecordSchema = z.object({
+  ...questionSessionFields,
+  sessionId: z.string().min(1),
 }).strict();
+
+/**
+ * Legacy projection records were written without their own session identity;
+ * the table key already carries it, and the store restores the field on load.
+ */
+export const StoredQuestionSessionRecordSchema = z.object({
+  ...questionSessionFields,
+  sessionId: z.string().min(1).optional(),
+}).strict();
+
+interface StoredQuestionSessionRecord {
+  version: 1;
+  sessionId?: string;
+  events: QuestionSessionRecord['events'];
+  dismissedTurns?: number[];
+}
 
 /** Durable read/write surface owned by the host, never by a task record. */
 export interface QuestionStore {
@@ -118,7 +138,7 @@ export async function openQuestionStorage(ctx: Context): Promise<{ storage: Ques
     name: 'kanban_questions',
     version: 1,
     layout: 'per-record',
-    tables: { sessions: domainTable<string, QuestionSessionRecord>(QuestionSessionRecordSchema as unknown as z.ZodType<QuestionSessionRecord>) },
+    tables: { sessions: domainTable<string, StoredQuestionSessionRecord>(StoredQuestionSessionRecordSchema as unknown as z.ZodType<StoredQuestionSessionRecord>) },
   });
   const draftSpec = defineDomain({
     name: 'kanban_question_drafts',
@@ -157,7 +177,7 @@ export async function openQuestionStorage(ctx: Context): Promise<{ storage: Ques
     storage: {
       load: sessionId => {
         const value = sessions.get(sessionId);
-        return value === undefined ? undefined : structuredClone(value);
+        return value === undefined ? undefined : structuredClone({ ...value, sessionId });
       },
       save: async (sessionId, record) => { await sessions.put(sessionId, structuredClone(record)); },
       remove: async sessionId => sessions.delete(sessionId),
