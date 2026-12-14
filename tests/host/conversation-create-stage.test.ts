@@ -51,6 +51,9 @@ describe('conversation.create with an entered stage', () => {
     const f = await setup({ presets, models });
     await f.store.setWorkflow(AGENT_FLOW);
     const task = await taskWithoutConversation(f);
+    // The command carries the entry the move just made current.
+    await f.app.command({ type: 'task.move', taskId: task.id, columnId: 'design' });
+    await expect.poll(() => f.store.requireTask(task.id).columnId).toBe('design');
 
     const result = await f.app.command({ type: 'conversation.create', taskId: task.id, columnId: 'design' });
     const current = f.store.requireTask(task.id);
@@ -72,6 +75,8 @@ describe('conversation.create with an entered stage', () => {
     const f = await setup({ presets: presetPort(new Set(['ux'])), models: modelPort() });
     await f.store.setWorkflow(AGENT_FLOW);
     const task = await taskWithoutConversation(f);
+    await f.app.command({ type: 'task.move', taskId: task.id, columnId: 'design' });
+    await expect.poll(() => f.store.requireTask(task.id).columnId).toBe('design');
     const created = await f.app.command({ type: 'conversation.create', taskId: task.id, columnId: 'design' });
     const session = String((created.commandReceipt as { id: string }).id);
     await f.app.command({ type: 'conversation.close', taskId: task.id, sessionId: session });
@@ -110,6 +115,37 @@ describe('conversation.create with an entered stage', () => {
     expect(current.sessionIds).toHaveLength(1);
     expect(current.sessionRoles?.[current.sessionIds[0]!]).toBeUndefined();
     expect((result.commandReceipt as { id: string }).id).toBe(current.sessionIds[0]);
+  });
+
+  it('enforces the same worktree decision guard as the main branch', async () => {
+    const f = await setup({ presets: presetPort(new Set(['ux'])), models: modelPort() });
+    await f.store.setWorkflow(AGENT_FLOW);
+    const task = await f.app.createTask({ projectId: f.project.id, title: 'Undecided stage', description: '' });
+    await f.app.command({ type: 'task.move', taskId: task.id, columnId: 'design' });
+    await expect.poll(() => f.store.requireTask(task.id).columnId).toBe('design');
+    await expect(f.app.command({ type: 'conversation.create', taskId: task.id, columnId: 'design' }))
+      .rejects.toMatchObject({ code: 'WORKTREE_DECISION_REQUIRED' });
+    expect(f.store.requireTask(task.id).sessionIds).toEqual([]);
+    expect(f.sessions.dirs.size).toBe(0);
+    // The main branch keeps the same guard for the same undecided task.
+    await f.app.command({ type: 'task.move', taskId: task.id, columnId: 'backlog' });
+    await expect.poll(() => f.store.requireTask(task.id).columnId).toBe('backlog');
+    await expect(f.app.command({ type: 'conversation.create', taskId: task.id, columnId: 'backlog' }))
+      .rejects.toMatchObject({ code: 'WORKTREE_DECISION_REQUIRED' });
+    expect(f.store.requireTask(task.id).sessionIds).toEqual([]);
+  });
+
+  it('refuses an unknown stage and a stage the task no longer occupies', async () => {
+    const f = await setup({ presets: presetPort(new Set(['ux'])), models: modelPort() });
+    await f.store.setWorkflow(AGENT_FLOW);
+    const task = await taskWithoutConversation(f);
+    await expect(f.app.command({ type: 'conversation.create', taskId: task.id, columnId: 'missing' }))
+      .rejects.toMatchObject({ code: 'STAGE_NOT_FOUND' });
+    // The task is still in backlog: a preparation for design is abandoned, not prepared again.
+    await expect(f.app.command({ type: 'conversation.create', taskId: task.id, columnId: 'design' }))
+      .rejects.toMatchObject({ code: 'PREPARATION_ABANDONED' });
+    expect(f.store.requireTask(task.id).sessionIds).toEqual([]);
+    expect(f.sessions.dirs.size).toBe(0);
   });
 
   it('behaves as before when the command names no stage', async () => {

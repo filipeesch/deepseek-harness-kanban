@@ -2157,6 +2157,11 @@ export class KanbanApp {
   */
  private async createStageConversationNow(taskId:string,columnId:string):Promise<CreatedConversation>{
   const located=this.locatedTask(taskId);
+  invariant(located.board.workflow.columns.some(column=>column.id===columnId),'STAGE_NOT_FOUND','The workflow does not define the requested stage.');
+  // The command carries the stage the caller prepared for. A task that moved since then
+  // must not get a conversation for a stage it just left, and a request that was not
+  // prepared for the current entry is abandoned rather than silently prepared again.
+  invariant(located.task.columnId===columnId,'PREPARATION_ABANDONED','The stage entry changed before the first conversation could be created.');
   const agent=stageAgent(located.board.workflow,columnId);
   if(agent===undefined)return this.createConversationNow(taskId,{ensureFirst:true});
   const open=agentConversationId(located.task,agent.id);
@@ -2164,7 +2169,10 @@ export class KanbanApp {
   const closed=located.task.sessionIds.find(sessionId=>located.task.closedSessionIds.includes(sessionId)&&conversationAgent(located.task,sessionId)===agent.id);
   if(closed!==undefined){await this.hubs.hub(located.hubId).reopenSession(taskId,closed);return {sessionId:closed};}
   try{
-   return await this.createConversationNow(taskId,{allowUndecided:true,agent,columnId});
+   // The worktree answer belongs to the preparation that asked for this stage, so the
+   // agent branch enforces the same decision guard as the main branch instead of
+   // creating in the base project behind a decision the person never made.
+   return await this.createConversationNow(taskId,{agent,columnId});
   }catch(error){
    // The stage entry is already held by the same condition, so the card names the
    // missing preset instead of reporting a conversation that was never created.

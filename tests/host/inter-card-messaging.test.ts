@@ -3,6 +3,7 @@ import { InterCardMessaging, type InterCardMessagingDeps } from '../../src/host/
 import type { LocatedTask } from '../../src/host/hub-repository.js';
 import type { TaskActivity } from '../../src/shared/types.js';
 import { KanbanError } from '../../src/shared/errors.js';
+import { createTaskMessageDelivery } from '../../src/host/task-message-delivery.js';
 import { fakeLocatedTask } from './helpers.js';
 
 interface SetupOptions {
@@ -16,10 +17,18 @@ interface SetupOptions {
   targetRoles?: Record<string, { agent: string }>;
   prepareAgent?: InterCardMessagingDeps['prepareAgent'];
   checkDelivery?: boolean;
+  senderOpen?: string[];
+  senderRoles?: Record<string, { agent: string }>;
 }
 
 function setup(options: SetupOptions = {}) {
-  const sender = fakeLocatedTask({ taskId: 'sender', title: 'Sender', open: ['sender-session'], ...(options.agents === undefined ? {} : { agents: options.agents }), ...(options.stageAgents === undefined ? {} : { stageAgents: options.stageAgents }), ...(options.senderRole === undefined ? {} : { roles: { 'sender-session': { agent: options.senderRole } } }) });
+  let sender = fakeLocatedTask({
+    taskId: 'sender', title: 'Sender', open: options.senderOpen ?? ['sender-session'],
+    ...(options.agents === undefined ? {} : { agents: options.agents }),
+    ...(options.stageAgents === undefined ? {} : { stageAgents: options.stageAgents }),
+    ...(options.senderRoles !== undefined ? { roles: options.senderRoles }
+      : options.senderRole === undefined ? {} : { roles: { 'sender-session': { agent: options.senderRole } } }),
+  });
   const openAgent = (taskId: string, agent: string): string | undefined => {
     const target = targets.get(taskId);
     return target?.task.sessionIds.find(id => !target.task.closedSessionIds.includes(id) && target.task.sessionRoles?.[id]?.agent === agent);
@@ -55,7 +64,11 @@ function setup(options: SetupOptions = {}) {
     delivery,
     ...(options.activity === undefined ? {} : { activity: options.activity }),
   });
-  return { service, sender, targets, delivery, prepare, prepareAgent, hold, agentConversation, setTarget: (next: LocatedTask) => { targets.set('target', next); } };
+  return {
+    service, sender, targets, delivery, prepare, prepareAgent, hold, agentConversation,
+    setTarget: (next: LocatedTask) => { targets.set('target', next); },
+    setSender: (next: LocatedTask) => { sender = next; targets.set('sender', next); },
+  };
 }
 
 const PRINCIPAL = {
@@ -297,6 +310,50 @@ describe('inter-card messaging service', () => {
     const f = setup({ ...PRINCIPAL, targetOpen: ['target-main', 'principal-session'], prepareAgent: changed, checkDelivery: true });
     await expect(f.service.send({ senderSessionId: 'sender-session', targetTaskId: 'target', body: 'Hi', callId: 'c' }))
       .rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+  });
+
+  it('refuses an unaddressed within-task send when the stage changes before delivery', async () => {
+    const changed = vi.fn(async () => {
+      f.setSender(fakeLocatedTask({
+        taskId: 'sender', title: 'Sender', open: ['sender-session', 'principal-session'],
+        agents: ['principal'], stageAgents: { todo: 'principal' }, roles: { 'principal-session': { agent: 'principal' } }, columnId: 'plan',
+      }));
+      return { sessionId: 'principal-session', createdConversation: false };
+    });
+    const f = setup({
+      agents: ['principal'], stageAgents: { todo: 'principal' },
+      senderOpen: ['sender-session', 'principal-session'], senderRoles: { 'principal-session': { agent: 'principal' } },
+      checkDelivery: true, prepareAgent: changed,
+    });
+    await expect(f.service.send({ senderSessionId: 'sender-session', body: 'Hi', callId: 'c' }))
+      .rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+    expect(f.delivery.deliver).toHaveBeenCalledTimes(1);
+  });
+
+  it('honors the within-task stage recheck through the real delivery seam', async () => {
+    let sender = fakeLocatedTask({
+      taskId: 'sender', title: 'Sender', open: ['sender-session', 'principal-session'],
+      agents: ['principal'], stageAgents: { todo: 'principal' }, roles: { 'principal-session': { agent: 'principal' } },
+    });
+    const steer = vi.fn();
+    const service = new InterCardMessaging({
+      locateBySession: id => id === 'sender-session' ? sender : undefined,
+      locate: () => sender,
+      prepare: async () => ({ sessionId: 'sender-session', createdConversation: false }),
+      hold: async () => {},
+      agentConversation: async () => 'principal-session',
+      prepareAgent: async () => {
+        sender = fakeLocatedTask({
+          taskId: 'sender', title: 'Sender', open: ['sender-session', 'principal-session'],
+          agents: ['principal'], stageAgents: { todo: 'principal' }, roles: { 'principal-session': { agent: 'principal' } }, columnId: 'plan',
+        });
+        return { sessionId: 'principal-session', createdConversation: false };
+      },
+      delivery: createTaskMessageDelivery({ resolveAgent: async id => ({ id }) as never, pending: () => false, events: async () => [], steer }),
+    });
+    await expect(service.send({ senderSessionId: 'sender-session', body: 'Hi', callId: 'real-port' }))
+      .rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+    expect(steer).not.toHaveBeenCalled();
   });
 
   it('holds a message for the destination stage owner and keeps an explicit main address', async () => {

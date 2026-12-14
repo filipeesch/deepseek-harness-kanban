@@ -314,7 +314,39 @@ export class InterCardMessaging {
       : prepared?.sessionId ?? await this.deps.agentConversation(sender.task.id, recipientAgentId);
     const current = this.deps.locate(sender.task.id);
     invariant(current, 'TASK_NOT_FOUND', 'The task no longer exists.');
-    const delivery: TaskMessageDelivery = { requestId, senderSessionId: input.senderSessionId, senderTaskId: sender.task.id, senderKind: 'card', ...(senderAgentId === undefined ? {} : { senderAgent: senderAgentId }), text, summary };
+    // An unaddressed send resolves its recipient from the current stage, so it runs the
+    // same authority checks at the delivery boundary as the other two paths: the sending
+    // conversation still belongs to the task, the addressed conversation is still open,
+    // and the stage still resolves to the recipient that was prepared. An explicit agent
+    // and a held message keep their existing shape.
+    const implicitRecipient = input.agent === undefined;
+    const verify = implicitRecipient
+      ? async (): Promise<void> => {
+          const still = this.deps.locateBySession(input.senderSessionId);
+          invariant(still !== undefined && still.task.id === sender.task.id,
+            'CONVERSATION_ACCESS_DENIED', 'The sending conversation lost its task before delivery; nothing was sent.');
+        }
+      : undefined;
+    const assertCurrent = implicitRecipient
+      ? (): void => {
+          const latest = this.deps.locate(sender.task.id);
+          invariant(latest !== undefined, 'TASK_NOT_FOUND', 'The task no longer exists; nothing was sent.');
+          invariant(latest.task.sessionIds.includes(sessionId) && !latest.task.closedSessionIds.includes(sessionId),
+            'CONVERSATION_ACCESS_DENIED', 'The addressed conversation is no longer open in the task; nothing was sent.');
+          invariant(stageRecipientAgent(latest.board.workflow, undefined, latest.task.columnId) === recipientAgentId,
+            'CONVERSATION_ACCESS_DENIED', 'The stage changed before delivery; nothing was sent.');
+          const stillRecipient = recipientAgentId === undefined
+            ? mainConversationId(latest.task) === sessionId
+            : this.currentAgentRecipient(latest.task.id, recipientAgentId) === sessionId;
+          invariant(stillRecipient, 'CONVERSATION_ACCESS_DENIED', 'The recipient changed before delivery; nothing was sent.');
+        }
+      : undefined;
+    const delivery: TaskMessageDelivery = {
+      requestId, senderSessionId: input.senderSessionId, senderTaskId: sender.task.id, senderKind: 'card',
+      ...(senderAgentId === undefined ? {} : { senderAgent: senderAgentId }), text, summary,
+      ...(verify === undefined ? {} : { verify }),
+      ...(assertCurrent === undefined ? {} : { assertCurrent }),
+    };
     await this.deps.delivery.deliver(sessionId, delivery);
     const activity = await this.activityOf(current.task);
     return {

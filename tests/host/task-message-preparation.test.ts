@@ -39,6 +39,49 @@ describe('message conversation preparation', () => {
     expect(deliver).not.toHaveBeenCalled();
   });
 
+  it('refuses an unaddressed cold send when the stage owner preset is unavailable', async () => {
+    const checkAvailability = vi.fn(async () => ({ applied: false, reason: 'unavailable' } as const));
+    const apply = vi.fn(async () => ({ applied: false, reason: 'unavailable' } as const));
+    const f = await fixture({ presets: { checkAvailability, apply } });
+    active.push(f);
+    const AGENT_STAGE_FLOW = [
+      'name: Agent flow',
+      'initial_column: design',
+      'agents:',
+      '  - id: reviewer',
+      '    name: Reviewer',
+      '    preset: missing-preset',
+      'columns:',
+      '  - id: design',
+      '    label: Design',
+      '    agent: reviewer',
+      '    on_enter_prompt: Review it.',
+      '  - id: done',
+      '    label: Done',
+      '',
+    ].join(String.fromCharCode(10));
+    await f.store.saveBoardWorkflow(f.board.id, AGENT_STAGE_FLOW);
+    const task = await f.app.createTask({ projectId: f.project.id, title: TITLE, description: '' });
+    const before = f.store.requireTask(task.id);
+    const deliver = vi.fn(async () => {});
+    const service = new InterCardMessaging({
+      locateBySession: () => undefined, locate: id => f.app.locator.byTask(id),
+      prepare: (id, admit) => f.app.prepareMessageConversation(id, admit),
+      agentConversation: (id, agent, admit) => f.app.conversationForAgent(id, agent, admit),
+      prepareAgent: (id, agent, admit) => f.app.prepareAgentMessageConversation(id, agent, admit),
+      hold: async () => {}, delivery: { deliver },
+    });
+    // No agent is named: the stage owner resolves to the reviewer and takes the real
+    // specialist preparation, including its preset availability check.
+    await expect(service.send({ senderSessionId: 'standalone', standalone: { hubId: f.hub.id, hubName: 'Hub' }, targetTaskId: task.id, body: 'Hello', callId: 'missing-owner-preset', reauthorize: async () => true }))
+      .rejects.toMatchObject({ code: 'AGENT_PRESET_UNAVAILABLE' });
+    expect(checkAvailability).toHaveBeenCalledExactlyOnceWith('missing-preset');
+    expect(f.store.requireTask(task.id)).toEqual(before);
+    expect(f.git.created).toBe(0);
+    expect(f.sessions.dirs.size).toBe(0);
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
   it('uses the first open conversation without preparing anything', async () => {
     const f = await setup();
     const task = await taskWithConversation(f.app, { projectId: f.project.id, title: TITLE, description: '' });
