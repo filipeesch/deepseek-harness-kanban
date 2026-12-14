@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain';
 import { z } from 'zod';
-import { decodeRevisionLog, encodeRevisionLog, encodedRevisionLogSchema, type BoardRevisionLog, type EncodedRevisionLog } from '../domain/revisions/log.js';
+import { decodeRevisionLog, encodeRevisionLog, storedEncodedRevisionLogSchema, type BoardRevisionLog, type EncodedRevisionLog } from '../domain/revisions/log.js';
 import { KanbanError } from '../shared/errors.js';
 
 const RevisionDomainSpec = defineDomain({
@@ -9,7 +9,7 @@ const RevisionDomainSpec = defineDomain({
   version: 1,
   layout: 'per-record',
   tables: {
-    logs: domainTable<string, EncodedRevisionLog>(encodedRevisionLogSchema),
+    logs: domainTable<string, EncodedRevisionLog>(storedEncodedRevisionLogSchema as unknown as z.ZodType<EncodedRevisionLog>),
   },
   global: {
     schema: z.strictObject({ initializedAt: z.string().datetime({ offset: true }).optional() }),

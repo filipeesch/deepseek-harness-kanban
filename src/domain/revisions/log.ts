@@ -244,6 +244,20 @@ export const encodedRevisionLogSchema = z.strictObject({
 });
 export type EncodedRevisionLog = z.infer<typeof encodedRevisionLogSchema>;
 
+const legacyAgentActorSchema = z.strictObject({ kind: z.literal('agent') });
+const storedActorSchema = z.union([actorSchema, legacyAgentActorSchema]).transform((actor): RevisionActor => {
+  if (actor.kind !== 'agent') return actor;
+  return { kind: 'agent', sessionId: 'sessionId' in actor ? actor.sessionId : 'unknown' };
+});
+const storedCommitSchema = commitSchema.extend({ actor: storedActorSchema });
+
+/**
+ * Stored-shape tolerance for revision actors written before every agent actor
+ * carried its session identity. The reader restores the same placeholder the
+ * writer uses when the calling session cannot be named.
+ */
+export const storedEncodedRevisionLogSchema = encodedRevisionLogSchema.extend({ commits: z.array(storedCommitSchema) });
+
 /**
  * Read one stored revision log.
  *
@@ -252,7 +266,7 @@ export type EncodedRevisionLog = z.infer<typeof encodedRevisionLogSchema>;
  * instead of treating the board as having no history.
  */
 export function decodeRevisionLog(raw: unknown): BoardRevisionLog | undefined {
-  const parsed = encodedRevisionLogSchema.safeParse(raw);
+  const parsed = storedEncodedRevisionLogSchema.safeParse(raw);
   if (!parsed.success) return undefined;
   if (!REVISION_LOG_COMPATIBLE_VERSIONS.includes(parsed.data.version)) return undefined;
   if (parsed.data.version >= 3 && (parsed.data.checkpointPresetMode === undefined || parsed.data.commits.some(commit => commit.presetMode === undefined))) return undefined;
@@ -272,7 +286,7 @@ export function decodeRevisionLog(raw: unknown): BoardRevisionLog | undefined {
 }
 
 /** One stored revision log, validated and decoded into the journal's own shape. */
-export const revisionLogSchema: z.ZodType<BoardRevisionLog> = encodedRevisionLogSchema.transform((value, context) => {
+export const revisionLogSchema: z.ZodType<BoardRevisionLog> = storedEncodedRevisionLogSchema.transform((value, context) => {
   if (!REVISION_LOG_COMPATIBLE_VERSIONS.includes(value.version)) {
     context.addIssue({ code: 'custom', path: ['version'], message: 'The revision log was written in a format this installation cannot read.' });
     return z.NEVER;
