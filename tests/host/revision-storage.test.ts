@@ -35,6 +35,20 @@ describe('revision storage', () => {
     expect(await reopened.textAt('board', log!.commits[0]!.to)).toBe(FLOW.replace('label: Todo', 'label: To do'));
   });
 
+  it('reads a legacy agent revision that lacks its session identity', async () => {
+    const table = new MemoryTable();
+    const service = revisions(table);
+    await service.record({ hubId: 'hub', boardId: 'board', previous: null, next: FLOW, actor: { kind: 'operator' }, origin: 'editor' });
+    const stored = table.records.get('board')!;
+    const legacy = {
+      ...stored,
+      commits: stored.commits.map(commit => ({ ...commit, actor: { kind: 'agent' } })),
+    } as unknown as EncodedRevisionLog;
+    table.records.set('board', legacy);
+    const log = await revisions(table).read('board');
+    expect(log?.commits[0]?.actor).toEqual({ kind: 'agent', sessionId: 'unknown' });
+  });
+
   it('stores an executable board with the board log version its grammar needs', async () => {
     const table = new MemoryTable();
     await revisions(table).record({ hubId: 'hub', boardId: 'board', previous: null, next: SCRIPTED, actor: { kind: 'agent', sessionId: 'session' }, origin: 'tool' });

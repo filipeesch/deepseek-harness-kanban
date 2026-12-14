@@ -113,4 +113,14 @@ describe('revision log', () => {
     expect(textAtRevision(decoded, revisionOf(decoded, 0))).toBe(EDITED);
     expect(decoded.baseline?.kind).toBe('created');
   });
+
+  it('restores the session identity of a legacy agent revision actor', () => {
+    const encoded = encodeRevisionLog(logWith(BASE, EDITED));
+    const legacy = {
+      ...encoded,
+      commits: encoded.commits.map(commit => ({ ...commit, actor: { kind: 'agent' } })),
+    };
+    expect(decodeRevisionLog(legacy)?.commits[0]?.actor).toEqual({ kind: 'agent', sessionId: 'unknown' });
+    expect(revisionLogSchema.parse(legacy).commits[0]?.actor).toEqual({ kind: 'agent', sessionId: 'unknown' });
+  });
 });
