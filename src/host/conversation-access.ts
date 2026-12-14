@@ -1,5 +1,5 @@
 import {
-  resolveHubSkillScope,
+  classifyHubSkillLineage,
   type HubSkillHubFacts,
   type HubSkillLineageFacts,
   type HubSkillWorkspaceFacts,
@@ -19,45 +19,52 @@ export interface ConversationAccessPorts {
   readonly hubs: () => readonly HubSkillHubFacts[];
 }
 
-/** One conversation the caller is verified to reach. */
-export interface AuthorizedConversation {
+/** One card conversation the caller is verified to reach. */
+export interface AuthorizedTaskConversation {
   readonly hubId: string;
   readonly taskId: string;
 }
 
 /**
- * The verified Hub of the actual calling conversation: a card conversation owns the
- * card's Hub, and an ordinary chat owns the one Hub whose projects recorded its
- * native workspace. An unverifiable lineage, an ambiguous workspace, or an absent
- * answer fails closed instead of guessing.
+ * One conversation a caller is verified to reach for a passive read.
+ * A card target names its Hub and task; a root standalone target carries only its kind.
  */
-export interface CallerHubScope {
-  readonly hubId: string;
-  /**
-   * How the Hub was proven: card ownership, an explicit delegated lineage, or the
-   * caller's own native workspace. Only `workspace` is standalone provenance.
-   */
-  readonly via: 'card' | 'lineage' | 'workspace';
-}
+export type AuthorizedConversation =
+  | { readonly kind: 'card'; readonly hubId: string; readonly taskId: string }
+  | { readonly kind: 'standalone' };
 
-/** The verified Hub of the actual calling conversation, with the evidence that named it. */
-export async function callerScope(ports: ConversationAccessPorts, sessionId: string): Promise<CallerHubScope | undefined> {
-  const scope = await resolveHubSkillScope({
+/** The verified calling role in a passive read. */
+type CallerKind =
+  | { readonly kind: 'card'; readonly hubId: string }
+  | { readonly kind: 'standalone' };
+
+/**
+ * Classify the actual calling conversation from its verified lineage: a card
+ * conversation or its verified delegated descendant is Hub-bound, while a
+ * lineage that is not card-owned is standalone. Anything unverifiable is refused.
+ */
+async function callerKind(ports: ConversationAccessPorts, sessionId: string): Promise<CallerKind | undefined> {
+  const proof = await classifyHubSkillLineage({
     locator: { bySession: id => ports.bySession(id) },
     lineage: id => ports.lineage(id),
     workspaces: () => ports.workspaces(),
     hubs: () => ports.hubs(),
   }, sessionId);
-  return scope === undefined ? undefined : { hubId: scope.hubId, via: scope.via };
+  if (proof.kind === 'card') return { kind: 'card', hubId: proof.hubId };
+  if (proof.kind === 'ordinary') return { kind: 'standalone' };
+  return undefined;
 }
 
 /**
- * Authorize one passive transcript read of a card conversation.
+ * Authorize one passive transcript read.
  *
- * The caller must be the card conversation itself, a verified descendant of one, or a
- * standalone conversation whose workspace resolves to exactly one Hub. The target must
- * be a card conversation of that same Hub. Knowing either session ID grants nothing,
- * and an unknown target answers exactly like an unauthorized one.
+ * A card conversation, or its verified delegated descendant, reads only card
+ * conversations of its own Hub. A caller whose verified lineage is not card-owned
+ * (a standalone chat, or its delegated descendant) reads any card conversation of
+ * any Hub and any other root standalone conversation, with no workspace or Hub
+ * requirement. A delegated subagent of a card, a subagent chat, an unreadable
+ * header, and an unknown target are refused before any history is read; an
+ * unknown target answers exactly like an unauthorized one.
  */
 export async function authorizeTranscript(
   ports: ConversationAccessPorts,
@@ -65,11 +72,21 @@ export async function authorizeTranscript(
   targetSessionId: string,
 ): Promise<AuthorizedConversation | undefined> {
   if (callerSessionId.length === 0 || targetSessionId.length === 0) return undefined;
-  const target = ports.bySession(targetSessionId);
-  if (target === undefined) return undefined;
-  const scope = await callerScope(ports, callerSessionId);
-  if (scope === undefined || scope.hubId !== target.hubId) return undefined;
-  return { hubId: target.hubId, taskId: target.taskId };
+  try {
+    const caller = await callerKind(ports, callerSessionId);
+    if (caller === undefined) return undefined;
+    const target = ports.bySession(targetSessionId);
+    if (target !== undefined) {
+      if (caller.kind === 'card' && caller.hubId !== target.hubId) return undefined;
+      return { kind: 'card', hubId: target.hubId, taskId: target.taskId };
+    }
+    if (caller.kind === 'card') return undefined;
+    const facts = await ports.lineage(targetSessionId);
+    if (facts === undefined || facts.origin === 'subagent') return undefined;
+    return { kind: 'standalone' };
+  } catch {
+    return undefined;
+  }
 }
 
 /** Check the mutable part of a standalone grant from facts read at admission.
@@ -80,7 +97,7 @@ export function standaloneAffiliation(
   workspaces: readonly HubSkillWorkspaceFacts[],
   callerSessionId: string,
   targetTaskId: string,
-): AuthorizedConversation | undefined {
+): AuthorizedTaskConversation | undefined {
   const own = workspaces.filter(workspace => workspace.sessionIds.includes(callerSessionId));
   if (own.length !== 1 || ports.bySession(callerSessionId) !== undefined) return undefined;
   const target = ports.byTask?.(targetTaskId);
@@ -101,7 +118,7 @@ export async function authorizeStandaloneSend(
   ports: ConversationAccessPorts,
   callerSessionId: string,
   targetTaskId: string,
-): Promise<AuthorizedConversation | undefined> {
+): Promise<AuthorizedTaskConversation | undefined> {
   if (callerSessionId.length === 0 || targetTaskId.length === 0) return undefined;
   // Workspace attachment is independent of origin: even an attached subagent is
   // not a standalone chat. Verify the actual caller, never an ancestor's scope.
