@@ -9,7 +9,7 @@ import { PROJECT_KEY_PATTERN } from './project-key.js';
 import { transitionRule as normalizeTransitionRule } from './transition-rule.js';
 import { isAbsolutePath, isDomainId } from './validation.js';
 import { AUTO_MODE_PAUSE_REASONS, TASK_ATTACHMENT_ORIGINS, WORKTREE_POLICIES } from '../shared/types.js';
-import { COORDINATION_PLAN_STATES, COORDINATION_RELEASE_OUTCOMES } from '../shared/coordination.js';
+import { COORDINATION_LIMITS, COORDINATION_PLAN_STATES, COORDINATION_RELEASE_OUTCOMES } from '../shared/coordination.js';
 import type { CoordinationState } from '../shared/coordination.js';
 import { ANCHOR_POINTS_PER_SIDE, CONNECTION_OFFSET_LIMIT } from './connection-anchor.js';
 import { taskHistorySchema } from './task-history/entry.js';
@@ -67,15 +67,15 @@ export const coordinationStageRef = z.strictObject({ columnId: id, stageIdentity
 /** One card-and-stage milestone a gate requires. */
 export const coordinationPrerequisite = z.strictObject({ id, taskId: id, stage: coordinationStageRef });
 /** One gate: the guarded card, its destination stage, its milestones, and its paragraph. */
-export const coordinationGate = z.strictObject({ id, taskId: id, stage: coordinationStageRef, prerequisites: z.array(coordinationPrerequisite), unlockContext: nonempty });
+export const coordinationGate = z.strictObject({ id, taskId: id, stage: coordinationStageRef, prerequisites: z.array(coordinationPrerequisite), unlockContext: nonempty, autoStart: z.boolean().optional() });
 /** The immutable rules of one activated revision. */
-export const coordinationPlanSnapshot = z.strictObject({ revision, activatedAt: timestamp, members: z.array(id), gates: z.array(coordinationGate) });
+export const coordinationPlanSnapshot = z.strictObject({ revision, activatedAt: timestamp, members: z.array(id), gates: z.array(coordinationGate), maxInProgress: z.number().int().min(COORDINATION_LIMITS.minInProgress).max(COORDINATION_LIMITS.maxInProgress).optional() });
 /** One authored Coordination Plan. */
-export const coordinationPlan = z.strictObject({ id, ownerTaskId: id, boardId: id, projectId: id, state: z.enum(COORDINATION_PLAN_STATES), revision, members: z.array(id), gates: z.array(coordinationGate), lastActive: coordinationPlanSnapshot.optional(), createdAt: timestamp, updatedAt: timestamp });
+export const coordinationPlan = z.strictObject({ id, ownerTaskId: id, boardId: id, projectId: id, state: z.enum(COORDINATION_PLAN_STATES), revision, maxInProgress: z.number().int().min(COORDINATION_LIMITS.minInProgress).max(COORDINATION_LIMITS.maxInProgress).optional(), members: z.array(id), gates: z.array(coordinationGate), lastActive: coordinationPlanSnapshot.optional(), createdAt: timestamp, updatedAt: timestamp });
 /** One proven stage entry. */
 export const coordinationEntry = z.strictObject({ entryId: id, taskId: id, columnId: id, stageIdentity: id, enteredAt: timestamp, at: timestamp });
 /** One committed release and its separately readable delivery outcome. */
-export const coordinationRelease = z.strictObject({ id, planId: id, gateId: id, planRevision: revision, taskId: id, columnId: id, stageIdentity: id, entryId: id.optional(), requestId: nonempty.optional(), paragraph: nonempty, outcome: z.enum(COORDINATION_RELEASE_OUTCOMES), at: timestamp, deliveredAt: timestamp.optional(), sessionId: id.optional() });
+export const coordinationRelease = z.strictObject({ id, planId: id, gateId: id, planRevision: revision, taskId: id, columnId: id, stageIdentity: id, entryId: id.optional(), requestId: nonempty.optional(), paragraph: nonempty, outcome: z.enum(COORDINATION_RELEASE_OUTCOMES), origin: z.enum(['auto-start']).optional(), at: timestamp, deliveredAt: timestamp.optional(), sessionId: id.optional() });
 /** One retired link kept inertly; its type is free text because older releases wrote it. */
 export const legacyCoordinationLink = z.strictObject({ id, type: nonempty, from: id, to: id });
 /** The Hub-local coordination aggregate; absent on a Hub stored before the capability existed. */
@@ -86,7 +86,7 @@ export { coordinationHold } from './coordination-hold.js';
 export const pendingTransition = z.strictObject({
   id, fromColumnId: id, columnId: id, mode: z.enum(['move', 'run']), sessionId: id.optional(), text: z.string().optional(), beforeTaskId: id.nullable().optional(),
   worktreeRequest: createWorktree.optional(), transitionOverride: z.boolean().optional(), exceptionUnfinalized: id.optional(), decision: z.strictObject({ optionId: id, note: z.string().min(1).max(DECISION_LIMITS.noteLength).optional(), destinationIdentity: id }).optional(), status: z.enum(['waiting', 'sending', 'failed']), error: problem.optional(),
-  origin: z.enum(['auto', 'agent']).optional(), reason: nonempty.optional(), parameters: parameterValuesSchema.optional(), coordination: coordinationHold.optional(), sourceEntryId: id.optional(), destinationStageIdentity: id.optional(),
+  origin: z.enum(['auto', 'agent']).optional(), reason: nonempty.optional(), parameters: parameterValuesSchema.optional(), coordination: coordinationHold.optional(), coordinationAutoStart: z.boolean().optional(), sourceEntryId: id.optional(), destinationStageIdentity: id.optional(),
 }).superRefine((value, context) => {
   // An agent-declared advance exists to carry its reason to the destination stage
   // and to the manual retry; a record without one would promise a justification it

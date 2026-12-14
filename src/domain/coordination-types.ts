@@ -1,4 +1,7 @@
 import type {
+  CoordinationAutoStartGateState,
+  CoordinationAutoStartSkipReason,
+  CoordinationAutoStartSlots,
   CoordinationGate,
   CoordinationHold,
   CoordinationPlan,
@@ -39,6 +42,52 @@ export type CoordinationDecision =
     readonly gate: CoordinationGate;
   };
 
+/** One satisfied automatic-start gate that may start now. */
+export interface CoordinationAutoStartCandidate {
+  readonly planId: string;
+  readonly planRevision: number;
+  readonly gateId: string;
+  readonly taskId: string;
+  readonly destinationStageId: string;
+  readonly destinationStageIdentity: string;
+  readonly paragraph: string;
+  /** FIFO key: when the last prerequisite was proven, or the activation time for an empty gate. */
+  readonly provenAt: string;
+  readonly memberOrder: number;
+}
+
+/** One satisfied automatic-start gate that cannot start right now. */
+export interface CoordinationAutoStartSkip {
+  readonly planId: string;
+  readonly planRevision: number;
+  readonly gateId: string;
+  readonly taskId: string;
+  readonly destinationStageId: string;
+  readonly destinationStageIdentity: string;
+  readonly reason: CoordinationAutoStartSkipReason;
+  readonly provenAt: string;
+  readonly memberOrder: number;
+}
+
+/** The automatic-start computation of one active plan. */
+export interface CoordinationAutoStartPlan {
+  readonly planId: string;
+  readonly planRevision: number;
+  readonly inProgress: number;
+  readonly limit: number;
+  readonly slots: CoordinationAutoStartSlots;
+  readonly candidates: readonly CoordinationAutoStartCandidate[];
+  readonly skipped: readonly CoordinationAutoStartSkip[];
+}
+
+/** The whole-Hub automatic-start computation: per-plan detail plus flat views. */
+export interface CoordinationAutoStartAnalysis {
+  readonly plans: readonly CoordinationAutoStartPlan[];
+  readonly candidates: readonly CoordinationAutoStartCandidate[];
+  readonly skipped: readonly CoordinationAutoStartSkip[];
+  readonly slots: Readonly<Record<string, CoordinationAutoStartSlots>>;
+}
+
 /** One milestone as a card read reports it. */
 export interface CoordinationMilestoneView {
   readonly prerequisiteId: string;
@@ -61,6 +110,9 @@ export interface CoordinationGateView {
   readonly paragraph: string;
   readonly milestones: readonly CoordinationMilestoneView[];
   readonly held: boolean;
+  readonly autoStart?: boolean;
+  readonly autoStartState?: CoordinationAutoStartGateState;
+  readonly autoStartReason?: CoordinationAutoStartSkipReason;
   readonly issues: readonly string[];
   readonly releases: readonly CoordinationRelease[];
 }
@@ -78,5 +130,6 @@ export interface CoordinationPlanView {
   readonly members: readonly string[];
   readonly held: number;
   readonly issues: number;
+  readonly slots?: CoordinationAutoStartSlots;
   readonly findings: readonly CoordinationFinding[];
 }

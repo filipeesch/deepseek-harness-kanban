@@ -24,7 +24,22 @@ export const COORDINATION_LIMITS = {
   gateReasonLength: 200,
   releasesPerPlan: 100,
   entryFactsPerHub: 20_000,
+  minInProgress: 1,
+  maxInProgress: 20,
+  defaultMaxInProgress: 6,
 } as const;
+
+/** Why a satisfied automatic-start gate is not starting right now. */
+export type CoordinationAutoStartSkipReason = 'not-startable' | 'busy' | 'no-slot' | 'invalid';
+
+/** One read-only automatic-start state a gate reports. */
+export type CoordinationAutoStartGateState = 'ready-waiting' | 'auto-started';
+
+/** The in-progress members a plan counts against its automatic-start limit. */
+export interface CoordinationAutoStartSlots {
+  readonly used: number;
+  readonly limit: number;
+}
 
 /**
  * One stage as a plan names it: the authored identifier for reading, and the
@@ -55,6 +70,8 @@ export interface CoordinationGate {
   readonly prerequisites: readonly CoordinationPrerequisite[];
   /** The paragraph injected into the destination entry; never executed, only delivered. */
   readonly unlockContext: string;
+  /** Opt-in host automatic start when the plan is active and every milestone is proven. */
+  readonly autoStart?: boolean;
 }
 
 /** The immutable rules of one activated revision. */
@@ -63,6 +80,8 @@ export interface CoordinationPlanSnapshot {
   readonly activatedAt: string;
   readonly members: readonly string[];
   readonly gates: readonly CoordinationGate[];
+  /** The frozen maximum members in progress; absent means the effective default. */
+  readonly maxInProgress?: number;
 }
 
 /**
@@ -81,6 +100,8 @@ export interface CoordinationPlan {
   state: CoordinationPlanState;
   /** The authored revision, increasing with every accepted patch and activation. */
   revision: number;
+  /** Maximum members in progress for automatic starts; absent means the effective default. */
+  maxInProgress?: number;
   members: string[];
   gates: CoordinationGate[];
   /** The immutable rules of the last activation; absent until the first Start. */
@@ -119,6 +140,8 @@ export interface CoordinationRelease {
   readonly requestId?: string;
   readonly paragraph: string;
   outcome: CoordinationReleaseOutcome;
+  /** Present when the entry was admitted by an automatic start. */
+  readonly origin?: 'auto-start';
   readonly at: string;
   deliveredAt?: string;
   /** The conversation whose first step carried the paragraph, once known. */
@@ -160,11 +183,13 @@ export interface CoordinationGateInput {
   readonly columnId: string;
   readonly prerequisites?: ReadonlyArray<{ readonly taskId: string; readonly columnId: string }>;
   readonly unlockContext: string;
+  readonly autoStart?: boolean;
 }
 
 /** The members and gates one patch changes atomically. */
 export interface CoordinationPlanPatch {
   readonly expectedRevision: number;
+  readonly maxInProgress?: number;
   readonly addMembers?: readonly string[];
   readonly removeMembers?: readonly string[];
   readonly upsertGates?: readonly CoordinationGateInput[];
@@ -214,6 +239,12 @@ export interface CoordinationBoardGateView {
   readonly held: boolean;
   /** Why the retained request waits, for a held gate; absent on a future rule. */
   readonly holdReason?: string;
+  /** The gate opted into automatic start. */
+  readonly autoStart?: boolean;
+  /** The read-only automatic-start state, when the effective plan is active and has the opt-in. */
+  readonly autoStartState?: CoordinationAutoStartGateState;
+  /** Why an automatic-start gate is not starting now. */
+  readonly autoStartReason?: CoordinationAutoStartSkipReason;
   readonly milestones: readonly CoordinationBoardMilestoneView[];
   readonly issues: readonly string[];
   /** The full paragraph; the overview index never renders it, the member detail does. */
@@ -283,6 +314,8 @@ export interface CoordinationBoardPlanView {
   readonly held: number;
   readonly issues: number;
   readonly holds: readonly CoordinationBoardHeldView[];
+  /** The plan's in-progress slots: members in progress out of the effective limit. */
+  readonly slots?: CoordinationAutoStartSlots;
   readonly findings: ReadonlyArray<{ readonly code: string; readonly message: string; readonly gateId?: string }>;
 }
 
@@ -301,6 +334,7 @@ export interface CoordinationReleaseView {
   readonly planRevision: number;
   readonly paragraph: string;
   readonly outcome: CoordinationReleaseOutcome;
+  readonly origin?: 'auto-start';
   readonly at: string;
   readonly deliveredAt?: string;
   readonly sessionId?: string;
@@ -324,6 +358,9 @@ export interface CoordinationTaskGateDetail {
   readonly destinationStageName?: string;
   readonly paragraph: string;
   readonly held: boolean;
+  readonly autoStart?: boolean;
+  readonly autoStartState?: CoordinationAutoStartGateState;
+  readonly autoStartReason?: CoordinationAutoStartSkipReason;
   readonly issues: readonly string[];
   readonly milestones: readonly CoordinationBoardMilestoneView[];
   readonly releases: readonly CoordinationReleaseView[];

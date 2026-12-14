@@ -14,6 +14,8 @@ import type {
 } from '../shared/coordination.js';
 import {
   achievableEntryFacts,
+  autoStartCandidates,
+  coordinationPlanSlots,
   effectiveCoordinationRules,
   gateFindings,
   reachedCoordinationStage,
@@ -22,6 +24,17 @@ import {
   structuralFindings,
   validateCoordinationPlan,
 } from './coordination-plan.js';
+import type { CoordinationAutoStartGateState, CoordinationAutoStartSkipReason } from '../shared/coordination.js';
+
+/** The read-only automatic-start state and skip reason per plan-and-gate key. */
+function autoStartGateInfo(hub: HubState): Map<string, { state?: CoordinationAutoStartGateState; reason?: CoordinationAutoStartSkipReason }> {
+  const info = new Map<string, { state?: CoordinationAutoStartGateState; reason?: CoordinationAutoStartSkipReason }>();
+  for (const plan of autoStartCandidates(hub).plans) {
+    for (const candidate of plan.candidates) info.set(plan.planId + '\u0000' + candidate.gateId, { state: 'ready-waiting' });
+    for (const skipped of plan.skipped) info.set(plan.planId + '\u0000' + skipped.gateId, { state: 'ready-waiting', reason: skipped.reason });
+  }
+  return info;
+}
 
 /** The gates a plan displays: its authored rules for a draft, its effective rules otherwise. */
 function displayedGates(plan: CoordinationPlan): readonly CoordinationGate[] {
@@ -103,10 +116,13 @@ function authoredGateFacts(plan: CoordinationPlan, gate: CoordinationGate): { au
   };
 }
 
-function gateView(hub: HubState, plan: CoordinationPlan, gate: CoordinationGate, achievable: ReadonlySet<string>, holds: ReadonlyMap<string, ActualHold>): CoordinationBoardGateView {
+function gateView(hub: HubState, plan: CoordinationPlan, gate: CoordinationGate, achievable: ReadonlySet<string>, holds: ReadonlyMap<string, ActualHold>, autoStart: ReadonlyMap<string, { state?: CoordinationAutoStartGateState; reason?: CoordinationAutoStartSkipReason }>): CoordinationBoardGateView {
   const board = cardBoard(hub, gate.taskId);
   const destination = board === undefined ? undefined : resolveCoordinationStage(board, gate.stage);
   const task = hub.tasks.find(value => value.id === gate.taskId);
+  const releases = releasesOfTask(hub, gate.taskId).filter(release => release.gateId === gate.id).map(releaseView);
+  const info = autoStart.get(plan.id + '\u0000' + gate.id);
+  const autoStarted = releases.some(release => release.origin === 'auto-start');
   return {
     planId: plan.id,
     gateId: gate.id,
@@ -119,17 +135,21 @@ function gateView(hub: HubState, plan: CoordinationPlan, gate: CoordinationGate,
     ...(destination === undefined ? {} : { destinationStageName: destination.name }),
     held: holds.get(gate.taskId)?.gateId === gate.id,
     ...(holds.get(gate.taskId)?.gateId === gate.id ? { holdReason: holdReason(hub, gate, plan, achievable) } : {}),
+    ...(gate.autoStart === true ? { autoStart: true } : {}),
+    ...(autoStarted ? { autoStartState: 'auto-started' as const } : info?.state === undefined ? {} : { autoStartState: info.state }),
+    ...(info?.reason === undefined ? {} : { autoStartReason: info.reason }),
     milestones: milestoneViews(hub, gate, achievable),
     issues: gateFindings(hub, gate).map(finding => finding.message),
     paragraph: gate.unlockContext,
-    releases: releasesOfTask(hub, gate.taskId).filter(release => release.gateId === gate.id).map(releaseView),
+    releases,
   };
 }
 
-function releaseView(release: { id: string; planRevision: number; paragraph: string; outcome: string; at: string; deliveredAt?: string; sessionId?: string }) {
+function releaseView(release: { id: string; planRevision: number; paragraph: string; outcome: string; origin?: 'auto-start'; at: string; deliveredAt?: string; sessionId?: string }) {
   return {
     id: release.id, planRevision: release.planRevision, paragraph: release.paragraph,
-    outcome: release.outcome as 'pending' | 'confirmed' | 'unconfirmed' | 'no-turn', at: release.at,
+    outcome: release.outcome as 'pending' | 'confirmed' | 'unconfirmed' | 'no-turn',
+    ...(release.origin === undefined ? {} : { origin: release.origin }), at: release.at,
     ...(release.deliveredAt === undefined ? {} : { deliveredAt: release.deliveredAt }),
     ...(release.sessionId === undefined ? {} : { sessionId: release.sessionId }),
   };
@@ -217,7 +237,9 @@ function planSummary(hub: HubState, plan: CoordinationPlan, achievable: Readonly
     state: plan.state, revision: plan.revision,
     ...(plan.lastActive === undefined ? {} : { activeRevision: plan.lastActive.revision }),
     members: plan.members.length, memberIds: [...plan.members], memberViews: memberViews(hub, plan, gates, holds),
-    held: held.length, issues: findings.length, holds: held, findings,
+    held: held.length, issues: findings.length, holds: held,
+    slots: coordinationPlanSlots(hub, plan),
+    findings,
   };
 }
 
@@ -231,11 +253,12 @@ export function boardCoordinationView(hub: Pick<HubState, 'coordination' | 'task
     return plan.gates.some(gate => state.tasks.find(task => task.id === gate.taskId)?.boardId === board.id);
   });
   const holdsByPlan = new Map(plans.map(plan => [plan.id, actualHolds(state, plan)]));
+  const autoStart = autoStartGateInfo(state);
   const gatesByTask: Record<string, CoordinationBoardGateView[]> = {};
   for (const plan of plans) {
     for (const gate of displayedGates(plan)) {
       if (state.tasks.find(task => task.id === gate.taskId)?.boardId !== board.id) continue;
-      (gatesByTask[gate.taskId] ??= []).push(gateView(state, plan, gate, achievable, holdsByPlan.get(plan.id)!));
+      (gatesByTask[gate.taskId] ??= []).push(gateView(state, plan, gate, achievable, holdsByPlan.get(plan.id)!, autoStart));
     }
   }
   const releasesByTask: Record<string, ReturnType<typeof releaseView>[]> = {};
@@ -255,6 +278,7 @@ export function boardCoordinationView(hub: Pick<HubState, 'coordination' | 'task
 export function taskCoordinationDetail(hub: HubState, board: Board, taskId: string): CoordinationTaskDetailView {
   const gates: CoordinationTaskGateDetail[] = [];
   const achievable = achievableEntryFacts(hub);
+  const autoStart = autoStartGateInfo(hub);
   for (const plan of hub.coordination?.plans ?? []) {
     const rules = effectiveCoordinationRules(plan);
     const shown = plan.state === 'draft' ? plan.gates : rules?.gates ?? [];
@@ -266,6 +290,9 @@ export function taskCoordinationDetail(hub: HubState, board: Board, taskId: stri
       const issues = gateFindings(hub, gate).map(finding => finding.message);
       const authoredFacts = authoredGateFacts(plan, gate);
       const card = hub.tasks.find(value => value.id === taskId);
+      const releases = releasesOfTask(hub, taskId).filter(release => release.gateId === gate.id).map(releaseView);
+      const info = autoStart.get(plan.id + '\u0000' + gate.id);
+      const autoStarted = releases.some(release => release.origin === 'auto-start');
       gates.push({
         planId: plan.id, gateId: gate.id, planState: plan.state,
         planRevision: rules?.revision ?? plan.revision,
@@ -276,8 +303,11 @@ export function taskCoordinationDetail(hub: HubState, board: Board, taskId: stri
         ...(destination === undefined ? {} : { destinationStageName: destination.name }),
         paragraph: gate.unlockContext,
         held: holds.get(taskId)?.gateId === gate.id,
+        ...(gate.autoStart === true ? { autoStart: true } : {}),
+        ...(autoStarted ? { autoStartState: 'auto-started' as const } : info?.state === undefined ? {} : { autoStartState: info.state }),
+        ...(info?.reason === undefined ? {} : { autoStartReason: info.reason }),
         issues, milestones: milestoneViews(hub, gate, achievable),
-        releases: releasesOfTask(hub, taskId).filter(release => release.gateId === gate.id).map(releaseView),
+        releases,
       });
     }
   }
@@ -295,6 +325,7 @@ export function planCoordinationDetail(hub: HubState, plan: CoordinationPlan): C
   const achievable = achievableEntryFacts(hub);
   const holds = actualHolds(hub, plan);
   const summary = planSummary(hub, plan, achievable, holds);
+  const autoStart = autoStartGateInfo(hub);
   const gates = displayedGates(plan);
   const membersDetail = plan.members.map(taskId => {
     const task = hub.tasks.find(value => value.id === taskId);
@@ -305,7 +336,7 @@ export function planCoordinationDetail(hub: HubState, plan: CoordinationPlan): C
       ...(task === undefined ? {} : { title: task.title }),
       ...(board === undefined ? {} : { boardName: board.name }),
       ...(stage === undefined ? {} : { stageName: stage.name }),
-      gates: gates.filter(gate => gate.taskId === taskId).map(gate => gateView(hub, plan, gate, achievable, holds)),
+      gates: gates.filter(gate => gate.taskId === taskId).map(gate => gateView(hub, plan, gate, achievable, holds, autoStart)),
     };
   });
   return { ...summary, membersDetail };

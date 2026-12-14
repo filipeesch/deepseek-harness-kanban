@@ -134,6 +134,7 @@ function CoordinationPlanContent({ task, state, viewState, onOpenTask, currentBo
     </div>
     <p className="kb-coordination-meta">{[overview.revisionLabel, overview.activeRevisionLabel].filter(value => value !== undefined).join(' · ')}</p>
     <p className="kb-coordination-meta">{overview.summary}</p>
+    {overview.slotsLabel !== undefined && <p className="kb-coordination-meta" data-slots={overview.slots?.used + '/' + overview.slots?.limit}>{overview.slotsLabel}</p>}
     <SegmentedControl label="Plan overview cards" options={options} value={view} onChange={next => setFilter(next)} />
     {rows.length === 0
       ? <p className="kb-hint" role="status">{empty}</p>
@@ -144,8 +145,10 @@ function CoordinationPlanContent({ task, state, viewState, onOpenTask, currentBo
             : <button type="button" className="kb-coordination-row-title is-navigable" data-coordination-row-focus={row.key} onClick={() => { recordRow(row); openCard(onOpenTask, row.taskId!, row.boardId); }} onFocus={() => recordRow(row)}>{row.title}</button>}
           <span className="kb-coordination-row-route">{[row.origin, row.destination].filter(value => value !== undefined).join(' → ')}</span>
           {row.kindLabel !== undefined && row.kind !== undefined && <span className="kb-coordination-row-kind" data-kind={row.kind}>{row.kindLabel}</span>}
+          {row.autoStartLabel !== undefined && <span className="kb-coordination-auto-state" data-state={row.autoStartState}>{row.autoStartLabel}</span>}
           {row.boardName !== undefined && <span className="kb-coordination-board">{row.boardName}</span>}
           {row.reason !== undefined && <span className="kb-coordination-row-reason">{row.reason}</span>}
+          {row.autoStartReasonLabel !== undefined && <span className="kb-coordination-auto-reason">{row.autoStartReasonLabel}</span>}
         </li>)}
       </ul>}
     {view === 'all' && overview.rows.all.length !== overview.counts.all
@@ -203,6 +206,7 @@ function ReleaseList({ rows, empty, showGate = false }: { rows: readonly Coordin
       {showGate && <span className="kb-coordination-release-gate">{release.gateLabel}</span>}
       <span className="kb-coordination-release-revision">{release.revisionLabel}</span>
       <span className="kb-coordination-release-outcome">{release.outcomeLabel}</span>
+      {release.originLabel !== undefined && <span className="kb-coordination-release-origin" data-origin={release.origin}>{release.originLabel}</span>}
       <time className="kb-coordination-release-time" dateTime={release.moment}>{formatMoment(release.moment)}</time>
       <p className="kb-coordination-release-paragraph">{release.paragraph}</p>
     </li>)}
@@ -217,6 +221,7 @@ function GateSection({ gate, onOpenTask }: { gate: CoordinationGateDetail; onOpe
       <span className="kb-coordination-state" data-state={gate.state}>{gate.stateLabel}</span>
     </div>
     <p className="kb-coordination-meta">{gate.route} · {gate.revisionLabel}</p>
+    {gate.autoStartReasonLabel !== undefined && <p className="kb-coordination-row-reason" data-auto-start-reason={gate.autoStartReason}>{gate.autoStartReasonLabel}</p>}
     {gate.holdReason !== undefined && <p className="kb-coordination-row-reason">{gate.holdReason}</p>}
     {gate.issues.length > 0 && <ul className="kb-coordination-issues" aria-label="Gate issues">
       {gate.issues.map((issue, index) => <li key={index}>{issue}</li>)}
