@@ -119,7 +119,15 @@ export function fakeApi(initial: TestSnapshot = fixture(), options: FakeApiOptio
       case 'task.move': if (current) { const hub = value.state.hubs.find(item => item.tasks.some(task => task.id === current.id)); const board = hub?.boards.find(item => item.id === current.boardId); if (hub && board) applyMove({ schemaVersion: 2, revision: hub.revision, workflowYaml: board.workflowYaml, workflow: board.workflow, projects: hub.projects, tasks: hub.tasks, notes: hub.notes }, input.taskId, input.columnId, input.beforeTaskId, nextEnteredAt); } break;
       case 'task.runInstruction': if (current) { const hub = value.state.hubs.find(item => item.tasks.some(task => task.id === current.id)); const board = hub?.boards.find(item => item.id === current.boardId); if (hub && board) { const result = applyRunInstruction({ schemaVersion: 2, revision: hub.revision, workflowYaml: board.workflowYaml, workflow: board.workflow, projects: hub.projects, tasks: hub.tasks, notes: hub.notes }, input); if (!result.ok) throw { code: result.code, message: result.message }; } } break;
       case 'task.autoMode': if (current) { if (input.enabled) current.autoMode = { enabled: true }; else delete current.autoMode; } break;
-      case 'conversation.create': if (current) { const id = 's' + next++; current.sessionIds.push(id); receipt = { kind: 'conversation', id, ...(options.conversationModel === undefined ? {} : { model: structuredClone(options.conversationModel) }), ...(options.conversationPreset === undefined ? {} : { preset: structuredClone(options.conversationPreset) }) }; } break;
+      case 'conversation.create': if (current) {
+        const id = 's' + next++;
+        current.sessionIds.push(id);
+        const hub = value.state.hubs.find(item => item.tasks.some(task => task.id === current.id));
+        const board = hub?.boards.find(item => item.id === current.boardId);
+        const agent = input.columnId === undefined ? undefined : board?.workflow.columns.find(column => column.id === input.columnId)?.agent;
+        if (agent !== undefined) current.sessionRoles = { ...(current.sessionRoles ?? {}), [id]: { agent } };
+        receipt = { kind: 'conversation', id, ...(options.conversationModel === undefined ? {} : { model: structuredClone(options.conversationModel) }), ...(options.conversationPreset === undefined ? {} : { preset: structuredClone(options.conversationPreset) }) };
+      } break;
       case 'conversation.close': current?.closedSessionIds.push(input.sessionId); break;
       case 'conversation.reopen': if (current) current.closedSessionIds = current.closedSessionIds.filter(id => id !== input.sessionId); break;
       case 'task.delete': value.state.tasks = value.state.tasks.filter(item => item.id !== input.taskId); value.state.notes = value.state.notes.filter(note => note.taskId !== input.taskId); break;

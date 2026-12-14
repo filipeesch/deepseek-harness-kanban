@@ -157,6 +157,31 @@ describe('held message batch admission', () => {
     expect(agentOutput.map(message => (message.source as { requestId?: string }).requestId)).toEqual(['stage-instruction:task:entry', agent.id]);
   });
 
+  it('releases a message held for an agent stage into the agent conversation and never into main', async () => {
+    const message = held('held:sender:design', { agent: 'designer' });
+    const f = fixture(task({ heldMessages: [message], sessionIds: ['s1', 's2'], sessionRoles: { s2: { agent: 'designer' } } }));
+    // The main conversation receives only the instruction: the handoff belongs to the agent's.
+    expect(f.kindsOf(await f.step('s1', [instruction()]))).toEqual(['stage-instruction']);
+    f.task.heldMessages = [message];
+    await f.prepare('s2');
+    const output = f.messagesOf(await f.step('s2', [instruction()]));
+    expect(output.map(value => (value.source as { requestId?: string }).requestId)).toEqual(['stage-instruction:task:entry', message.id]);
+    // The identity leaves the queue exactly once, after its own record is durable.
+    f.instructionReceipt('s2');
+    f.receipt('s2', output[1]!);
+    await vi.waitFor(() => expect(f.release).toHaveBeenCalledWith('task', [message.id]));
+    expect(f.release.mock.calls.flatMap(call => call[1])).toEqual([message.id]);
+  });
+
+  it('routes a message already held with no agent to the main conversation', async () => {
+    const message = held('held:sender:main');
+    const f = fixture(task({ heldMessages: [message], sessionIds: ['s1', 's2'], sessionRoles: { s2: { agent: 'designer' } } }));
+    expect(f.kindsOf(await f.step('s2', [instruction()]))).toEqual(['stage-instruction']);
+    f.task.heldMessages = [message];
+    await f.prepare('s1');
+    expect(f.kindsOf(await f.step('s1', [instruction()]))).toEqual(['stage-instruction', 'task-message']);
+  });
+
   it('fails preparation before any wake when the history cannot be read', async () => {
     const message = held('held:sender:1');
     let fail = true;

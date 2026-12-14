@@ -59,6 +59,12 @@ describe('send_task_message tool', () => {
     expect(definition.description).toContain('reply');
     expect(schema.properties.message).toMatchObject({ description: expect.stringContaining('stage instruction') });
     expect(definition.description).toContain('transition outcome');
+    expect(definition.description).toContain('its current stage owner by default');
+    expect(definition.description).toContain('the main conversation with agent "main"');
+    expect(definition.description).toContain('held for the conversation that will own that stage');
+    expect(schema.properties.task_id).toMatchObject({ description: expect.stringContaining('current stage') });
+    expect(schema.properties.agent).toMatchObject({ description: expect.stringContaining('the reserved \`main\` addresses the main conversation') });
+    expect(schema.properties.agent).toMatchObject({ description: expect.stringContaining("follows the conversation that owns the target's current stage") });
   });
 
   it('requires an owning native conversation', async () => {

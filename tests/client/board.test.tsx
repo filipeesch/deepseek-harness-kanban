@@ -272,7 +272,7 @@ describe('scoped Kanban page', () => {
     await waitFor(() => expect(command).toHaveBeenCalledWith({ type: 'worktree.create', taskId: expect.any(String), mode: 'new', background: true }));
     const card = (await screen.findByRole('button', { name: 'Open task Started task' })).closest('.kb-card') as HTMLElement;
     await waitFor(() => expect(within(card).getByRole('button', { name: 'Cancel automatic Intake instruction' })).toBeTruthy());
-    expect(command).toHaveBeenCalledWith({ type: 'conversation.create', taskId: expect.any(String), ensureFirst: true });
+    expect(command).toHaveBeenCalledWith({ type: 'conversation.create', taskId: expect.any(String), columnId: 'intake' });
   });
 
   it('creates without starting when the start option is disabled', async () => {

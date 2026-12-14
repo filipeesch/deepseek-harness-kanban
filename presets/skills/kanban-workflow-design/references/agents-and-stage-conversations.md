@@ -32,7 +32,7 @@ A stage that names an agent runs its entry instruction in that agent's conversat
 
 An agent preset the host does not offer holds the stage: no conversation is created, the card names the missing preset, and its run action retries once the preset is installed. A missing model falls back to the main agent's model and then to the deployment default, reported on the card and in the conversation. A conversation keeps the preset it started with, so a later edit to that agent's preset applies only to conversations created afterwards.
 
-A specialist that produces something another conversation needs sends it with `send_task_message` and names `deliver_at`, so the host holds the message until the task enters that stage instead of racing the next instruction. Address the main conversation by omitting `task_id` and `agent`.
+A specialist that produces something another conversation needs sends it with `send_task_message` and names `deliver_at`, so the host holds the message until the task enters that stage instead of racing the next instruction. A message that names no agent reaches the conversation that owns the task's current stage, so address the main conversation with `agent: "main"`. Only the conversation that owns the stage acts on it: another conversation keeps answering normally and declares a transition only when the user or the owning conversation explicitly asks.
 
 ## Authoring and migration
 

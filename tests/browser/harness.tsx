@@ -334,7 +334,7 @@ function ProjectEditorScenario() {
 }
 
 function TaskMessageScenario() {
-  const messageText = 'Message from task "Prepare release" (task-1) in Hub "Product Hub" on board "Delivery".\nTo reply, use send_task_message with task_id "task-1", and only when this message asks for a reply or the user asks you to.\n\nPlease reply with the deployment window.';
+  const messageText = 'Message from task "Prepare release" (task-1) in Hub "Product Hub" on board "Delivery".\nTo reply, use send_task_message with task_id "task-1" and agent "main", and only when this message asks for a reply or the user asks you to.\n\nPlease reply with the deployment window.';
   const node = {
     key: 'task-message', kind: TASK_MESSAGE_NODE_KIND, id: 'message-1', target: 'chat', anchorSeq: 1,
     location: { kind: 'unresolved' }, visibility: 'visible', groupTree: 'turn',

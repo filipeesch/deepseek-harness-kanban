@@ -1,4 +1,5 @@
 import type { TaskActivity } from '../domain/task-activity.js';
+import { MAIN_AGENT_ID } from './types.js';
 
 /** One cross-card message prepared for delivery into a target task conversation. */
 export interface TaskMessageDelivery {
@@ -86,11 +87,10 @@ export function buildTaskMessageText(sender: TaskMessageSender, body: string): s
   const from = sender.agent === undefined
     ? 'Message from task "' + sender.taskTitle + '" (' + sender.taskId + ')'
     : 'Message from the ' + (sender.agentName ?? sender.agent) + ' conversation of task "' + sender.taskTitle + '" (' + sender.taskId + ')';
-  // The agent is the reply handle across tasks as well: a reply without it would land
-  // in the main conversation and never reach the conversation that asked.
-  const reply = sender.agent === undefined
-    ? 'To reply, use send_task_message with task_id "' + sender.taskId + '", and only when this message asks for a reply or the user asks you to.'
-    : 'To reply, use send_task_message with task_id "' + sender.taskId + '" and agent "' + sender.agent + '", and only when this message asks for a reply or the user asks you to.';
+  // The agent is the reply handle across tasks as well, and it is always named: a reply
+  // without one would follow the asking task's current stage instead of reaching the
+  // conversation that asked, which is the main one when the sender has no agent.
+  const reply = 'To reply, use send_task_message with task_id "' + sender.taskId + '" and agent "' + (sender.agent ?? MAIN_AGENT_ID) + '", and only when this message asks for a reply or the user asks you to.';
   return [
     from + ' in Hub "' + sender.hubName + '" on board "' + sender.boardName + '".',
     reply,
@@ -110,13 +110,14 @@ export interface SameTaskMessageSender {
 
 /**
  * Model-facing text of a message between conversations of one task: who sent it, how
- * to answer it, then the body. The agent identity is the reply handle.
+ * to answer it, then the body. The agent identity is the reply handle, and the main
+ * conversation is named explicitly so a reply is not captured by the stage owner.
  */
 export function buildSameTaskMessageText(sender: SameTaskMessageSender, body: string): string {
   const who = sender.agent === undefined ? 'the main conversation of this task' : 'the ' + (sender.agentName ?? sender.agent) + ' conversation of this task';
   return [
     'Message from ' + who + (sender.stageName === undefined ? '' : ' during the ' + sender.stageName + ' stage') + '.',
-    ...(sender.agent === undefined ? [] : ['To reply, use send_task_message with agent "' + sender.agent + '", and only when this message asks for a reply or the user asks you to.']),
+    'To reply, use send_task_message with agent "' + (sender.agent ?? MAIN_AGENT_ID) + '", and only when this message asks for a reply or the user asks you to.',
     '',
     body,
   ].join(String.fromCharCode(10));

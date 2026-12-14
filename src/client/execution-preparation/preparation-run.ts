@@ -7,8 +7,8 @@ export interface PreparationRunPorts {
   createWorktree(taskId: string): Promise<void>;
   /** Record the base-project choice. */
   dismissWorktree(taskId: string): Promise<void>;
-  /** Create the task's first conversation and report what it became. */
-  createConversation(taskId: string): Promise<void>;
+  /** Create the conversation that owns the entered stage, and report what it became. */
+  createConversation(taskId: string, columnId: string): Promise<void>;
   /** The newest projection of the task, or undefined when it is gone. */
   task(taskId: string): Task | undefined;
 }
@@ -71,7 +71,9 @@ export class PreparationRunController {
     }
     this.assertOpen();
     this.assertStillApplies(entry);
-    await this.ports.createConversation(entry.taskId);
+    // The entered stage decides the owner: an agent stage creates its agent's
+    // conversation instead of an extra main one beside it.
+    await this.ports.createConversation(entry.taskId, entry.columnId);
   }
 
   /** Settle every pending wait from the newest projection. */

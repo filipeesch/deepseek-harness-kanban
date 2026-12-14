@@ -314,6 +314,40 @@ describe('agent-declared transition reason limit', () => {
     expect(JSON.stringify(definition.parameters)).toContain('Required with a destination, nonblank, and at most 200 characters');
   });
 
+  it('states the non-owner rule and still records a non-owner declaration', async () => {
+    const ownedWorkflow = [
+      'name: Owned',
+      'initial_column: design',
+      'agents:',
+      '  - id: designer',
+      '    name: UX Design',
+      'columns:',
+      '  - id: design',
+      '    label: Design',
+      '    agent: designer',
+      '    on_enter_prompt: Design it.',
+      '    allowed_transitions:',
+      '      - to: plan',
+      '        when: The design is ready.',
+      '  - id: plan',
+      '    label: Plan',
+      '',
+    ].join(String.fromCharCode(10));
+    const f = await fixture();
+    active.push(f);
+    await f.store.saveBoardWorkflow(f.board.id, ownedWorkflow);
+    const task = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Owned route', description: '' });
+    await f.app.conversationForAgent(task.id, 'designer');
+    const set = productToolDefinitions(f.app).find(value => value.name === 'set_next_transition')!;
+    expect(set.description).toContain('does not own the current stage keeps answering normally');
+    expect(set.description).toContain('does not refuse such a declaration');
+    const current = f.store.requireTask(task.id);
+    const mainSession = current.sessionIds.find(sessionId => current.sessionRoles?.[sessionId] === undefined)!;
+    const exec = { signal: new AbortController().signal, agent: { id: mainSession }, deferContext: vi.fn(), concludeTurn: vi.fn() } as unknown as ToolRunContext;
+    await set.execute({ column_id: 'plan', reason: 'The design is ready.' }, exec);
+    expect(f.app.hubs.requireTask(task.id).task.recordedTransition).toMatchObject({ columnId: 'plan', reason: 'The design is ready.' });
+  });
+
   it('leaves the stored ceiling to reasons the host composes', async () => {
     const f = await setup();
     await f.app.command({ type: 'task.recordTransition', taskId: f.task.id, columnId: 'plan', reason: 'r'.repeat(500) });

@@ -134,10 +134,10 @@ export async function taskWithConversation(app: KanbanApp, input: NewTask): Prom
 }
 
 /** One fake LocatedTask for policy tests that never persist board state. */
-export function fakeLocatedTask(input: { hubId?: string; hubName?: string; boardName?: string; taskId: string; title: string; open?: readonly string[]; closed?: readonly string[]; agents?: readonly string[]; roles?: Record<string, { agent: string }> }): LocatedTask {
+export function fakeLocatedTask(input: { hubId?: string; hubName?: string; boardName?: string; taskId: string; title: string; open?: readonly string[]; closed?: readonly string[]; agents?: readonly string[]; roles?: Record<string, { agent: string }>; columnId?: string; stageAgents?: Record<string, string> }): LocatedTask {
   const closed = [...(input.closed ?? [])];
   const task = {
-    id: input.taskId, title: input.title, description: '', columnId: 'todo', position: 0, projectId: 'p',
+    id: input.taskId, title: input.title, description: '', columnId: input.columnId ?? 'todo', position: 0, projectId: 'p',
     sessionIds: [...(input.open ?? []), ...closed], closedSessionIds: closed, effectiveCwd: '/repo',
     worktree: null, operation: null, createdAt: '', updatedAt: '',
     ...(input.roles === undefined ? {} : { sessionRoles: input.roles }),
@@ -147,7 +147,7 @@ export function fakeLocatedTask(input: { hubId?: string; hubName?: string; board
     hub: { id: input.hubId ?? 'hub', name: input.hubName ?? 'Hub' },
     board: {
       id: 'board', name: input.boardName ?? 'Board',
-      workflow: { name: 'Flow', initialColumnId: 'todo', columns: [{ id: 'todo', name: 'Todo' }, { id: 'plan', name: 'Plan' }], groups: [], ...(input.agents === undefined ? {} : { agents: [{ id: 'main', name: 'Main' }, ...input.agents.map(id => ({ id, name: id }))] }) },
+      workflow: { name: 'Flow', initialColumnId: 'todo', columns: [{ id: 'todo', name: 'Todo', ...(input.stageAgents?.todo === undefined ? {} : { agent: input.stageAgents.todo }) }, { id: 'plan', name: 'Plan', ...(input.stageAgents?.plan === undefined ? {} : { agent: input.stageAgents.plan }) }], groups: [], ...(input.agents === undefined ? {} : { agents: [{ id: 'main', name: 'Main' }, ...input.agents.map(id => ({ id, name: id === 'principal' ? 'Principal Engineer' : id }))] }) },
     },
     project: { id: 'p', name: 'Project', projectKey: 'p', projectPath: '/repo' },
     task,

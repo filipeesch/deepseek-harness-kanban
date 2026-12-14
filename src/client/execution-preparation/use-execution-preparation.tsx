@@ -34,8 +34,8 @@ export function useExecutionPreparation({ api, run, onConversationCreated }: Exe
   const [runner] = useState(() => new PreparationRunController({
     createWorktree: async taskId => { await latest.current.run({ type: 'worktree.create', taskId, mode: 'new', background: true }); },
     dismissWorktree: async taskId => { await latest.current.run({ type: 'worktree.dismiss', taskId }); },
-    createConversation: async taskId => {
-      const result = await latest.current.run({ type: 'conversation.create', taskId, ensureFirst: true });
+    createConversation: async (taskId, columnId) => {
+      const result = await latest.current.run({ type: 'conversation.create', taskId, columnId });
       const sessionId = creationReceiptId(result, 'conversation');
       if (sessionId === undefined) throw new Error('The created conversation could not be identified from its creation receipt.');
       // The preparation reports the outcomes; the conversation presents them, so the
