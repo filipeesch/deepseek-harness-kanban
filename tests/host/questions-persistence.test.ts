@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Context } from '@deepseek-ai/cordis';
 import { HubRepository } from '../../src/host/hub-repository.js';
 import { KanbanApp } from '../../src/host/app.js';
-import { openQuestionStorage, QuestionSessionRecordSchema, type QuestionStore } from '../../src/host/question-storage.js';
+import { openQuestionStorage, QuestionSessionRecordSchema, StoredQuestionSessionRecordSchema, type QuestionStore } from '../../src/host/question-storage.js';
 import { QuestionIndex, type QuestionSessionRecord } from '../../src/questions/indexer.js';
 import { MemoryHubStorage, TestGit, TestSessions } from './helpers.js';
 import { call, end, human, revisionRequest, result } from '../questions/fixtures.js';
@@ -15,6 +15,7 @@ function fakeFacility() {
   const state = new Map<string, Map<string, Map<string, unknown>>>();
   return {
     specs,
+    state,
     async open(spec: { name: string; version: number; layout?: string; tables: Record<string, unknown> }) {
       specs.push(spec);
       let tables = state.get(spec.name);
@@ -71,6 +72,20 @@ describe('conversation question persistence', () => {
     const second = await openQuestionStorage(ctx);
     expect(second.storage.load('s')).toEqual(withDismissal);
     await second.close();
+  });
+
+  it('accepts a legacy stored record without its session identity and restores it from the table key', async () => {
+    const facility = fakeFacility();
+    const ctx = { storageDomain: facility } as unknown as Context;
+    const opened = await openQuestionStorage(ctx);
+    const legacy = { version: 1, events: [{ kind: 'human', seq: 1 }] };
+    expect(StoredQuestionSessionRecordSchema.parse(legacy)).toEqual(legacy);
+    facility.state.get('kanban_questions')!.get('sessions')!.set('legacy', legacy);
+    await opened.close();
+    const reopened = await openQuestionStorage(ctx);
+    expect(reopened.storage.load('legacy')).toEqual({ version: 1, sessionId: 'legacy', events: [{ kind: 'human', seq: 1 }] });
+    expect(reopened.storage.load('missing')).toBeUndefined();
+    await reopened.close();
   });
 
   it('stores the revision projection events and their identity fields', () => {
