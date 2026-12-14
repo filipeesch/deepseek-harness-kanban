@@ -28,21 +28,26 @@ function renderedLength(value: unknown): number {
   return JSON.stringify(value, null, 2).length;
 }
 
-/** The conversation metadata a read reports beside the messages, without any message body. */
-export interface TranscriptConversationView {
+/** The metadata a card conversation read reports beside the messages, without any message body. */
+export interface CardConversationView {
   readonly taskId: string;
   readonly agent?: string;
   readonly open: boolean;
   readonly columnId: string;
 }
 
+/** The conversation metadata a read reports: a card identity or the bare standalone kind. */
+export type TranscriptConversationView =
+  | ({ readonly kind: 'card' } & CardConversationView)
+  | { readonly kind: 'standalone' };
+
 export interface ConversationTranscriptPorts {
   /** The conversation's durable events. It never creates, wakes, or messages anything. */
   history(sessionId: string): Promise<readonly unknown[]>;
   /** Verify the actual caller and target; called again after the awaited read. */
   authorize(callerSessionId: string, targetSessionId: string): Promise<AuthorizedConversation | undefined>;
-  /** The target's bindings and stage, from committed Hub state. */
-  conversation(sessionId: string): TranscriptConversationView | undefined;
+  /** The target's bindings and stage, from committed Hub state; card conversations only. */
+  conversation(sessionId: string): CardConversationView | undefined;
   /** The actual sender of a received agent message, from durable provenance. */
   receivedSender(source: Record<string, unknown>): TranscriptSender | undefined;
 }
@@ -55,9 +60,9 @@ function record(value: unknown): value is Record<string, unknown> {
 export function conversationReadTools(ports: ConversationTranscriptPorts): ToolDefinition[] {
   return [
     normal('read_conversation',
-      'Read the latest visible messages of one Kanban card conversation by session ID, without waking it, messaging it, or starting a turn. Find the session ID with get_card, which lists each conversation of the card with its agent, open state, and stage ownership. This read is passive: each page selects the newest eligible messages and lists them oldest first. The caller chooses how many messages (limit) and can page backward with the returned next cursor (before); a new call without before reads the newest messages again. Counts and pages include only visible messages: human input, displayed structured questions and submitted answers, visible assistant text, and messages received from other agents with their actual sender. Tool calls, results, private reasoning, system instructions, notices, and automatic context are excluded. A record too large for one response appears as a truncated anchor with its serialized length, listed once under continuations with its exact seq and key; recover it whole with record_seq, record_key, record_offset, and the record_cut from the same response, concatenating the returned JSON fragments. The cut freezes the record identity and content, so a later revision cannot change what is recovered. Reading requires an authorized card conversation or a verified standalone conversation of the same Hub, and never changes execution state.',
+      'Read the latest visible messages of one Kanban card or standalone conversation by session ID, without waking it, messaging it, or starting a turn. Find a card conversation session ID with get_card, which lists each conversation of the card with its agent, open state, and stage ownership. This read is passive: each page selects the newest eligible messages and lists them oldest first. The caller chooses how many messages (limit) and can page backward with the returned next cursor (before); a new call without before reads the newest messages again. Counts and pages include only visible messages: human input, displayed structured questions and submitted answers, visible assistant text, and messages received from other agents with their actual sender. Tool calls, results, private reasoning, system instructions, notices, and automatic context are excluded. A record too large for one response appears as a truncated anchor with its serialized length, listed once under continuations with its exact seq and key; recover it whole with record_seq, record_key, record_offset, and the record_cut from the same response, concatenating the returned JSON fragments. The cut freezes the record identity and content, so a later revision cannot change what is recovered. A card conversation or its delegated descendant reads only card conversations of its own Hub; a standalone chat reads any card conversation of any Hub and any other root standalone conversation. A delegated subagent of a card, a subagent chat, an unreadable session, and an unknown ID are refused. The result reports the target kind: a card identity with kind card, or only kind standalone. Reading never changes execution state.',
       {
-        session_id: text('Card conversation session ID, as get_card lists it. Reading is authorized for the caller\'s verified Hub only; the identifier is not a grant.', true),
+        session_id: text('Conversation session ID: a card conversation as get_card lists it, or a root standalone conversation. A card caller reads only card conversations of its own Hub; a standalone caller reads any card conversation and any root standalone conversation. The identifier is not a grant by itself.', true),
         limit: { type: 'integer', description: 'How many visible messages the page returns. Defaults to ' + DEFAULT_TRANSCRIPT_MESSAGES + ' and is capped at ' + MAX_TRANSCRIPT_MESSAGES + '.' },
         before: text('The next cursor a previous page returned. Pages strictly older than that cursor, keeping the original page order and extent.'),
         record_seq: { type: 'integer', description: 'The seq of one continuations entry, read as whole-record JSON fragments.' },
@@ -82,9 +87,15 @@ export function conversationReadTools(ports: ConversationTranscriptPorts): ToolD
         if (exec.signal.aborted) throw new KanbanError('ABORTED', 'The read was canceled.');
         // Authorization is revalidated after the awaited read, before anything is returned.
         const current = await ports.authorize(callerSessionId, sessionId);
-        if (current === undefined || current.hubId !== authorized.hubId) throw denied();
-        const conversation = ports.conversation(sessionId);
-        if (conversation === undefined) throw denied();
+        if (!sameAuthorization(authorized, current)) throw denied();
+        let conversation: TranscriptConversationView;
+        if (current.kind === 'standalone') {
+          conversation = { kind: 'standalone' };
+        } else {
+          const card = ports.conversation(sessionId);
+          if (card === undefined) throw denied();
+          conversation = { kind: 'card', ...card };
+        }
         if (args.record_seq !== undefined) {
           invariant(typeof args.record_key === 'string' && args.record_key.length > 0, 'INVALID_INPUT', 'A record recovery requires the exact record_key from its continuation.');
           invariant(args.record_cut !== undefined, 'INVALID_INPUT', 'A record recovery requires the record_cut from the same response.');
@@ -160,7 +171,17 @@ export function conversationReadTools(ports: ConversationTranscriptPorts): ToolD
   ];
 }
 
+/** Whether the post-read authorization still proves the same target kind and, for a card, the same Hub. */
+function sameAuthorization(
+  before: AuthorizedConversation,
+  after: AuthorizedConversation | undefined,
+): after is AuthorizedConversation {
+  if (after === undefined || before.kind !== after.kind) return false;
+  if (before.kind === 'card' && after.kind === 'card') return before.hubId === after.hubId;
+  return true;
+}
+
 /** The one refusal an unknown and an unauthorized target share, exposing no target metadata. */
 function denied(): KanbanError {
-  return new KanbanError('CONVERSATION_ACCESS_DENIED', 'This conversation is not available under the current authorization. Reading requires a task conversation, or a standalone conversation verified in the same Hub; a session ID is not a grant.');
+  return new KanbanError('CONVERSATION_ACCESS_DENIED', 'This conversation is not available under the current authorization. A card conversation reads only card conversations of its Hub; a standalone conversation reads card conversations and root standalone conversations; a session ID is not a grant by itself.');
 }

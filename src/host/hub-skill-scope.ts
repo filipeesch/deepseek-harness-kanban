@@ -54,7 +54,7 @@ export const MAX_HUB_SKILL_LINEAGE_DEPTH = 8;
  * - `ordinary`: every edge was read and the chain ends at a session that is not card-owned.
  * - `unverifiable`: something could not be read or the traversal bound was reached.
  */
-type LineageProof =
+export type HubSkillLineageProof =
   | { readonly kind: 'card'; readonly hubId: string }
   | { readonly kind: 'ordinary'; readonly sessionId: string }
   | { readonly kind: 'unverifiable' };
@@ -71,7 +71,7 @@ export async function resolveHubSkillScope(
 ): Promise<HubSkillScope | undefined> {
   const direct = ports.locator.bySession(sessionId);
   if (direct !== undefined) return { hubId: direct.hubId, via: 'card' };
-  let proof: LineageProof;
+  let proof: HubSkillLineageProof;
   try {
     proof = await lineageProof(ports, sessionId);
   } catch {
@@ -88,12 +88,33 @@ export async function resolveHubSkillScope(
 }
 
 /**
+ * Classify one conversation by its verified lineage alone, without a workspace.
+ * A direct card session or a verified delegated descendant of one is `card`
+ * with the Hub; a fully read non-card chain is `ordinary`; anything unreadable,
+ * cyclic, or beyond the depth bound is `unverifiable`.
+ * @param ports - the host adapters.
+ * @param sessionId - the conversation to classify.
+ * @returns the lineage proof of that conversation.
+ */
+export async function classifyHubSkillLineage(
+  ports: HubSkillScopePorts,
+  sessionId: string,
+): Promise<HubSkillLineageProof> {
+  try {
+    return await lineageProof(ports, sessionId);
+  } catch {
+    // An unreadable header is not evidence that the conversation is ordinary.
+    return { kind: 'unverifiable' };
+  }
+}
+
+/**
  * Follow only explicit subagent edges toward a card conversation, recording
  * whether the chain was fully verified. A fork is a separate conversation and is
  * owned by becoming a task conversation root, so an unadopted fork never
  * inherits a Hub through traversal; its own workspace membership is used.
  */
-async function lineageProof(ports: HubSkillScopePorts, sessionId: string): Promise<LineageProof> {
+async function lineageProof(ports: HubSkillScopePorts, sessionId: string): Promise<HubSkillLineageProof> {
   const visited = new Set<string>([sessionId]);
   let cursor = sessionId;
   let depth = 0;
