@@ -8,7 +8,7 @@ Let a task conversation send a user-authorized message to another task in the sa
 
 ### Requirement: Cross-card message tool
 
-The plugin SHALL expose `send_task_message` with a required message body, an optional target task identifier, an optional agent identifier, and an optional destination stage identifier. An omitted target task identifier SHALL mean the sending task only inside a task conversation. An authorized standalone DSH chat SHALL supply an explicit target task and SHALL NOT use a destination stage. A subagent descendant of a task conversation SHALL still be rejected. Standalone authorization SHALL use the actual calling session, applicable tool permissions, and a verified Hub scope matching the target. Knowledge of a task ID SHALL NOT confer authority. For a standalone send, the plugin SHALL refuse a caller who lacks verified access before starting target preparation. For that send, it SHALL revalidate the caller and the resolved recipient before delivering the message. The tool description SHALL require either the user's explicit request in the sending conversation or a stage instruction delivered to that conversation that explicitly directs the message; the plugin SHALL NOT add a scripted consent check, approval dialog, or persisted consent record. For a task-bound caller the target SHALL be in the sending task's Hub, including the sending task itself. A cross-Hub target SHALL be rejected. A standalone caller SHALL send only on the explicit request of the user in that chat. An agent identifier SHALL name an agent of the target task's active workflow, so a reply reaches the specialist conversation of another task as well; a destination stage SHALL be accepted only when the target is the sending task, and SHALL name a stage of that workflow. An unknown agent or stage SHALL be rejected without delivering anything, and a stage named together with another task SHALL be rejected without delivering anything. A message body that is empty or whitespace-only SHALL be rejected without delivering anything. An explicitly empty or whitespace-only task identifier SHALL be rejected, not treated as omission. The tool and parameter descriptions SHALL state that an agent is resolved from the target task's workflow, a destination stage is restricted to the sending task, and the message body must be nonblank. The plugin SHALL NOT impose a product message-length limit or a delivery-rate limit. A hold queue that already carries its maximum number of messages SHALL refuse the new message with an actionable error instead of evicting one already held. A destination stage SHALL be the only deferral, as defined by Deferred delivery into a target stage; a message without one SHALL be delivered even while the target awaits the user. The result SHALL report the target task, the target conversation, the delivery result, any worktree or conversation created for the delivery, and the target's stage identifier and activity at delivery.
+The plugin SHALL expose `send_task_message` with a required message body, an optional target task identifier, an optional agent identifier, and an optional destination stage identifier. An omitted target task identifier SHALL mean the sending task only inside a task conversation. An authorized standalone DSH chat SHALL supply an explicit target task and SHALL NOT use a destination stage. A subagent descendant of a task conversation SHALL still be rejected. Standalone authorization SHALL use the actual calling session, applicable tool permissions, and a verified Hub scope matching the target. Knowledge of a task ID SHALL NOT confer authority. For a standalone send, the plugin SHALL refuse a caller who lacks verified access before starting target preparation. For that send, it SHALL revalidate the caller and the resolved recipient before delivering the message. The tool description SHALL require either the user's explicit request in the sending conversation or a stage instruction delivered to that conversation that explicitly directs the message; the plugin SHALL NOT add a scripted consent check, approval dialog, or persisted consent record. For a task-bound caller the target SHALL be in the sending task's Hub, including the sending task itself. A cross-Hub target SHALL be rejected. A standalone caller SHALL send only on the explicit request of the user in that chat. An agent identifier SHALL name an agent of the target task's active workflow, so a reply reaches the specialist conversation of another task as well; a destination stage SHALL be accepted only when the target is the sending task, and SHALL name a stage of that workflow. A call that names no agent SHALL address the conversation that owns the target task's current stage, as defined by Target conversation preparation, and the reserved `main` agent SHALL address the main conversation whatever stage the target is in. An unknown agent or stage SHALL be rejected without delivering anything, and a stage named together with another task SHALL be rejected without delivering anything. A message body that is empty or whitespace-only SHALL be rejected without delivering anything. An explicitly empty or whitespace-only task identifier SHALL be rejected, not treated as omission. The tool and parameter descriptions SHALL state that an agent is resolved from the target task's workflow, a destination stage is restricted to the sending task, and the message body must be nonblank. The plugin SHALL NOT impose a product message-length limit or a delivery-rate limit. A hold queue that already carries its maximum number of messages SHALL refuse the new message with an actionable error instead of evicting one already held. A destination stage SHALL be the only deferral, as defined by Deferred delivery into a target stage; a message without one SHALL be delivered even while the target awaits the user. The result SHALL report the target task, the target conversation, the delivery result, any worktree or conversation created for the delivery, and the target's stage identifier and activity at delivery.
 
 The reported activity SHALL be the per-task activity a card read reports, and it SHALL be reported as unavailable rather than omitted when the native conversation facts cannot be read. A failure to read the target's activity SHALL NOT fail the call and SHALL NOT withhold the delivery.
 
@@ -53,9 +53,21 @@ The reported activity SHALL be the per-task activity a card read reports, and it
 
 #### Scenario: Address the sending task's main conversation
 
-- **WHEN** an agent calls `send_task_message` with no target task and no agent
+- **WHEN** an agent calls `send_task_message` with no target task and no agent while the sending task's current stage names no agent
 - **THEN** the message is delivered to the sending task's main conversation
 - **AND** the result reports that conversation
+
+#### Scenario: Address the stage owner of the sending task
+
+- **WHEN** an agent calls `send_task_message` with no target task and no agent while the sending task's current stage names an agent
+- **THEN** the message is delivered to that agent's conversation
+- **AND** the main conversation does not receive it
+
+#### Scenario: Address the main conversation explicitly
+
+- **WHEN** an agent calls `send_task_message` with the `main` agent identifier while the target task's current stage names another agent
+- **THEN** the message is delivered to the target task's main conversation
+- **AND** the stage owner's conversation does not receive it
 
 #### Scenario: Address an agent conversation of the sending task
 
@@ -132,6 +144,7 @@ The reported activity SHALL be the per-task activity a card read reports, and it
 - **THEN** the tool delivers once to the task's resolved conversation and reports where it landed
 - **AND** the durable attribution identifies the actual standalone session, not a fictional card
 
+
 ### Requirement: Message delivery as conversation context
 
 The plugin SHALL deliver exactly one plugin-sourced native message into the resolved target conversation and SHALL NOT deliver it as a user prompt. The message SHALL use the host's steer semantics: a running target consumes it at its next step, and an idle target starts a new turn with it. The durable source SHALL identify the message producer and a delivery identity derived from the sending conversation and the tool call. The model-facing content SHALL contain the message body and identify the actual sender. For a card sender it SHALL name the sending task's Hub, board, title, and identifier, and the sending conversation's agent when it belongs to one. For a standalone sender it SHALL identify the originating DSH agent conversation without a task identity. The durable source SHALL distinguish both origins. The message SHALL declare the host's notice context form with a one-line summary that identifies the actual sender and stays within the host's notice-summary limit. The plugin SHALL deliver at most once per delivery identity: before delivering it SHALL check the target conversation's pending inbox and its durable log and SHALL skip a duplicate. A delivery that fails SHALL report the failure and SHALL NOT retry automatically. The delivery SHALL NOT be recorded as user input, SHALL NOT count as pending user work, and SHALL NOT derive a conversation title.
@@ -168,13 +181,37 @@ The plugin SHALL deliver exactly one plugin-sourced native message into the reso
 
 ### Requirement: Target conversation preparation
 
-The plugin SHALL resolve the target task's main conversation, defined as the first open conversation that carries no agent record. For a call that names an agent of the target task, the plugin SHALL resolve that agent's conversation there, creating it with the agent's preset and model when the task has none, and SHALL reject the call with an actionable error when the host does not offer that preset. When the task has no open conversation, the plugin SHALL prepare one before delivering. A worktree binding in the preparing or error state SHALL block the delivery with an actionable error, and the plugin SHALL NOT create a worktree or a conversation. For a Git-backed task with no worktree and no recorded base-project choice, the plugin SHALL create the task's default worktree using the same title-derived defaults as the automatic first execution and SHALL wait until that worktree is ready before creating the conversation. For a task with a ready or attached worktree, a recorded base-project choice, or a folder project, the plugin SHALL use the task's current effective directory. The plugin SHALL create the first conversation through the same conversation-retention behavior as other first-conversation preparation, using the board's default model when the board names one and the deployment default otherwise, and presenting no native model selector. If the worktree or the conversation cannot be prepared, the delivery SHALL fail without sending the message and SHALL report the failure, and a worktree already created SHALL remain. The result SHALL report the created worktree and the created conversation.
+The plugin SHALL resolve a call that names no agent to the conversation that owns the target task's current stage: the declared agent's conversation when the stage names an agent, and the task's main conversation otherwise. The main conversation is the first open conversation that carries no agent record, and a call that names the `main` agent SHALL resolve to it whatever the stage owner is. When the stage owner is an agent, and for a call that names an agent of the target task, the plugin SHALL resolve that agent's conversation there, creating it with the agent's preset and model when the task has none, and SHALL reject the call with an actionable error when the host does not offer that preset. When the task has no open conversation, the plugin SHALL prepare one before delivering. A worktree binding in the preparing or error state SHALL block the delivery with an actionable error, and the plugin SHALL NOT create a worktree or a conversation. For a Git-backed task with no worktree and no recorded base-project choice, the plugin SHALL create the task's default worktree using the same title-derived defaults as the automatic first execution and SHALL wait until that worktree is ready before creating the conversation. For a task with a ready or attached worktree, a recorded base-project choice, or a folder project, the plugin SHALL use the task's current effective directory. The plugin SHALL create the first conversation through the same conversation-retention behavior as other first-conversation preparation, using the board's default model when the board names one and the deployment default otherwise, and presenting no native model selector. If the worktree or the conversation cannot be prepared, the delivery SHALL fail without sending the message and SHALL report the failure, and a worktree already created SHALL remain. The result SHALL report the created worktree and the created conversation.
 
 #### Scenario: Deliver to the first open conversation
 
-- **WHEN** the target task has more than one open conversation and none of them was created for an agent
+- **WHEN** the target task has more than one open conversation, none of them was created for an agent, and its current stage names no agent
 - **THEN** the message is delivered to the first open conversation in task order
 - **AND** no other conversation of the task receives it
+
+#### Scenario: Deliver to the conversation that owns an agent stage
+
+- **WHEN** a message names no agent, the target task's current stage names an agent, and the task has an open main conversation and an open conversation for that agent
+- **THEN** the message is delivered to the agent's conversation
+- **AND** the main conversation receives nothing and does not start a turn
+
+#### Scenario: Create the stage owner's conversation for an unaddressed message
+
+- **WHEN** a message names no agent, the target task's current stage names an agent, and the task has no open conversation for it
+- **THEN** that agent's conversation is reopened when closed, or created with the agent's preset and model
+- **AND** no main conversation is created for the message
+
+#### Scenario: Reject an unaddressed message to a stage whose preset is unavailable
+
+- **WHEN** a message names no agent and the target task's current stage names an agent whose preset the host does not offer and the task has no conversation for it
+- **THEN** the call is rejected with an actionable error
+- **AND** nothing is created and nothing is delivered
+
+#### Scenario: Refuse delivery when the stage owner changes during preparation
+
+- **WHEN** a message names no agent and the target task enters a stage with a different owner before the message is delivered
+- **THEN** the call fails without delivering the message
+- **AND** no conversation of the task receives it
 
 #### Scenario: Deliver to an agent conversation of the sending task
 
@@ -226,15 +263,22 @@ The plugin SHALL resolve the target task's main conversation, defined as the fir
 - **THEN** the conversation uses the board's default model when the board names one and the deployment default otherwise
 - **AND** no native model selector is presented and no model selection is submitted
 
+
 ### Requirement: Reply model
 
-For a message from a task, a target agent SHALL reply by calling `send_task_message` with the sending task as the target and, when the received message names the sending conversation's agent, that agent identifier, so the reply reaches the conversation that asked. A standalone sender does not create an addressable task for replies. A target agent SHALL NOT invent a reply card or use the standalone session ID as a task ID. It SHALL send a task reply only when the received message explicitly asks for a reply in its text; without such a request, it SHALL reply only when the user in the target conversation explicitly asks. The plugin SHALL NOT add a reply flag, thread identifier, reply record, or automatic reply. The sending agent SHALL include the reply request in the message body when the user, the stage instruction that directed the message, or the need for the outcome of the request requires one. The rule SHALL be agent-use guidance in the tool description, and the plugin SHALL NOT validate or enforce the presence of a reply request scriptedally.
+For a message from a task, a target agent SHALL reply by calling `send_task_message` with the sending task as the target and the agent identifier the received message names for the sending conversation, which is `main` for a main conversation, so the reply reaches the conversation that asked. A standalone sender does not create an addressable task for replies. A target agent SHALL NOT invent a reply card or use the standalone session ID as a task ID. It SHALL send a task reply only when the received message explicitly asks for a reply in its text; without such a request, it SHALL reply only when the user in the target conversation explicitly asks. The plugin SHALL NOT add a reply flag, thread identifier, reply record, or automatic reply. The sending agent SHALL include the reply request in the message body when the user, the stage instruction that directed the message, or the need for the outcome of the request requires one. The rule SHALL be agent-use guidance in the tool description, and the plugin SHALL NOT validate or enforce the presence of a reply request scriptedally.
 
 #### Scenario: Reply to the agent conversation that asked
 
 - **WHEN** a message sent from an agent conversation asks for a reply
 - **THEN** the reply names that agent and reaches its conversation
 - **AND** no other conversation of the task receives it
+
+#### Scenario: Reply to the main conversation that asked
+
+- **WHEN** a message sent from a task's main conversation asks for a reply while that task's current stage names an agent
+- **THEN** the received message names `main` as the reply agent
+- **AND** the reply reaches the main conversation and not the stage owner's conversation
 
 #### Scenario: Reply when the message asks
 
@@ -262,6 +306,7 @@ For a message from a task, a target agent SHALL reply by calling `send_task_mess
 - **WHEN** a reply is delivered
 - **THEN** the delivery carries no reply flag, thread identifier, or reply record
 - **AND** the transcript shows it as an ordinary cross-card message
+
 
 ### Requirement: Transcript presentation and non-effects
 
@@ -345,7 +390,7 @@ The sending agent SHALL be guided to read the receiving task's allowed transitio
 
 ### Requirement: Deferred delivery into a target stage
 
-A message to the sending task that names a destination stage SHALL be held instead of delivered. The held message SHALL carry a delivery identity derived from the sending conversation and the tool call, the sender, the target agent or the main conversation, the destination stage, the body, and the time, and SHALL be stored on the task as local state that is never published or shared. Writing it SHALL be idempotent per delivery identity, and a call that names a stage the task's workflow does not define SHALL be rejected without storing anything.
+A message to the sending task that names a destination stage SHALL be held instead of delivered. The held message SHALL carry a delivery identity derived from the sending conversation and the tool call, the sender, the target agent or the main conversation, the destination stage, the body, and the time, and SHALL be stored on the task as local state that is never published or shared. A message that names no agent SHALL be held for the conversation that owns the destination stage, resolved when it is held, and a message that names the `main` agent SHALL be held for the main conversation. Writing it SHALL be idempotent per delivery identity, and a call that names a stage the task's workflow does not define SHALL be rejected without storing anything.
 
 The host SHALL release a held message when the task first enters its destination stage. When an entry instruction and held messages resolve to the same conversation, the first model step that executes the instruction SHALL include all eligible held messages immediately after the instruction, in hold-queue order. Each SHALL remain a separate plugin-sourced native context message with its own delivery identity. Those messages SHALL NOT reach an unrelated step or start a separate step or turn for their delivery. The same rule SHALL apply to manual, timed, automatic, confirmed, and scripted entry instruction delivery. When a held message resolves to a different conversation, it SHALL be delivered separately after the instruction is admitted. When the destination authors no instruction, the message SHALL be delivered immediately after the placement. A same-stage reorder SHALL NOT release anything, because it is not an entry.
 
@@ -358,6 +403,12 @@ The host SHALL discard a held message that can no longer be delivered — becaus
 - **WHEN** an agent sends a message to its own task naming a stage and an agent or the main conversation
 - **THEN** no message is delivered at that moment
 - **AND** the message is held on the task for that stage
+
+#### Scenario: Hold an unaddressed message for the destination stage owner
+
+- **WHEN** an agent sends a message to its own task naming a stage that names an agent and no agent
+- **THEN** the message is held for that agent's conversation
+- **AND** when the task enters the stage the message reaches that conversation and the main conversation receives nothing
 
 #### Scenario: Release with the destination instruction
 
@@ -410,3 +461,4 @@ The host SHALL discard a held message that can no longer be delivered — becaus
 - **WHEN** an agent names a stage the workflow does not define as the destination
 - **THEN** the call is rejected with an actionable error
 - **AND** nothing is held
+
