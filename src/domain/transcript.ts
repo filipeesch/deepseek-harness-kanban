@@ -70,13 +70,16 @@ function messageKey(data: unknown, fallback: string): string {
 }
 
 /** Fold the conversation's structured question pages at one immutable event cut. */
-function foldRounds(sessionId: string, events: readonly unknown[]): readonly QuestionRound[] {
+export function foldQuestionRounds(sessionId: string, events: readonly unknown[], cut?: number): readonly QuestionRound[] {
   const index = new QuestionIndex();
+  const admissible: Array<{ type: string; seq: number; data: unknown }> = [];
   for (const event of events) {
-    if (record(event) && typeof event.type === 'string' && typeof event.seq === 'number' && record(event.data)) {
-      index.apply(sessionId, { type: event.type, seq: event.seq, data: event.data });
+    if (record(event) && typeof event.type === 'string' && typeof event.seq === 'number' && record(event.data)
+      && (cut === undefined || event.seq <= cut)) {
+      admissible.push({ type: event.type, seq: event.seq, data: event.data });
     }
   }
+  index.applyAll(sessionId, admissible);
   return index.getRounds(sessionId);
 }
 
@@ -121,7 +124,7 @@ export function projectTranscript(
 ): TranscriptRecord[] {
   const cut = options.cut;
   const inside = cut === undefined ? events : events.filter(event => record(event) && typeof event.seq === 'number' && event.seq <= cut);
-  const rounds = options.rounds ?? foldRounds(sessionId, inside);
+  const rounds = options.rounds ?? foldQuestionRounds(sessionId, inside);
   const records: TranscriptRecord[] = [];
   const questions = rounds.filter(round => round.pages.length > 0).map(round => round.pages.map(page => page.page.question));
   for (const raw of inside) {

@@ -44,7 +44,7 @@ export function createDriveMountGuard(options: DriveMountGuardOptions): () => Pr
     return view.locations.some(location => folderIdentity(location.rootPath, options.platform) === identity);
   };
   const isDiscovered = async (canonicalRoot: string): Promise<boolean> => {
-    const view = await options.discovery.roots().catch(() => undefined);
+    const view = await options.discovery.roots({ fresh: true }).catch(() => undefined);
     return view !== undefined && containsRoot(view, canonicalRoot);
   };
   return async () => {

@@ -46,6 +46,7 @@ import { assertFreshDestructiveJournal, replaceableByDeletion } from '../shared/
 import { AttentionCoordinator, type AttentionTask } from './attention.js';
 import { SnapshotAssembler } from './snapshot-assembler.js';
 import { SnapshotMetrics, type SnapshotMetricsSummary } from './snapshot-metrics.js';
+import { ConversationReadTracker, EventLoopDelayRecorder, HostWorkMetrics, type HostMetricsSummary } from './host-metrics.js';
 import { PendingTransitionIndex } from './pending-transition-index.js';
 import { StartupReconciler } from './startup-reconciler.js';
 import { PendingWorkRunner } from './pending-work.js';
@@ -208,7 +209,7 @@ export interface HostCommandPolicy {
 }
 /** One created conversation and, when its board named defaults, how the model and preset fared. */
 export interface CreatedConversation { sessionId: string; model?: ConversationModelOutcome; preset?: ConversationPresetOutcome; createdWorktree?: TaskMessagePreparation['createdWorktree'] }
-export interface AppOptions { turnBoundary?:TurnBoundaryPort; history?: (sessionId:string)=>Promise<readonly unknown[]>; signal?:AbortSignal; report?:(error:unknown)=>void; /** Records each accepted workflow write; absent keeps no local history. */ revisions?:BoardRevisionPort; questionStore?:QuestionStore; questionDraftStore?:QuestionDraftStore; /** The durable revision attempts that bridge native queue admission; absent keeps only recorded requests. */ questionRevisionStore?:QuestionRevisionStore; probe?:ProjectProbe; /** Applies a board's default model to one conversation; absent means no board model is applied. */ models?:SessionModelPort; /** Applies a board's default agent preset to one conversation; absent means no board preset is applied. */ presets?:SessionPresetPort; /** The MCP servers this host reports for the board allowlist control; absent reports none. */ mcpServers?:()=>readonly string[]; /** Applies a board's MCP tool policy to one conversation agent; absent means no board policy is applied. */ tools?:{apply:(sessionId:string)=>Promise<void>}; /** Delivers one message held for a later stage; absent discards held messages instead. */ taskMessageDelivery?:TaskMessageDeliveryPort; /** The stage-entry batch admission this host composes; absent keeps the separate release path only. */ stageBatch?:{prepare:(taskId:string,columnId:string,sessionId:string,instructionId:string)=>Promise<'deliver'|'accepted'>;abandon:(taskId:string,columnId:string,sessionId:string)=>void}; /** What the running host reports about agent presets and models; absent skips availability warnings. */ agentAvailability?:()=>Promise<import('../domain/workflow-warnings.js').AgentAvailability|undefined>; sharing?:HubSharingService; sharingAuth?:GoogleDriveAuthCoordinator; localDrive?:GoogleDriveLocalDiscovery; scheduler?:SharingPollScheduler; teamFiles?:TeamFiles; /** Whether a retained checkout directory still exists; defaults to a filesystem check. */ retainedCheckoutExists?:(path:string)=>Promise<boolean>; /** How long to wait between retained-checkout existence checks. */ retainedCheckoutPruneIntervalMs?:number; /** The plugin-owned task attachment store; absent disables the task file surface. */ taskAttachments?:import('./task-attachments/store.js').TaskAttachmentStore; /** The answer-file store, in its own directory so a conversation identity cannot address task files. */ answerAttachments?:import('./task-attachments/store.js').TaskAttachmentStore; /** The filesystem-only lease reader every agent deletion must consult; absent only where no scripted execution storage exists. */ scriptedLease?:ScriptedLeasePort; /** Record snapshot assembly durations for diagnosis; defaults to enabled. */ snapshotMetrics?:boolean }
+export interface AppOptions { turnBoundary?:TurnBoundaryPort; history?: (sessionId:string)=>Promise<readonly unknown[]>; signal?:AbortSignal; report?:(error:unknown)=>void; /** Records each accepted workflow write; absent keeps no local history. */ revisions?:BoardRevisionPort; questionStore?:QuestionStore; questionDraftStore?:QuestionDraftStore; /** The durable revision attempts that bridge native queue admission; absent keeps only recorded requests. */ questionRevisionStore?:QuestionRevisionStore; probe?:ProjectProbe; /** Applies a board's default model to one conversation; absent means no board model is applied. */ models?:SessionModelPort; /** Applies a board's default agent preset to one conversation; absent means no board preset is applied. */ presets?:SessionPresetPort; /** The MCP servers this host reports for the board allowlist control; absent reports none. */ mcpServers?:()=>readonly string[]; /** Applies a board's MCP tool policy to one conversation agent; absent means no board policy is applied. */ tools?:{apply:(sessionId:string)=>Promise<void>}; /** Delivers one message held for a later stage; absent discards held messages instead. */ taskMessageDelivery?:TaskMessageDeliveryPort; /** The stage-entry batch admission this host composes; absent keeps the separate release path only. */ stageBatch?:{prepare:(taskId:string,columnId:string,sessionId:string,instructionId:string)=>Promise<'deliver'|'accepted'>;abandon:(taskId:string,columnId:string,sessionId:string)=>void}; /** What the running host reports about agent presets and models; absent skips availability warnings. */ agentAvailability?:()=>Promise<import('../domain/workflow-warnings.js').AgentAvailability|undefined>; sharing?:HubSharingService; sharingAuth?:GoogleDriveAuthCoordinator; localDrive?:GoogleDriveLocalDiscovery; scheduler?:SharingPollScheduler; teamFiles?:TeamFiles; /** Whether a retained checkout directory still exists; defaults to a filesystem check. */ retainedCheckoutExists?:(path:string)=>Promise<boolean>; /** How long to wait between retained-checkout existence checks. */ retainedCheckoutPruneIntervalMs?:number; /** The plugin-owned task attachment store; absent disables the task file surface. */ taskAttachments?:import('./task-attachments/store.js').TaskAttachmentStore; /** The answer-file store, in its own directory so a conversation identity cannot address task files. */ answerAttachments?:import('./task-attachments/store.js').TaskAttachmentStore; /** The filesystem-only lease reader every agent deletion must consult; absent only where no scripted execution storage exists. */ scriptedLease?:ScriptedLeasePort; /** Record snapshot assembly durations for diagnosis; defaults to enabled. */ snapshotMetrics?:boolean; /** Record event-loop delay and per-kind plugin work duration; defaults to enabled. */ hostMetrics?:boolean }
 /** Coordinates Hub-scoped commands while the host continues to own sessions and execution. */
 /** The current identifier of the stable destination a saved request was admitted for. */
 function resolvedDestinationId(board:Board,pending:PendingTransition):string{
@@ -229,12 +230,18 @@ export class KanbanApp {
  /** The team file surface, present only when the host wires a sharing service. */
  readonly teamFiles?:TeamFiles;
  private readonly listeners=new Set<()=>void>();
+ private readonly conversationForgetListeners=new Set<(sessionId:string)=>void>();
  private readonly prepared=new Map<string,Promise<void>>();
  /** Conversations whose task was deleted; replay and persistence must never resurrect them. */
  private readonly forgottenSessions=new Set<string>();
  private readonly attention:AttentionCoordinator;
  private readonly assembler:SnapshotAssembler;
   private readonly snapshotCost:SnapshotMetrics;
+ /** Diagnostic work-duration rings for this host; also shared with the tools and scripted runtime. */
+ readonly workMetrics:HostWorkMetrics;
+ /** read_conversation cap and counters shared with the tool. */
+ readonly conversationReads:ConversationReadTracker;
+ private readonly eventLoopDelay:EventLoopDelayRecorder;
  private readonly pendingTransitions=new PendingTransitionIndex();
  private readonly startup:StartupReconciler;
  private readonly pendingWork:PendingWorkRunner;
@@ -312,6 +319,9 @@ export class KanbanApp {
  private readonly contextAdmissions=new Set<string>();
  constructor(readonly hubs:HubRepository,readonly sessions:SessionPort,readonly git:GitPort,private readonly options:AppOptions={},private readonly workspaces?:WorkspacePort){
   this.snapshotCost=new SnapshotMetrics({enabled:options.snapshotMetrics!==false});
+  this.workMetrics=new HostWorkMetrics({enabled:options.hostMetrics!==false});
+  this.conversationReads=new ConversationReadTracker({enabled:options.hostMetrics!==false});
+  this.eventLoopDelay=new EventLoopDelayRecorder({enabled:options.hostMetrics!==false});
   this.locator=new TaskLocator(hubs);
   this.scriptedSurface=new ScriptedSurface({
    all:()=>this.locator.allViews(),
@@ -332,7 +342,8 @@ export class KanbanApp {
   if(options.teamFiles)this.teamFiles=options.teamFiles;
   this.boards=new BoardAdministration({hubs,...(options.sharing?{sharing:boardSharingPort(options.sharing)}:{}),...(options.report?{report:options.report}:{}),activity:{inFlight:(hubId,boardId)=>this.boardActivity(hubId,boardId)},impact:createScriptedImpact(()=>this.nativeScripted),...(options.revisions?{revisions:options.revisions}:{}),onWorkflowWritten:async(hubId,boardId)=>{try{await this.reconcileBoardWorkflow(hubId,boardId);}catch(error){this.options.report?.(error);}},...(options.agentAvailability?{agentAvailability:options.agentAvailability}:{})});
   this.observations=new ConversationObservationIndex({...(options.report===undefined?{}:{report:options.report}),onChange:()=>this.markChanged()});
-  this.factsSource=withQuestionPending(createObservedFactsSource({source:{read:id=>this.sessions.facts(id)},index:this.observations}),this.questions);
+  const observedFactsSource=withQuestionPending(createObservedFactsSource({source:{read:id=>this.sessions.facts(id)},index:this.observations}),this.questions);
+  this.factsSource={read:id=>this.workMetrics.timeAsync('facts-read',()=>observedFactsSource.read(id))};
   if(workspaces)this.workspaceCoordinator=new WorkspaceCoordinator({
    workspaces,sessions,store:{
     all:()=>this.locator.allViews().map(located=>({hubId:located.hubId,task:located.task,project:located.project})),
@@ -759,7 +770,16 @@ export class KanbanApp {
   const work=(async()=>{
    this.restoreQuestionProjection(sessionId);
    const replies:HumanReply[]=[];
-   if(this.options.history){for(const event of await this.options.history(sessionId)){if(this.forgottenSessions.has(sessionId))return;if(isEvent(event))this.questions.apply(sessionId,event);const reply=humanReply(event);if(reply)replies.push(reply);}}
+   if(this.options.history){
+    const events=await this.options.history(sessionId);
+    const admissible:Array<{type:string;seq:number;data:unknown}>=[];
+    for(const event of events){
+     if(this.forgottenSessions.has(sessionId))return;
+     if(isEvent(event))admissible.push(event);
+     const reply=humanReply(event);if(reply)replies.push(reply);
+    }
+    if(admissible.length>0)this.workMetrics.time('question-apply',()=>this.questions.applyAll(sessionId,admissible));
+   }
    // A restored or replayed unanswered round changes the pending user work the
    // attention snapshot and the auto-mode hold derive from, without a live event.
    // A conversation deleted while its history was replayed must not resurrect.
@@ -1314,6 +1334,7 @@ export class KanbanApp {
   for(const sessionId of sessionIds){
    // A history replay already in flight must not re-apply events or persist after this.
    this.forgottenSessions.add(sessionId);
+   for(const listener of [...this.conversationForgetListeners]){try{listener(sessionId);}catch(error){this.options.report?.(error);}}
    this.cancelDraftPrune(sessionId);
    const saveTimer=this.saveTimers.get(sessionId);
    if(saveTimer!==undefined){clearTimeout(saveTimer);this.saveTimers.delete(sessionId);}
@@ -1341,7 +1362,7 @@ export class KanbanApp {
   if(this.disposed||this.forgottenSessions.has(sessionId))return;
   const promptTime=userPromptTime(event);if(promptTime!==undefined)this.clearInstructionPending(sessionId,promptTime);
   const acceptedEntry=instructionAcceptance(event);if(acceptedEntry!==undefined)this.resolveAcceptedInstruction(sessionId,acceptedEntry);
-  const questionChanged=isEvent(event)&&this.questions.apply(sessionId,event);
+  const questionChanged=isEvent(event)?this.workMetrics.time('question-apply',()=>this.questions.apply(sessionId,event)):false;
   if(questionChanged){this.schedulePersist(sessionId);this.scheduleDraftPrune(sessionId);}
   const taskRelevant=this.locator.hasSession(sessionId);
   // The exceptional capture is the same ownership rule as the ordinary coordinator: a
@@ -1624,11 +1645,17 @@ export class KanbanApp {
   this.observations.prune(new Set(tasks.flatMap(task=>task.sessionIds)));
   const conversationObservations=this.observations.all();
   const published:FullHostSnapshot={...parts,sequence,scripted,...(Object.keys(conversationObservations).length===0?{}:{conversationObservations}),...(Object.keys(scheduleRuntime).length===0?{}:{scheduleRuntime}),...(this.retainedCheckouts.length===0?{}:{retainedCheckouts:this.retainedCheckouts.map(value=>({...value}))}),...(this.attachmentCleanupWarnings.length===0?{}:{attachmentCleanupWarnings:this.attachmentCleanupWarnings.map(value=>({...value}))})};
-  this.snapshotCost.record(performance.now()-startedAt);
+  const duration=performance.now()-startedAt;
+  this.snapshotCost.record(duration);
+  this.workMetrics.record('snapshot',duration);
   return published;
  }
  /** Recent snapshot assembly cost for diagnosis; it adds no copy and no I/O. */
  snapshotMetrics():SnapshotMetricsSummary{return this.snapshotCost.summary();}
+ /** Event-loop delay, per-kind plugin work duration, and read_conversation counters; no copy and no I/O. */
+ hostMetrics():HostMetricsSummary{return {eventLoopDelay:this.eventLoopDelay.summary(),work:this.workMetrics.summary(),readConversation:this.conversationReads.summary()};}
+ /** Observe one conversation's deletion so caches keyed by its id can be dropped. */
+ onConversationForgotten(listener:(sessionId:string)=>void):()=>void{this.conversationForgetListeners.add(listener);return()=>{this.conversationForgetListeners.delete(listener);};}
  /** Publish a new snapshot after publishing or authorization state changed outside a board command. */
  sharingChanged():void{this.assembler.invalidateAuth();this.assembler.invalidateSharing();this.markChanged();}
  /** Execute one publishing action, then reconcile automatic checks and return a fresh snapshot. */
@@ -3390,9 +3417,9 @@ export class KanbanApp {
   this.draftPruneTimers.clear();
   await Promise.allSettled(pendingPrunes.map(sessionId=>this.enqueueDraftWrite(sessionId,()=>this.pruneAnsweredDrafts(sessionId))));
   await this.retentionPrune;
-  await this.flushQuestions();await this.flushQuestionDrafts();await this.flushRevisionAttempts();this.publisher.flush();this.disposed=true;this.scriptedSurface.dispose();this.publisher.dispose();this.attention.dispose();this.turnAdvance.dispose();this.exceptionalTurn.dispose();for(const dispose of this.disposers)dispose();this.listeners.clear();this.worktrees.dispose();this.relocations.dispose();this.operationQueue.dispose();
+  await this.flushQuestions();await this.flushQuestionDrafts();await this.flushRevisionAttempts();this.publisher.flush();this.disposed=true;this.scriptedSurface.dispose();this.publisher.dispose();this.attention.dispose();this.turnAdvance.dispose();this.exceptionalTurn.dispose();for(const dispose of this.disposers)dispose();this.listeners.clear();this.conversationForgetListeners.clear();this.worktrees.dispose();this.relocations.dispose();this.operationQueue.dispose();
   // Disposing the worktree coordinator releases its waiters, so a queued start finishes
   // by recording its known result instead of writing after the host is gone.
   await this.whenFirstStartsSettled();
-  await this.commandTail;await this.drivePromise?.catch(error=>this.options.report?.(error));this.questions.dispose();await this.relocations.settle();}
+  await this.commandTail;await this.drivePromise?.catch(error=>this.options.report?.(error));this.eventLoopDelay.dispose();this.questions.dispose();await this.relocations.settle();}
 }

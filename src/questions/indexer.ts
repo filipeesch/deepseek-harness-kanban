@@ -182,24 +182,100 @@ export function sameQuestionContent(left: QuestionPage, right: QuestionPage): bo
 interface BuiltPage { callId: string; sequence: number; page: QuestionPage; contentRevision: number }
 interface BuiltRound { pages: Map<string, BuiltPage>; latestResult: number }
 
+type CallEvent = Extract<ProjectionEvent, { kind: 'call' }>;
+type StartEvent = Extract<ProjectionEvent, { kind: 'ptc-start' }>;
+type EndEvent = Extract<ProjectionEvent, { kind: 'end' }>;
+type TurnStartEvent = Extract<ProjectionEvent, { kind: 'turn-start' }>;
+type RevisionRequestEvent = Extract<ProjectionEvent, { kind: 'revision-request' }>;
+type RevisionPageEvent = Extract<ProjectionEvent, { kind: 'revision-page' }>;
+
+function pushTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
+  const list = map.get(key);
+  if (list === undefined) map.set(key, [value]);
+  else list.push(value);
+}
+
+/** The last entry of a seq-ordered list strictly before a position. */
+function lastBefore<T extends { seq: number }>(list: readonly T[] | undefined, seq: number, accept: (value: T) => boolean = () => true): T | undefined {
+  if (list === undefined) return undefined;
+  // Binary-search the first entry at or after seq; the accepted answer precedes it.
+  let low = 0;
+  let high = list.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (list[middle]!.seq < seq) low = middle + 1;
+    else high = middle;
+  }
+  for (let index = low - 1; index >= 0; index -= 1) {
+    const value = list[index]!;
+    if (accept(value)) return value;
+  }
+  return undefined;
+}
+
+/** Indexes shared by round building and call/serialization ownership reads; events must be seq-ordered. */
+interface EventIndex {
+  callsById: Map<string, CallEvent[]>;
+  startsById: Map<string, StartEvent[]>;
+  endsByTurn: Map<number, EndEvent[]>;
+  turnStarts: TurnStartEvent[];
+  requests: RevisionRequestEvent[];
+  /** Seq-ordered turn-bearing events with the running maximum turn before each position. */
+  turnEntries: Array<{ seq: number; turn: number }>;
+  turnPrefixMax: number[];
+  lastCallsByCallId: Map<string, CallEvent>;
+}
+
+function indexEvents(events: readonly ProjectionEvent[]): EventIndex {
+  const callsById = new Map<string, CallEvent[]>();
+  const startsById = new Map<string, StartEvent[]>();
+  const endsByTurn = new Map<number, EndEvent[]>();
+  const turnStarts: TurnStartEvent[] = [];
+  const requests: RevisionRequestEvent[] = [];
+  const turnEntries: Array<{ seq: number; turn: number }> = [];
+  const turnPrefixMax: number[] = [];
+  const lastCallsByCallId = new Map<string, CallEvent>();
+  let runningTurn = 0;
+  for (const event of events) {
+    if (event.kind === 'call') {
+      pushTo(callsById, event.callId, event);
+      lastCallsByCallId.set(event.callId, event);
+    } else if (event.kind === 'ptc-start') {
+      pushTo(startsById, event.callId, event);
+    } else if (event.kind === 'end') {
+      pushTo(endsByTurn, event.turn, event);
+    } else if (event.kind === 'turn-start') {
+      turnStarts.push(event);
+    } else if (event.kind === 'revision-request') {
+      requests.push(event);
+    }
+    if ('turn' in event && integer(event.turn)) {
+      turnEntries.push({ seq: event.seq, turn: event.turn });
+      runningTurn = Math.max(runningTurn, event.turn);
+      turnPrefixMax.push(runningTurn);
+    }
+  }
+  return { callsById, startsById, endsByTurn, turnStarts, requests, turnEntries, turnPrefixMax, lastCallsByCallId };
+}
+
 function buildRounds(sessionId: string, entries: Iterable<ProjectionEvent>, dismissedTurns: ReadonlySet<number> = new Set()): readonly QuestionRound[] {
   const events = [...entries].sort((a, b) => a.seq - b.seq);
-  const calls = events.filter((e): e is Extract<ProjectionEvent, { kind: 'call' }> => e.kind === 'call');
-  const starts = events.filter((e): e is Extract<ProjectionEvent, { kind: 'ptc-start' }> => e.kind === 'ptc-start');
-  const ends = events.filter((e): e is Extract<ProjectionEvent, { kind: 'end' }> => e.kind === 'end');
-  const turnStarts = events.filter((e): e is Extract<ProjectionEvent, { kind: 'turn-start' }> => e.kind === 'turn-start');
+  const index = indexEvents(events);
+  const { callsById, startsById, endsByTurn, turnStarts, requests, turnEntries, turnPrefixMax } = index;
   /** The placement of a PTC settlement: its actual native root call proves ownership. */
   const ptcPlacement = (event: Extract<ProjectionEvent, { kind: 'ptc-page' | 'revision-ptc-page' }>): Placement | undefined => {
-    const root = calls.findLast(call => call.callId === event.rootCallId && call.seq < event.seq);
-    if (!root || ends.some(end => end.turn === root.turn && end.seq > root.seq && end.seq < event.seq)) return undefined;
-    const start = starts.findLast(start => start.callId === event.callId && start.seq < event.seq);
+    const root = lastBefore(callsById.get(event.rootCallId), event.seq);
+    if (!root) return undefined;
+    const rootEnds = endsByTurn.get(root.turn);
+    if (rootEnds !== undefined && rootEnds.some(end => end.seq > root.seq && end.seq < event.seq)) return undefined;
+    const start = lastBefore(startsById.get(event.callId), event.seq);
     if (start && (start.rootCallId !== event.rootCallId || start.parentCallId !== event.parentCallId)) return undefined;
     return { turn: root.turn, sequence: start?.seq ?? event.seq };
   };
   /** The turn that owns one page event, using the same ownership rules as the projection always has. */
   const placementOf = (event: ProjectionEvent): Placement | undefined => {
     if (event.kind === 'native-page' || event.kind === 'revision-page') {
-      const call = calls.findLast(call => call.callId === event.callId && call.turn === event.turn && call.seq < event.seq);
+      const call = lastBefore(callsById.get(event.callId), event.seq, candidate => candidate.turn === event.turn);
       return { turn: event.turn, sequence: call?.seq ?? event.seq };
     }
     if (event.kind === 'ptc-page' || event.kind === 'revision-ptc-page') return ptcPlacement(event);
@@ -207,13 +283,16 @@ function buildRounds(sessionId: string, entries: Iterable<ProjectionEvent>, dism
   };
   const rounds = new Map<number, BuiltRound>();
   const creations: Array<{ turn: number; sequence: number; callId: string; page: QuestionPage; resultSeq: number }> = [];
-  const replacements: Array<{ turn: number; seq: number; questionId: string; page: QuestionPage }> = [];
+  const replacementsByTurn = new Map<number, Array<{ seq: number; questionId: string; page: QuestionPage }>>();
   for (const event of events) {
     if (event.kind !== 'native-page' && event.kind !== 'ptc-page' && event.kind !== 'revision-page' && event.kind !== 'revision-ptc-page') continue;
     const placement = placementOf(event);
     if (placement === undefined) continue;
-    if (event.kind === 'revision-page' || event.kind === 'revision-ptc-page') replacements.push({ turn: placement.turn, seq: event.seq, questionId: event.questionId, page: event.page });
-    else creations.push({ turn: placement.turn, sequence: placement.sequence, callId: event.callId, page: event.page, resultSeq: event.seq });
+    if (event.kind === 'revision-page' || event.kind === 'revision-ptc-page') {
+      pushTo(replacementsByTurn, placement.turn, { seq: event.seq, questionId: event.questionId, page: event.page });
+      continue;
+    }
+    creations.push({ turn: placement.turn, sequence: placement.sequence, callId: event.callId, page: event.page, resultSeq: event.seq });
   }
   for (const creation of creations) {
     const round = rounds.get(creation.turn) ?? { pages: new Map<string, BuiltPage>(), latestResult: -1 };
@@ -224,7 +303,16 @@ function buildRounds(sessionId: string, entries: Iterable<ProjectionEvent>, dism
     rounds.set(creation.turn, round);
   }
   const revisions = new Map<number, QuestionRevisionState>();
-  const requests = events.filter((e): e is Extract<ProjectionEvent, { kind: 'revision-request' }> => e.kind === 'revision-request');
+  const lastTurnBefore = (seq: number): number => {
+    let low = 0;
+    let high = turnEntries.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (turnEntries[middle]!.seq < seq) low = middle + 1;
+      else high = middle;
+    }
+    return low === 0 ? 0 : turnPrefixMax[low - 1]!;
+  };
   for (const request of requests) {
     const turn = turnOfRoundId(sessionId, request.roundId);
     if (turn === undefined) continue;
@@ -238,21 +326,33 @@ function buildRounds(sessionId: string, entries: Iterable<ProjectionEvent>, dism
     // The request message is recorded inside the turn that consumes it, so the canonical
     // turn start immediately before it is the owning turn. A record written before turn
     // starts were projected falls back to the next turn number.
-    const enclosing = turnStarts.filter(event => event.seq < request.seq).sort((a, b) => a.seq - b.seq).at(-1);
-    const lastTurn = events.reduce((max, event) => ('turn' in event && integer(event.turn) && event.seq < request.seq ? Math.max(max, event.turn) : max), 0);
-    const responseTurn = enclosing?.turn ?? lastTurn + 1;
-    const end = ends.filter(event => event.turn === responseTurn && event.seq > request.seq).sort((a, b) => a.seq - b.seq).at(-1);
-    if (end === undefined) {
+    const enclosing = lastBefore(turnStarts, request.seq);
+    const responseTurn = enclosing?.turn ?? lastTurnBefore(request.seq) + 1;
+    const responseEnds = endsByTurn.get(responseTurn);
+    const end = responseEnds?.at(-1);
+    if (end === undefined || end.seq <= request.seq) {
       revisions.set(turn, { status: 'pending', requestId: request.requestId, questionId: request.questionId, responseTurn, changed: [] });
       continue;
     }
     // An aborted, interrupted, or failed turn publishes nothing, even when it staged a
     // valid replacement; the original pages and drafts stay as they were.
-    const accepted = end.completed
-      ? replacements
-        .filter(replacement => replacement.turn === responseTurn && replacement.seq > request.seq && replacement.seq < end.seq && pageOfId(replacement.questionId) !== undefined)
-        .sort((a, b) => a.seq - b.seq)
-      : [];
+    const accepted: Array<{ seq: number; questionId: string; page: QuestionPage }> = [];
+    if (end.completed) {
+      const responseReplacements = replacementsByTurn.get(responseTurn) ?? [];
+      // The list is seq-ordered; start at the first replacement after the request.
+      let low = 0;
+      let high = responseReplacements.length;
+      while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (responseReplacements[middle]!.seq <= request.seq) low = middle + 1;
+        else high = middle;
+      }
+      for (let position = low; position < responseReplacements.length; position += 1) {
+        const replacement = responseReplacements[position]!;
+        if (replacement.seq >= end.seq) break;
+        if (pageOfId(replacement.questionId) !== undefined) accepted.push(replacement);
+      }
+    }
     // A turn that returns only dependencies is not a valid revision of the requested page.
     if (!accepted.some(replacement => replacement.questionId === request.questionId)) {
       revisions.set(turn, { status: 'failed', requestId: request.requestId, questionId: request.questionId, responseTurn, changed: [] });
@@ -274,27 +374,30 @@ function buildRounds(sessionId: string, entries: Iterable<ProjectionEvent>, dism
     }
     revisions.set(turn, { status: 'updated', requestId: request.requestId, questionId: request.questionId, responseTurn, changed: changedPages(round, changed) });
   }
-  return freeze([...rounds].map(([turn, round]): QuestionRound => ({
-    id: 'question-round:' + sessionId + ':' + turn,
-    sessionId,
-    turnId: String(turn),
-    pages: [...round.pages.values()].sort((a, b) => a.sequence - b.sequence || a.callId.localeCompare(b.callId)).map((page): RoundPage => ({
-      callId: page.callId,
-      sequence: page.sequence,
-      page: page.page,
-      questionId: questionIdForCall(page.callId),
-      contentRevision: page.contentRevision,
-    })),
-    complete: ends.some(end => end.turn === turn && end.seq > round.latestResult),
-    // A round is retired only by its own submission or by dismissal, both recorded in
-    // the durable no-longer-answerable list. An ordinary chat message never retires it:
-    // it cannot tell an answer from a steering remark, and on a stack it would retire
-    // every other open round too. The retired round stays in the projection so the
-    // client can drop its draft in the same frame; its stored pages are pruned, so a
-    // reload no longer presents it.
-    answered: dismissedTurns.has(turn),
-    ...(revisions.has(turn) ? { revision: revisions.get(turn)! } : {}),
-  })).sort((a, b) => Number(a.turnId) - Number(b.turnId)));
+  return freeze([...rounds].map(([turn, round]): QuestionRound => {
+    const finalEnd = endsByTurn.get(turn)?.at(-1);
+    return {
+      id: 'question-round:' + sessionId + ':' + turn,
+      sessionId,
+      turnId: String(turn),
+      pages: [...round.pages.values()].sort((a, b) => a.sequence - b.sequence || a.callId.localeCompare(b.callId)).map((page): RoundPage => ({
+        callId: page.callId,
+        sequence: page.sequence,
+        page: page.page,
+        questionId: questionIdForCall(page.callId),
+        contentRevision: page.contentRevision,
+      })),
+      complete: finalEnd !== undefined && finalEnd.seq > round.latestResult,
+      // A round is retired only by its own submission or by dismissal, both recorded in
+      // the durable no-longer-answerable list. An ordinary chat message never retires it:
+      // it cannot tell an answer from a steering remark, and on a stack it would retire
+      // every other open round too. The retired round stays in the projection so the
+      // client can drop its draft in the same frame; its stored pages are pruned, so a
+      // reload no longer presents it.
+      answered: dismissedTurns.has(turn),
+      ...(revisions.has(turn) ? { revision: revisions.get(turn)! } : {}),
+    };
+  }).sort((a, b) => Number(a.turnId) - Number(b.turnId)));
 }
 
 /** The changed pages in the round's own page order. */
@@ -311,6 +414,7 @@ function changedPages(round: BuiltRound, changed: ReadonlyMap<string, boolean>):
 /** Canonical-event projection independent of native registration, storage, and presentation. */
 export class QuestionIndex {
   private events = new Map<string, Map<number, ProjectionEvent>>();
+  private maxSeq = new Map<string, number>();
   private dismissed = new Map<string, Set<number>>();
   private rounds = new Map<string, readonly QuestionRound[]>();
   private revisions = new Map<string, number>();
@@ -327,11 +431,43 @@ export class QuestionIndex {
     if (!entry) return false;
     const session = this.events.get(sessionId) ?? new Map<number, ProjectionEvent>();
     if (session.has(entry.seq)) return false;
+    const previousMax = this.maxSeq.get(sessionId) ?? -1;
+    // A call, nested start, human message, or turn start above every admitted event
+    // cannot change an existing round, so the projection stays untouched while the
+    // event is still admitted (and therefore persisted by the host).
+    const inert = (entry.kind === 'call' || entry.kind === 'ptc-start' || entry.kind === 'human' || entry.kind === 'turn-start')
+      && entry.seq > previousMax;
     session.set(entry.seq, entry);
+    if (entry.seq > previousMax) this.maxSeq.set(sessionId, entry.seq);
     this.events.set(sessionId, session);
+    if (inert) return true;
     this.rebuild(sessionId);
     this.emit();
     return true;
+  }
+
+  /**
+   * Admit a batch (for example a replayed log) with one rebuild and one notification.
+   * Returns the number of newly admitted projection events.
+   */
+  applyAll(sessionId: string, events: Iterable<QuestionEvent>): number {
+    if (this.disposed || !id(sessionId)) return 0;
+    const session = this.events.get(sessionId) ?? new Map<number, ProjectionEvent>();
+    let admitted = 0;
+    let highest = this.maxSeq.get(sessionId) ?? -1;
+    for (const event of events) {
+      const entry = normalize(event);
+      if (!entry || session.has(entry.seq)) continue;
+      session.set(entry.seq, entry);
+      if (entry.seq > highest) highest = entry.seq;
+      admitted += 1;
+    }
+    if (admitted === 0) return 0;
+    this.events.set(sessionId, session);
+    if (highest >= 0) this.maxSeq.set(sessionId, highest);
+    this.rebuild(sessionId);
+    this.emit();
+    return admitted;
   }
 
   /** Stable snapshots between changes, suitable for useSyncExternalStore consumers. */
@@ -372,14 +508,12 @@ export class QuestionIndex {
    */
   turnOfCall(sessionId: string, callId: string): number | undefined {
     const events = [...(this.events.get(sessionId)?.values() ?? [])].sort((a, b) => a.seq - b.seq);
-    const calls = events.filter((event): event is Extract<ProjectionEvent, { kind: 'call' }> => event.kind === 'call');
-    const direct = calls.findLast(call => call.callId === callId);
+    const index = indexEvents(events);
+    const direct = index.callsById.get(callId)?.at(-1);
     if (direct !== undefined) return direct.turn;
-    const start = events
-      .filter((event): event is Extract<ProjectionEvent, { kind: 'ptc-start' }> => event.kind === 'ptc-start')
-      .findLast(candidate => candidate.callId === callId);
+    const start = index.startsById.get(callId)?.at(-1);
     if (start === undefined) return undefined;
-    return calls.findLast(call => call.callId === start.rootCallId && call.seq < start.seq)?.turn;
+    return lastBefore(index.callsById.get(start.rootCallId), start.seq)?.turn;
   }
 
   /** Restore previously dismissed turns when a durable write could not be completed. */
@@ -414,6 +548,7 @@ export class QuestionIndex {
     if (this.disposed || !id(sessionId)) return;
     let changed = false;
     if (this.events.delete(sessionId)) changed = true;
+    if (this.maxSeq.delete(sessionId)) changed = true;
     if (this.dismissed.delete(sessionId)) changed = true;
     if (this.rounds.delete(sessionId)) changed = true;
     if (this.revisions.delete(sessionId)) changed = true;
@@ -484,12 +619,12 @@ export class QuestionIndex {
     const events = [...(this.events.get(sessionId)?.values() ?? [])].sort((a, b) => a.seq - b.seq);
     const dismissedTurns = new Set([...(this.dismissed.get(sessionId) ?? []), ...retiring]);
     if (dismissedTurns.size === 0) return events.map(event => copyEvent(event));
-    const calls = events.filter((event): event is Extract<ProjectionEvent, { kind: 'call' }> => event.kind === 'call');
+    const index = indexEvents(events);
     const ownsDismissedTurn = (turn: number): boolean => dismissedTurns.has(turn);
     return events.filter(event => {
       if (event.kind === 'native-page' || event.kind === 'revision-page') return !ownsDismissedTurn(event.turn);
       if (event.kind === 'ptc-page' || event.kind === 'revision-ptc-page') {
-        const root = calls.findLast(call => call.callId === event.rootCallId);
+        const root = index.lastCallsByCallId.get(event.rootCallId);
         return root === undefined || !ownsDismissedTurn(root.turn);
       }
       if (event.kind === 'revision-request') {
@@ -523,6 +658,9 @@ export class QuestionIndex {
     for (const turn of restoredDismissed) if (!dismissed.has(turn)) { dismissed.add(turn); changed = true; }
     if (!changed) return false;
     this.events.set(sessionId, merged);
+    let highest = -1;
+    for (const thisEvent of merged.values()) if (thisEvent.seq > highest) highest = thisEvent.seq;
+    if (highest >= 0) this.maxSeq.set(sessionId, highest);
     if (dismissed.size > 0) this.dismissed.set(sessionId, dismissed);
     this.rebuild(sessionId);
     this.emit();
@@ -548,6 +686,12 @@ export class QuestionIndex {
       if (dismissed.length > 0) nextDismissed.set(value.sessionId, new Set(dismissed));
     }
     this.events = next;
+    this.maxSeq.clear();
+    for (const [sessionId, events] of next) {
+      let highest = -1;
+      for (const event of events.values()) if (event.seq > highest) highest = event.seq;
+      if (highest >= 0) this.maxSeq.set(sessionId, highest);
+    }
     this.dismissed = nextDismissed;
     this.rounds.clear();
     this.revisions.clear();
@@ -560,6 +704,7 @@ export class QuestionIndex {
     this.disposed = true;
     this.listeners.clear();
     this.events.clear();
+    this.maxSeq.clear();
     this.dismissed.clear();
     this.rounds.clear();
     this.revisions.clear();

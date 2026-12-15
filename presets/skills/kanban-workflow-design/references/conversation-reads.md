@@ -11,7 +11,9 @@ person for a transcript.
 open or closed, without starting a turn, delivering a message, resuming the agent, or exporting a log.
 The caller chooses `limit` and pages backward with the `next` cursor; a new call without `before`
 reads the newest page again. Visible messages are counted after filtering and returned oldest-first
-inside each page.
+inside each page. Read the newest page with a larger `limit` when you need recent context, use
+`before` only to locate one specific record, and never loop over the full history; repeated reads by
+one conversation are capped.
 
 The page contains human input, displayed structured questions and their submitted answers, visible
 assistant text, and messages other agents addressed to the conversation. Each message is attributed to

@@ -26,12 +26,14 @@ export function createProcessOwnership(platform: NodeJS.Platform = process.platf
 }
 
 /** The processes that still carry one run's token, as the host can read them. */
-export function ownedProcesses(marker: string, platform: NodeJS.Platform = process.platform): number[] {
+export async function ownedProcesses(marker: string, platform: NodeJS.Platform = process.platform): Promise<number[]> {
   const table = hostTable(platform);
   // An empty set here would read as proof that nothing survives, which no platform
   // without an ownership primitive can claim.
   if (table === undefined) throw new Error(WINDOWS_UNSUPPORTED);
-  return [...new Set(markerNeedles(marker).flatMap(needle => table.candidates(needle)))];
+  const found: number[] = [];
+  for (const needle of markerNeedles(marker)) found.push(...await table.candidates(needle));
+  return [...new Set(found)];
 }
 
 /** Terminates the processes that still carry one run's token, as the host can. */
