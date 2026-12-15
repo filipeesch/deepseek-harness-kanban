@@ -10,6 +10,7 @@ import { createScriptedVariables } from './variables.js';
 import { TYPESCRIPT_PRELUDE, executeCapturedProgram, verifyExecutors, verifyProgramRuntime } from './executor.js';
 import { createBashRetry, type BashRetryOptions } from './retry.js';
 import type { ScriptedPolicyPort, ScriptedRuntime, ScriptedScope, ExecuteRequest, ExecutionOutcome, NativePtcPort, NativeShellPort, SimulatedShellCall, SimulatedShellResponse, TestProgramOutcome, TestProgramRequest } from './ports.js';
+import type { HostWorkMetrics } from '../host-metrics.js';
 import { PROGRAM_OUTPUT_MAX_BYTES, programOutput, type ProgramOutputContract } from './runtime-result.js';
 import { KanbanError } from '../../shared/errors.js';
 import { ScriptedRuntimeError, failure } from './ports.js';
@@ -34,6 +35,8 @@ export interface ScriptedRuntimeOptions {
   guardPath?: string;
   /** Reports one host-compatibility fact once per runtime; never a task change. */
   report?: (error: unknown) => void;
+  /** Records process-sweep durations for the host diagnostic; absent keeps no sample. */
+  metrics?: HostWorkMetrics;
 }
 /**
  * The filesystem-only lease reader, deliberately independent of the optional
@@ -171,7 +174,11 @@ export function createScriptedRuntime(options: ScriptedRuntimeOptions): Scripted
         lifetime = await createNativeLifetime({
           register: witness => release ? release.register(witness) : Promise.reject(new Error('Native resource lease was not admitted.')),
           settled: token => release ? release.settled(token) : Promise.reject(new Error('Native resource lease was not admitted.')),
-          sweep: (marker, exclude) => processOwnership.sweep(marker, exclude),
+          sweep: async (marker, exclude) => {
+            const startedAt = performance.now();
+            try { await processOwnership.sweep(marker, exclude); }
+            finally { options.metrics?.record('process-sweep', performance.now() - startedAt); }
+          },
           directory: options.privateDirectory,
           ...(options.guardPath === undefined ? {} : { guardPath: options.guardPath }),
         });

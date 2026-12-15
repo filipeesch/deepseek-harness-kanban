@@ -168,6 +168,30 @@ describe('conversation question persistence', () => {
     expect(saves).toEqual(['s', 's']);
   });
 
+  it('persists an inert event admitted after a round without rebuilding or notifying the feed', async () => {
+    vi.useFakeTimers();
+    const saves: QuestionSessionRecord[] = [];
+    const store: QuestionStore = { load: () => undefined, save: async (_id, record) => { saves.push(structuredClone(record)); }, remove: async () => false };
+    const app = await appWith(store);
+    app.observe('s', call(1, 1, 'a'));
+    app.observe('s', result(2, 1, 'a'));
+    app.observe('s', end(3, 1));
+    await vi.advanceTimersByTimeAsync(250);
+    expect(saves).toHaveLength(1);
+    const revision = app.questions.revisionOf('s');
+    let notifications = 0;
+    app.questions.subscribe(() => { notifications += 1; });
+    app.observe('s', human(4));
+    expect(app.questions.revisionOf('s')).toBe(revision);
+    expect(notifications).toBe(0);
+    expect(app.questions.pending('s')).toBe(true);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(saves).toHaveLength(2);
+    expect(saves.at(-1)!.events.some(event => event.kind === 'human' && event.seq === 4)).toBe(true);
+    expect((await app.rounds('s'))[0]!.pages).toHaveLength(1);
+    await app.close();
+  });
+
   it('reports a write failure and keeps the in-memory round available', async () => {
     vi.useFakeTimers();
     const report = vi.fn();

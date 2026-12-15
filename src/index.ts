@@ -186,6 +186,8 @@ export async function openHubSharing(ctx:Context,hubs:HubRepository,options:HubS
  const discovery=options.discovery??new GoogleDriveLocalDiscovery({
   adapter:createDriveDiscoveryAdapter({platform:options.platform??process.platform,home,fs:discoveryFs,...(options.runner===undefined?{}:{runner:options.runner}),...(options.env===undefined?{}:{env:options.env})}),
   fs:discoveryFs,
+  onChange:()=>notify(),
+  ...(options.report===undefined?{}:{report:options.report}),
  });
  const providers=new SharingProviderRegistry([
   createGitProviderDescriptor({root,...(options.runner===undefined?{}:{runner:options.runner})}),
@@ -313,7 +315,7 @@ export async function apply(ctx:Context):Promise<void>{
  // card ownership, explicit lineage, and native workspace membership, never a guess.
  const conversationWorkspaces=()=>ctx.workspaceRegistry.list().map(workspace=>({id:String(workspace.id),sessionIds:workspace.sessionIds.map(String)}));
  const conversationAccess:ConversationAccessPorts={
-  bySession:id=>{const located=app.locator.bySession(id);return located===undefined?undefined:{hubId:located.hubId,taskId:located.task.id};},
+  bySession:id=>{const located=app.locator.viewBySession(id);return located===undefined?undefined:{hubId:located.hubId,taskId:located.task.id};},
   byTask:id=>{const located=app.locator.byTask(id);return located===undefined?undefined:{hubId:located.hubId};},
   lineage:hubSkillLineage,
   workspaces:async()=>conversationWorkspaces(),
@@ -323,7 +325,7 @@ export async function apply(ctx:Context):Promise<void>{
   scope:async sessionId=>{
    try{
     return await resolveHubSkillScope({
-     locator:{bySession:id=>{const located=app.locator.bySession(id);return located===undefined?undefined:{hubId:located.hubId};}},
+     locator:{bySession:id=>{const located=app.locator.viewBySession(id);return located===undefined?undefined:{hubId:located.hubId};}},
      lineage:hubSkillLineage,
      workspaces:async()=>ctx.workspaceRegistry.list().map(workspace=>({id:String(workspace.id),sessionIds:workspace.sessionIds.map(String)})),
      hubs:()=>hubs.list().map(hub=>({id:hub.id,projects:hub.projects.map(project=>({...(project.workspaceId===undefined?{}:{workspaceId:project.workspaceId})}))})),
@@ -350,7 +352,7 @@ export async function apply(ctx:Context):Promise<void>{
  const boardToolPolicy=createBoardToolPolicy({
   // A fork or a delegated child is created before it is attached to its task, so the
   // lookup follows the session's ancestry instead of waiting for the attachment.
-  policy:{allowlist:id=>boardAllowlistFor({boardOf:sessionId=>app.locator.bySession(sessionId)?.board.workflow,parentOf:sessionId=>{try{const header=ctx.sessions.get(SessionId(sessionId))?.header;return header?.parentSession===undefined?undefined:String(header.parentSession);}catch{return undefined;}}},id)},
+  policy:{allowlist:id=>boardAllowlistFor({boardOf:sessionId=>app.locator.viewBySession(sessionId)?.board.workflow,parentOf:sessionId=>{try{const header=ctx.sessions.get(SessionId(sessionId))?.header;return header?.parentSession===undefined?undefined:String(header.parentSession);}catch{return undefined;}}},id)},
   catalog:()=>ctx.tools.definitions().map(definition=>definition.name),
   restrict:(agent,deny)=>(agent as unknown as {ctx:Context}).ctx.tools.restrict({deny:[...deny]}),
   report,
@@ -367,7 +369,7 @@ export async function apply(ctx:Context):Promise<void>{
   // Optional child injection grants access without making conventional boards
   // depend on providers that might not be installed in this profile.
   const runtimeFiber=ctx.inject(['fs','shell','ptcRuntime','sandbox'],child=>{
-   const detach=app.attachScriptedRuntime(createScriptedRuntime({context:child,privateDirectory:join(profile.dir,'kanban-private','scripted'),report}));
+   const detach=app.attachScriptedRuntime(createScriptedRuntime({context:child,privateDirectory:join(profile.dir,'kanban-private','scripted'),report,metrics:app.workMetrics}));
    child.effect(()=>detach,'kanban.scriptedRuntime');
   });
   ctx.effect(()=>()=>runtimeFiber.dispose(),'kanban.optionalScriptedRuntime');
@@ -479,9 +481,12 @@ const sessionParent=(session:unknown):string|undefined=>{
 };
 offTools=registerProductTools(ctx,app,taskMessages,{revisions,images:createWorkflowImagePort(ctx),plans:createPlanFilePort(ctx),coordinationPlans:new CoordinationPlans(app.hubs),sessionOrigin,sessionParent,
   conversations:{
+   workMetrics:app.workMetrics,
+   readMetrics:app.conversationReads,
+   onForget:listener=>app.onConversationForgotten(listener),
    history:async id=>(await history.read(id,{signal:AbortSignal.any([lifetime.signal,AbortSignal.timeout(30_000)])})).events,
    authorize:(caller,target)=>authorizeTranscript(conversationAccess,caller,target),
-   conversation:id=>{const located=app.locator.bySession(id);if(located===undefined)return undefined;const agent=conversationAgent(located.task,id);return {taskId:located.task.id,...(agent===undefined?{}:{agent}),open:!located.task.closedSessionIds.includes(id),columnId:located.task.columnId};},
+   conversation:id=>{const located=app.locator.viewBySession(id);if(located===undefined)return undefined;const agent=conversationAgent(located.task,id);return {taskId:located.task.id,...(agent===undefined?{}:{agent}),open:!located.task.closedSessionIds.includes(id),columnId:located.task.columnId};},
    receivedSender:source=>{
     const recordedTask=typeof source.senderTaskId==='string'&&source.senderTaskId.length>0?source.senderTaskId:undefined;
     const senderSessionId=typeof source.senderSessionId==='string'&&source.senderSessionId.length>0?source.senderSessionId:undefined;
@@ -490,10 +495,10 @@ offTools=registerProductTools(ctx,app,taskMessages,{revisions,images:createWorkf
     if(source.senderKind==='standalone')return {kind:'standalone' as const,...(senderSessionId===undefined?{}:{sessionId:senderSessionId})};
     if(source.senderKind==='card'&&recordedTask!==undefined)return {kind:'card' as const,taskId:recordedTask,...(senderSessionId===undefined?{}:{sessionId:senderSessionId}),...(typeof source.senderAgent==='string'&&source.senderAgent.length>0?{agent:source.senderAgent}:{})};
     // A legacy record without a sender kind falls back to current membership.
-    const senderTaskId=recordedTask??(senderSessionId===undefined?undefined:app.locator.bySession(senderSessionId)?.task.id);
+    const senderTaskId=recordedTask??(senderSessionId===undefined?undefined:app.locator.viewBySession(senderSessionId)?.task.id);
     if(senderTaskId===undefined)return {kind:'standalone' as const,...(senderSessionId===undefined?{}:{sessionId:senderSessionId})};
     const recorded=typeof source.senderAgent==='string'&&source.senderAgent.length>0?source.senderAgent:undefined;
-    const bound=senderSessionId===undefined?undefined:conversationAgent(app.hubs.findTask(senderTaskId)?.task??{sessionRoles:undefined},senderSessionId);
+    const bound=senderSessionId===undefined?undefined:conversationAgent(app.hubs.findTaskView(senderTaskId)?.task??{sessionRoles:undefined},senderSessionId);
     const agent=recorded??bound;
     return {kind:'card' as const,taskId:senderTaskId,...(senderSessionId===undefined?{}:{sessionId:senderSessionId}),...(agent===undefined?{}:{agent})};
    },
@@ -501,7 +506,7 @@ offTools=registerProductTools(ctx,app,taskMessages,{revisions,images:createWorkf
   standaloneMessages:{
    currentHub:(caller,target)=>standaloneAffiliation(conversationAccess,conversationWorkspaces(),caller,target)?.hubId,
    executable:agent=>ctx.tools.executable('send_task_message',agent),
-   hasTask:id=>app.locator.bySession(id)!==undefined,
+   hasTask:id=>app.locator.viewBySession(id)!==undefined,
    authorize:async(caller,target)=>{
     const value=await authorizeStandaloneSend(conversationAccess,caller,target);
     if(value===undefined)return undefined;
@@ -550,7 +555,7 @@ offTools=registerProductTools(ctx,app,taskMessages,{revisions,images:createWorkf
  heldBatch=registerHeldMessageBatch(ctx,{locateBySession:id=>app.locator.bySession(id),events:async id=>(await history.read(id,{signal:lifetime.signal})).events,pending:agent=>[...agent.inbox.nextTurn,...agent.inbox.nextStep],release:(taskId,ids)=>app.finalizeHeldMessages(taskId,ids),releaseOthers:(taskId,columnId,sessionId)=>app.releaseSeparately(taskId,columnId,sessionId),retireEntry:(taskId,entryId)=>app.retireInstructionEntry(taskId,entryId),checkpoint:async id=>{const session=ctx.sessions.get(SessionId(id));if(session===undefined)throw new Error('The conversation is not live, so its record cannot be checkpointed.');return await ctx.sessions.flush(session);},report});
  offHeldBatch=()=>{heldBatch?.dispose();heldBatch=undefined;};
  const adopter=new ForkAdopter({
-  locate:sessionId=>{const located=app.locator.bySession(sessionId);return located===undefined?undefined:{hubId:located.hubId,taskId:located.task.id,effectiveCwd:located.task.effectiveCwd};},
+  locate:sessionId=>{const located=app.locator.viewBySession(sessionId);return located===undefined?undefined:{hubId:located.hubId,taskId:located.task.id,effectiveCwd:located.task.effectiveCwd};},
   directory:sessionId=>native.sessions.directory(sessionId),
   setDirectory:(sessionId,directory,signal)=>native.sessions.setDirectory(sessionId,directory,signal),
   // Adoption runs detached, after the agent was created, so the board policy is
@@ -575,7 +580,7 @@ offTools=registerProductTools(ctx,app,taskMessages,{revisions,images:createWorkf
   // A host that records no fork lineage still copies the source log prefix into
   // the branch, so the shared prefix proves which conversation it came from.
   inheritsPrefix:createInheritedPrefixCheck(sessionId=>history.read(sessionId,{signal:lifetime.signal})),
-  taskOfSession:sessionId=>app.locator.bySession(sessionId)?.task.id,
+  taskOfSession:sessionId=>app.locator.viewBySession(sessionId)?.task.id,
   signal:lifetime.signal,
  }));
  await app.initialize();

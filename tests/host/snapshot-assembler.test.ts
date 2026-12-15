@@ -67,6 +67,24 @@ describe('snapshot assembler', () => {
     expect(sharing).toHaveBeenCalledTimes(2);
   });
 
+  it('memoizes the sharing signature per repository revision', async () => {
+    let current = state();
+    const signature = vi.fn((value: KanbanState) => value.hubs[0]!.boards[0]!.workflowYaml.length);
+    const sharing = vi.fn(() => ({ hub: {} as never }));
+    const assembler = new SnapshotAssembler({ hubs: { snapshot: () => current }, sharing, signature });
+    const first = await assembler.assemble(conversations);
+    await assembler.assemble(conversations);
+    expect(signature).toHaveBeenCalledTimes(1);
+    expect(sharing).toHaveBeenCalledTimes(1);
+    // A repository change recomputes both the signature and the sharing view.
+    current = state(hub => { hub.boards[0]!.workflowYaml = 'name: Flow changed'; });
+    assembler.invalidateState();
+    const changed = await assembler.assemble(conversations);
+    expect(signature).toHaveBeenCalledTimes(2);
+    expect(sharing).toHaveBeenCalledTimes(2);
+    expect(changed.sharing).not.toBe(first.sharing);
+  });
+
   it('reuses cached views until the sharing state changes', async () => {
     const sharing = vi.fn(() => ({ hub: {} as never }));
     const assembler = new SnapshotAssembler({ hubs: { snapshot: () => state() }, sharing });

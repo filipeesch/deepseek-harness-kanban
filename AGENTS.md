@@ -32,6 +32,13 @@ Release and install-address rules live in [Releases](docs/development/releases.m
 - Prefer the documented replacement; never add a new use of a deprecated API.
 - When no replacement exists, treat it as a design problem: look for an adjacent public hook, a local adapter, or another integration point, and record the chosen alternative and its trade-offs in the change design. Keep the deprecated use only as a temporary fallback until that alternative lands.
 
+## Main thread
+
+- Never block the Host main thread with synchronous I/O or long synchronous computation in request, event, or tool paths. Use `async`/`await` with asynchronous APIs (`node:fs/promises`, `spawn`/`execFile` instead of `execFileSync`, async storage and host services). Do not use `*Sync` APIs, busy waits, or synchronous child processes there.
+- Keep each synchronous unit of work inside the 50 ms budget in [Verification](docs/development/verification.md) and record its duration with the existing host work metrics.
+- When a measured unit cannot fit the budget, move pure CPU work off the main thread with a small bounded `worker_threads` pool, or leave it to the owning DSH/host service when the work is not the plugin's. Prefer compact payloads and transferable buffers over large object graphs, honor cancellation and ordering, and bound memory.
+- Measure the transfer cost before offloading: if the serialization plus the worker round trip costs more than the in-thread computation, keep it on the main thread inside the budget and record the measurement. `async`/`await` hides I/O wait, not CPU time.
+
 ## Verification
 
 Verification procedure, isolated lanes, and the smoke checklist live in [Verification](docs/development/verification.md). Acceptance never uses the owner's profile or a real model, model traffic stays deterministic under replay, and evidence is never committed.

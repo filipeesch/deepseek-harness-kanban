@@ -1,0 +1,84 @@
+# host-responsiveness Specification
+
+## Purpose
+
+Keeps the plugin's synchronous work on the Host main thread short, and makes a regression visible without a manual profile.
+
+## ADDED Requirements
+
+### Requirement: Synchronous plugin work stays inside a main-thread budget
+Each synchronous slice of plugin work on the Host main thread (one question-projection event or one transcript projection) SHALL complete within 50 ms for the reference workload and SHALL NOT grow faster than linearly with log size. The reference workload is a deterministic 23,556-event log with the proportions of the measured real log, read while several other conversations are active. Event-loop delay p99 is the blocking signal for the Host.
+
+#### Scenario: Projecting a large conversation
+- **WHEN** the transcript of a conversation whose log holds 23,556 events is projected
+- **THEN** the projection completes in under 100 ms
+- **AND** the baseline before this requirement was 4,883 ms for the same event count
+
+#### Scenario: Applying one live event
+- **WHEN** one event is applied to a conversation whose log already holds 23,556 events
+- **THEN** the application completes in under 2 ms on average and under 50 ms at its worst
+
+#### Scenario: A page of a long conversation does not stall the Host
+- **WHEN** a caller reads page after page of a 23.5k-event conversation
+- **THEN** no synchronous slice of plugin work in that period exceeds the budget
+- **AND** other conversations keep receiving their events and snapshots between pages
+
+### Requirement: Wall-clock work durations are recorded separately from blocking slices
+Snapshot assembly, process-table sweeps, and conversation-facts reads SHALL record their wall-clock duration over the whole operation, including awaited storage, child-process, or host-service work. A breach of the 50 ms threshold on those kinds includes waiting time and is not proof of main-thread blocking; the synchronous kinds are question-apply and transcript-project.
+
+#### Scenario: Awaiting work does not look like a blocking slice
+- **WHEN** a snapshot assembly, process-table sweep, or facts read waits longer than 50 ms for storage, a child process, or a host service
+- **THEN** its recorded duration is wall time and does not by itself prove main-thread blocking
+
+### Requirement: A snapshot does not repeat work that its inputs did not change
+Assembling a snapshot SHALL NOT recompute the sharing signature when the repository has not changed since the previous snapshot, SHALL NOT wait for or run Google Drive discovery, and SHALL present the most recent discovery result while a refresh runs in the background. The published snapshot content SHALL be identical to the content published before this requirement, and a refresh that finishes SHALL be published.
+
+#### Scenario: Unchanged repository
+- **WHEN** two snapshots are assembled and the repository did not change between them
+- **THEN** the second snapshot does not hash the workflow documents again
+
+#### Scenario: Changed repository
+- **WHEN** a board's workflow document changes
+- **THEN** the next snapshot reflects it
+
+#### Scenario: Stale Drive discovery
+- **WHEN** a snapshot is assembled while the last Drive discovery result is older than its cache lifetime
+- **THEN** the snapshot is assembled from the last result without waiting
+- **AND** a refresh starts in the background and its result is published when it completes
+
+### Requirement: Process-table sweeps do not block the Host
+Scanning the process table to prove ownership of scripted processes SHALL NOT block the Host main thread while the operating system lists processes. Ownership proof, exclusions, timeouts, and the result of a sweep SHALL be unchanged.
+
+#### Scenario: A sweep runs while other work is pending
+- **WHEN** a sweep scans the process table
+- **THEN** timers and conversation events are processed during the scan
+
+#### Scenario: A stalled process listing
+- **WHEN** the process listing does not finish within its timeout
+- **THEN** the sweep fails the proof as before and the Host stays responsive
+
+### Requirement: Event-loop delay and work duration are observable
+The Host SHALL record event-loop delay (at least the 99th percentile and the maximum over a recent window) and, for each kind of plugin work named in the budget, the count and the latest, maximum, and 95th-percentile duration over the same window. It SHALL expose them in the existing diagnostic read beside the snapshot metrics. Recording SHALL NOT copy Hub or conversation state, SHALL NOT write to storage, SHALL NOT change any published value, and SHALL keep a bounded memory footprint.
+
+#### Scenario: Diagnostic read under load
+- **WHEN** several conversations emit events while a conversation is read
+- **THEN** the diagnostic read reports event-loop delay and, for each kind of work, its count, latest, maximum, and 95th-percentile duration for the recent window
+
+#### Scenario: Budget breach is visible
+- **WHEN** one unit of plugin work exceeds the 50 ms budget
+- **THEN** the diagnostic read reports it in that kind's maximum and counts the breach
+
+#### Scenario: Measurement disabled
+- **WHEN** measurement is disabled
+- **THEN** no sample is kept and every published value is unchanged
+
+### Requirement: The budget is enforced by a deterministic lane
+The repository SHALL include a lane that builds the 23,556-event reference log deterministically (no model, no network, no owner data), runs it with several active conversations, and fails when projecting the log reaches 100 ms, when applying one event averages 2 ms or more, or when the corrected projection differs from the previous algorithm on the same log. The lane SHALL be part of `pnpm run check`.
+
+#### Scenario: Regression introduced
+- **WHEN** a change makes the projection of the reference log take 100 ms or more
+- **THEN** the lane fails
+
+#### Scenario: Result equivalence
+- **WHEN** the lane projects the reference log with the corrected and the previous algorithm
+- **THEN** the rounds and the transcript records are identical

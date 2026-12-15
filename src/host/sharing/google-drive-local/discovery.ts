@@ -22,6 +22,9 @@ export interface GoogleDriveLocalDiscoveryOptions {
   now?: () => number;
   cacheMs?: number;
   maxEntries?: number;
+  /** Called after a background refresh publishes a newer view, so the host can publish it. */
+  onChange?: () => void;
+  report?: (error: unknown) => void;
 }
 
 export interface LocatedDriveFolder {
@@ -43,11 +46,17 @@ function driveError(code: string, message: string, details: Record<string, unkno
  * local evidence only, caches the result briefly, and confines every listing to
  * a discovered location.
  */
+/** Whether two projected discovery views carry the same published facts. */
+function sameView(left: DriveDiscoveryView, right: DriveDiscoveryView): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
 export class GoogleDriveLocalDiscovery {
   private readonly now: () => number;
   private readonly cacheMs: number;
   private readonly maxEntries: number;
   private cached: { at: number; view: DriveDiscoveryView } | undefined;
+  private refreshing: Promise<DriveDiscoveryView> | undefined;
 
   constructor(private readonly options: GoogleDriveLocalDiscoveryOptions) {
     this.now = options.now ?? (() => Date.now());
@@ -60,13 +69,43 @@ export class GoogleDriveLocalDiscovery {
   /** Path rules follow the discovered platform, not the host running the tests. */
   private get paths(): typeof path { return this.platform === 'win32' ? path.win32 : path.posix; }
 
-  async roots(): Promise<DriveDiscoveryView> {
-    if (this.cached !== undefined && this.now() - this.cached.at < this.cacheMs) return this.cached.view;
+  /**
+   * The discovered roots. A fresh cache answers immediately. A stale cache returns
+   * the last view without waiting and refreshes in the background, publishing the
+   * newer view through onChange; a fresh proof (for example a mount guard) passes
+   * fresh: true and waits for the real read. The first read always waits.
+   */
+  async roots(options: { fresh?: boolean } = {}): Promise<DriveDiscoveryView> {
+    if (this.cached !== undefined) {
+      if (this.now() - this.cached.at < this.cacheMs) return this.cached.view;
+      if (options.fresh !== true) {
+        this.refreshInBackground();
+        return this.cached.view;
+      }
+    }
     return this.refresh();
   }
 
-  /** Re-read every local source, bypassing the cache. */
-  async refresh(): Promise<DriveDiscoveryView> {
+  /** Re-read every local source, bypassing the cache; concurrent callers share one read. */
+  refresh(): Promise<DriveDiscoveryView> {
+    if (this.refreshing !== undefined) return this.refreshing;
+    const run = this.read();
+    this.refreshing = run;
+    return run.finally(() => { if (this.refreshing === run) this.refreshing = undefined; });
+  }
+
+  private refreshInBackground(): void {
+    if (this.refreshing !== undefined) return;
+    const previous = this.cached?.view;
+    const pending = this.refresh();
+    void pending.then(view => {
+      // Publish only a changed discovery view; a periodic refresh that re-reads the
+      // same state must not wake the Host snapshot path.
+      if (previous === undefined || !sameView(previous, view)) this.options.onChange?.();
+    }).catch(error => { this.options.report?.(error); });
+  }
+
+  private async read(): Promise<DriveDiscoveryView> {
     const evidence = await this.options.adapter.discover();
     const locations: DriveLocationView[] = [];
     const byIdentity = new Map<string, number>();
@@ -99,7 +138,8 @@ export class GoogleDriveLocalDiscovery {
 
   /** The discovered location that contains a path, after resolving symbolic links. */
   async locate(value: string): Promise<LocatedDriveFolder | undefined> {
-    const view = await this.roots();
+    // Binding and browsing need a current proof, not a stale-while-revalidate view.
+    const view = await this.roots({ fresh: true });
     const resolved = await this.options.fs.realpath(value);
     for (const location of view.locations) {
       const root = await this.options.fs.realpath(location.rootPath);

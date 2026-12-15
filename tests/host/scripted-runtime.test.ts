@@ -334,9 +334,9 @@ describe('bounded diagnostics, native policy, and exclusive resource ownership',
     // A process without the token must never be touched by the host sweep.
     const unrelated = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { stdio: 'ignore', env: { ...process.env } });
     try {
-      await expect.poll(() => ownedProcesses(marker).length, { timeout: 5000 }).toBe(1);
+      await expect.poll(async () => (await ownedProcesses(marker)).length, { timeout: 5000 }).toBe(1);
       await release();
-      expect(ownedProcesses(marker)).toEqual([]);
+      expect(await ownedProcesses(marker)).toEqual([]);
       const exited = child.exitCode !== null || child.signalCode !== null ? Promise.resolve() : new Promise(resolve => child.once('exit', resolve));
       await exited;
       expect(child.exitCode !== null || child.signalCode !== null).toBe(true);

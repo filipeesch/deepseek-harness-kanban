@@ -25,6 +25,8 @@ export interface SnapshotAssemblerOptions {
   /** Called after a background authorization refresh so the caller can publish it. */
   onChange?: () => void;
   report?: (error: unknown) => void;
+  /** Sharing signature seam; defaults to hashing the sharing-relevant state fields. */
+  signature?: (state: KanbanState) => number;
 }
 
 export interface SnapshotParts {
@@ -72,6 +74,8 @@ export class SnapshotAssembler {
   private revision = 0;
   private sharingCache: Record<string, HubSharingView> | undefined;
   private sharingKey: number | undefined;
+  private signatureValue: number | undefined;
+  private signatureRevision = -1;
   private authCache: SharingAuthView | undefined;
   private authAt = Number.NEGATIVE_INFINITY;
   private authRefresh: Promise<void> | undefined;
@@ -84,6 +88,8 @@ export class SnapshotAssembler {
   /** The repository changed: recompute the state and bump its revision. */
   invalidateState(): void {
     this.stateCache = undefined;
+    this.signatureValue = undefined;
+    this.signatureRevision = -1;
     this.revision += 1;
   }
 
@@ -107,7 +113,11 @@ export class SnapshotAssembler {
     const sharingAuth = await this.auth(options.refreshAuth === true, options.allowAuthRefresh !== false);
     const state = this.stateCache ??= publicKanbanState(this.options.hubs.snapshot());
     const stateRevision = this.revision;
-    const key = sharingSignature(state);
+    // Hash only when the repository revision changes; an unchanged state cannot alter
+    // the sharing projection, so its signature is reused with the cached sharing views.
+    const key = this.signatureRevision === stateRevision && this.signatureValue !== undefined
+      ? this.signatureValue
+      : (this.signatureValue = (this.options.signature ?? sharingSignature)(state), this.signatureRevision = stateRevision, this.signatureValue);
     if (this.sharingCache === undefined || this.sharingKey !== key) {
       this.sharingCache = this.options.sharing?.() ?? {};
       this.sharingKey = key;
