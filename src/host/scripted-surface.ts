@@ -3,7 +3,7 @@ import { recordScriptedHandoff } from '../domain/task-history/record.js';
 import { scriptedEqual } from '../domain/scripted-definition.js';
 import type { ScriptedSummary } from '../shared/scripted.js';
 import type { HubTask } from '../shared/types.js';
-import type { LocatedTask } from './hub-repository.js';
+import type { LocatedTask, LocatedTaskView } from './hub-repository.js';
 
 /** The task facts the surface needs, without depending on the application root. */
 export interface ScriptedTaskFacts {
@@ -17,8 +17,10 @@ export interface ScriptedTaskFacts {
 
 /** The ports the scripted surface needs from the application root. */
 export interface ScriptedSurfacePorts {
-  /** Every located task, for sweeps. */
-  all(): Iterable<LocatedTask>;
+  /** Every located task as a read-only view, for sweeps. */
+  all(): Iterable<LocatedTaskView>;
+  /** The committed-state token that invalidates cached summaries. */
+  revision(): number;
   /** One task's Hubs and board, by identity. */
   locate(taskId: string): LocatedTask | undefined;
   /** The execution supervisor when the host exposes one. */
@@ -51,13 +53,17 @@ interface Reservation { readonly entryId: string; readonly deliveryId: string }
 export class ScriptedSurface {
   private readonly reservations = new Map<string, Reservation>();
   private readonly deliveries = new Map<string, Promise<void>>();
+  private cached: { revision: number; available: boolean; summaries: Record<string, ScriptedSummary> } | undefined;
 
   constructor(private readonly ports: ScriptedSurfacePorts) {}
 
-  /** Every executing task's published summary, by task id. */
+  /** Every executing task's published summary, by task id. Reused until state or availability changes. */
   summaries(): Record<string, ScriptedSummary> {
+    const revision = this.ports.revision();
+    const available = this.ports.supervisor() !== undefined;
+    if (this.cached !== undefined && this.cached.revision === revision && this.cached.available === available) return this.cached.summaries;
     const result: Record<string, ScriptedSummary> = {};
-    const unavailable = this.ports.supervisor() === undefined;
+    const unavailable = !available;
     for (const { task, board } of this.ports.all()) {
       const value = task.scripted;
       if (!value || task.stageEntry?.id !== value.entryId) continue;
@@ -68,18 +74,22 @@ export class ScriptedSurface {
         ...(value.parameters === undefined ? {} : { parameters: { ...value.parameters } }),
         ...(unavailable
           ? { error: { code: 'SCRIPTED_UNAVAILABLE', message: 'Mount the native filesystem, sandbox, shell, and function-body TypeScript capabilities to run scripted steps.' } }
-          : value.error ? { error: value.error } : {}),
+          : value.error ? { error: structuredClone(value.error) } : {}),
         ...(value.result === undefined ? {} : {
           exit: value.result.exit, message: value.result.message,
           ...(value.result.deliveryStatus === undefined ? {} : { deliveryStatus: value.result.deliveryStatus }),
         }),
-        ...(value.hold === undefined ? {} : { hold: value.hold }),
+        ...(value.hold === undefined ? {} : { hold: structuredClone(value.hold) }),
         ...(value.capture === undefined ? {} : { fingerprint: value.capture.fingerprint }),
         savedVersionChanged: !saved || !scriptedEqual(saved, value.definition),
       };
     }
+    this.cached = { revision, available, summaries: result };
     return result;
   }
+
+  /** Drop the cached summary when the surface is disposed. */
+  dispose(): void { this.cached = undefined; }
 
   /** True while a conversation is admitting this task's destination context. */
   isReserved(taskId: string): boolean { return this.reservations.has(taskId); }

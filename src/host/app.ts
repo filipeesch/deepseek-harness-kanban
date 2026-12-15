@@ -45,6 +45,7 @@ import { bindingMatches } from './context-operation-admission.js';
 import { assertFreshDestructiveJournal, replaceableByDeletion } from '../shared/context-operation.js';
 import { AttentionCoordinator, type AttentionTask } from './attention.js';
 import { SnapshotAssembler } from './snapshot-assembler.js';
+import { SnapshotMetrics, type SnapshotMetricsSummary } from './snapshot-metrics.js';
 import { PendingTransitionIndex } from './pending-transition-index.js';
 import { StartupReconciler } from './startup-reconciler.js';
 import { PendingWorkRunner } from './pending-work.js';
@@ -207,7 +208,7 @@ export interface HostCommandPolicy {
 }
 /** One created conversation and, when its board named defaults, how the model and preset fared. */
 export interface CreatedConversation { sessionId: string; model?: ConversationModelOutcome; preset?: ConversationPresetOutcome; createdWorktree?: TaskMessagePreparation['createdWorktree'] }
-export interface AppOptions { turnBoundary?:TurnBoundaryPort; history?: (sessionId:string)=>Promise<readonly unknown[]>; signal?:AbortSignal; report?:(error:unknown)=>void; /** Records each accepted workflow write; absent keeps no local history. */ revisions?:BoardRevisionPort; questionStore?:QuestionStore; questionDraftStore?:QuestionDraftStore; /** The durable revision attempts that bridge native queue admission; absent keeps only recorded requests. */ questionRevisionStore?:QuestionRevisionStore; probe?:ProjectProbe; /** Applies a board's default model to one conversation; absent means no board model is applied. */ models?:SessionModelPort; /** Applies a board's default agent preset to one conversation; absent means no board preset is applied. */ presets?:SessionPresetPort; /** The MCP servers this host reports for the board allowlist control; absent reports none. */ mcpServers?:()=>readonly string[]; /** Applies a board's MCP tool policy to one conversation agent; absent means no board policy is applied. */ tools?:{apply:(sessionId:string)=>Promise<void>}; /** Delivers one message held for a later stage; absent discards held messages instead. */ taskMessageDelivery?:TaskMessageDeliveryPort; /** The stage-entry batch admission this host composes; absent keeps the separate release path only. */ stageBatch?:{prepare:(taskId:string,columnId:string,sessionId:string,instructionId:string)=>Promise<'deliver'|'accepted'>;abandon:(taskId:string,columnId:string,sessionId:string)=>void}; /** What the running host reports about agent presets and models; absent skips availability warnings. */ agentAvailability?:()=>Promise<import('../domain/workflow-warnings.js').AgentAvailability|undefined>; sharing?:HubSharingService; sharingAuth?:GoogleDriveAuthCoordinator; localDrive?:GoogleDriveLocalDiscovery; scheduler?:SharingPollScheduler; teamFiles?:TeamFiles; /** Whether a retained checkout directory still exists; defaults to a filesystem check. */ retainedCheckoutExists?:(path:string)=>Promise<boolean>; /** How long to wait between retained-checkout existence checks. */ retainedCheckoutPruneIntervalMs?:number; /** The plugin-owned task attachment store; absent disables the task file surface. */ taskAttachments?:import('./task-attachments/store.js').TaskAttachmentStore; /** The answer-file store, in its own directory so a conversation identity cannot address task files. */ answerAttachments?:import('./task-attachments/store.js').TaskAttachmentStore; /** The filesystem-only lease reader every agent deletion must consult; absent only where no scripted execution storage exists. */ scriptedLease?:ScriptedLeasePort }
+export interface AppOptions { turnBoundary?:TurnBoundaryPort; history?: (sessionId:string)=>Promise<readonly unknown[]>; signal?:AbortSignal; report?:(error:unknown)=>void; /** Records each accepted workflow write; absent keeps no local history. */ revisions?:BoardRevisionPort; questionStore?:QuestionStore; questionDraftStore?:QuestionDraftStore; /** The durable revision attempts that bridge native queue admission; absent keeps only recorded requests. */ questionRevisionStore?:QuestionRevisionStore; probe?:ProjectProbe; /** Applies a board's default model to one conversation; absent means no board model is applied. */ models?:SessionModelPort; /** Applies a board's default agent preset to one conversation; absent means no board preset is applied. */ presets?:SessionPresetPort; /** The MCP servers this host reports for the board allowlist control; absent reports none. */ mcpServers?:()=>readonly string[]; /** Applies a board's MCP tool policy to one conversation agent; absent means no board policy is applied. */ tools?:{apply:(sessionId:string)=>Promise<void>}; /** Delivers one message held for a later stage; absent discards held messages instead. */ taskMessageDelivery?:TaskMessageDeliveryPort; /** The stage-entry batch admission this host composes; absent keeps the separate release path only. */ stageBatch?:{prepare:(taskId:string,columnId:string,sessionId:string,instructionId:string)=>Promise<'deliver'|'accepted'>;abandon:(taskId:string,columnId:string,sessionId:string)=>void}; /** What the running host reports about agent presets and models; absent skips availability warnings. */ agentAvailability?:()=>Promise<import('../domain/workflow-warnings.js').AgentAvailability|undefined>; sharing?:HubSharingService; sharingAuth?:GoogleDriveAuthCoordinator; localDrive?:GoogleDriveLocalDiscovery; scheduler?:SharingPollScheduler; teamFiles?:TeamFiles; /** Whether a retained checkout directory still exists; defaults to a filesystem check. */ retainedCheckoutExists?:(path:string)=>Promise<boolean>; /** How long to wait between retained-checkout existence checks. */ retainedCheckoutPruneIntervalMs?:number; /** The plugin-owned task attachment store; absent disables the task file surface. */ taskAttachments?:import('./task-attachments/store.js').TaskAttachmentStore; /** The answer-file store, in its own directory so a conversation identity cannot address task files. */ answerAttachments?:import('./task-attachments/store.js').TaskAttachmentStore; /** The filesystem-only lease reader every agent deletion must consult; absent only where no scripted execution storage exists. */ scriptedLease?:ScriptedLeasePort; /** Record snapshot assembly durations for diagnosis; defaults to enabled. */ snapshotMetrics?:boolean }
 /** Coordinates Hub-scoped commands while the host continues to own sessions and execution. */
 /** The current identifier of the stable destination a saved request was admitted for. */
 function resolvedDestinationId(board:Board,pending:PendingTransition):string{
@@ -233,6 +234,7 @@ export class KanbanApp {
  private readonly forgottenSessions=new Set<string>();
  private readonly attention:AttentionCoordinator;
  private readonly assembler:SnapshotAssembler;
+  private readonly snapshotCost:SnapshotMetrics;
  private readonly pendingTransitions=new PendingTransitionIndex();
  private readonly startup:StartupReconciler;
  private readonly pendingWork:PendingWorkRunner;
@@ -309,9 +311,11 @@ export class KanbanApp {
  private readonly scriptedSurface:ScriptedSurface;
  private readonly contextAdmissions=new Set<string>();
  constructor(readonly hubs:HubRepository,readonly sessions:SessionPort,readonly git:GitPort,private readonly options:AppOptions={},private readonly workspaces?:WorkspacePort){
+  this.snapshotCost=new SnapshotMetrics({enabled:options.snapshotMetrics!==false});
   this.locator=new TaskLocator(hubs);
   this.scriptedSurface=new ScriptedSurface({
-   all:()=>this.locator.all(),
+   all:()=>this.locator.allViews(),
+   revision:()=>this.hubs.revision(),
    locate:taskId=>this.locator.byTask(taskId),
    supervisor:()=>this.scriptedRuntime,
    transact:async(taskId,mutate)=>{const located=this.locator.byTask(taskId);if(!located)return;await this.hubs.hub(located.hubId).transact(draft=>mutate(draft.tasks.find(task=>task.id===taskId)));},
@@ -331,7 +335,7 @@ export class KanbanApp {
   this.factsSource=withQuestionPending(createObservedFactsSource({source:{read:id=>this.sessions.facts(id)},index:this.observations}),this.questions);
   if(workspaces)this.workspaceCoordinator=new WorkspaceCoordinator({
    workspaces,sessions,store:{
-    all:()=>this.locator.all().map(located=>({hubId:located.hubId,task:located.task,project:located.project})),
+    all:()=>this.locator.allViews().map(located=>({hubId:located.hubId,task:located.task,project:located.project})),
     setProjectWorkspace:async(hubId,projectId,workspaceId,owned,admit)=>{await this.hubs.hub(hubId).setProjectWorkspace(projectId,workspaceId,owned,admit);},
     setTaskWorktreeWorkspace:async(hubId,taskId,workspaceId,owned,admit)=>{await this.hubs.hub(hubId).setTaskWorktreeWorkspace(taskId,workspaceId,owned,admit);},
    },
@@ -345,8 +349,8 @@ export class KanbanApp {
   this.pendingWork=new PendingWorkRunner({resumeWorktrees:async()=>{await this.worktrees.resumePending();},resumeRelocations:async()=>{await this.relocations.resumePending();},dispatchPending:async()=>{await this.dispatchPending();},report:error=>this.options.report?.(error)});
   this.attention=new AttentionCoordinator({source:this.factsSource,tasks:()=>this.attentionTasks(),runPendingWork:async()=>{await this.pendingWork.run();},onChange:changedSessionIds=>this.attentionChanged(changedSessionIds),onFacts:()=>this.markChanged(),report:error=>this.options.report?.(error)});
   this.turnAdvance=new TurnAdvanceCoordinator({
-   locateBySession:sessionId=>{const located=this.locator.bySession(sessionId);return located?{task:located.task,board:located.board}:undefined;},
-   locate:taskId=>{const located=this.locator.byTask(taskId);return located?{task:located.task,board:located.board}:undefined;},
+   locateBySession:sessionId=>{const located=this.locator.viewBySession(sessionId);return located?{task:located.task,board:located.board}:undefined;},
+   locate:taskId=>{const located=this.locator.viewByTask(taskId);return located?{task:located.task,board:located.board}:undefined;},
    facts:sessionId=>this.factsSource.read(sessionId),
    admit:(taskId,plan,origin,isCurrent,ownerSessions)=>this.admitTurnAdvance(taskId,plan,origin,isCurrent,ownerSessions),
    pause:(taskId,reason,message,expectedColumnId)=>this.pauseAutoMode(taskId,reason,message,expectedColumnId),
@@ -355,8 +359,8 @@ export class KanbanApp {
    report:error=>this.options.report?.(error),
   });
   this.exceptionalTurn=new ExceptionalTurnObserver({
-   taskForSession:sessionId=>this.locator.bySession(sessionId)?.task.id,
-   matches:(taskId,identity)=>{const located=this.locator.byTask(taskId);return !!located&&openSessionIds(located.task).includes(identity.sessionId)&&resolveExceptionalTransition(located.board.workflow,located.task,identity)!==undefined;},
+   taskForSession:sessionId=>this.locator.viewBySession(sessionId)?.task.id,
+   matches:(taskId,identity)=>{const located=this.locator.viewByTask(taskId);return !!located&&openSessionIds(located.task).includes(identity.sessionId)&&resolveExceptionalTransition(located.board.workflow,located.task,identity)!==undefined;},
    admit:(taskId,identity,isObserved)=>this.settleExceptionalTurn(taskId,identity,isObserved),
    expire:(taskId,id)=>this.expireExceptionalTurn(taskId,id),
    ownerCompleted:taskId=>this.turnAdvance.forget(taskId),
@@ -464,11 +468,11 @@ export class KanbanApp {
    return this.hubs.hub(found.hubId).transact(draft=>{const task=draft.tasks.find(value=>value.id===taskId);invariant(task,'TASK_NOT_FOUND','The task no longer exists.');const board=draft.boards.find(value=>value.id===task.boardId)!;const project=draft.projects.find(value=>value.id===task.projectId)!;return change(task,{hubId:draft.id,hub:draft,board,project,task});});
   };
   this.scriptedRuntime=new ScriptedSupervisor(createNativeSupervisorPorts({nativeRuntime,
-   locate:id=>this.locator.byTask(id),all:()=>this.locator.all(),transact,
+   locate:id=>this.locator.byTask(id),view:id=>this.locator.viewByTask(id),all:()=>this.locator.allViews(),transact,
    route,canStart:id=>!this.contextAdmissions.has(id),report:error=>this.options.report?.(error),notify:()=>this.markChanged(),id:()=>randomUUID(),now:()=>new Date().toISOString(),
   }));
   const attached=this.scriptedRuntime;
-  const approval=new ScriptedApprovalService({runtime:()=>this.nativeScripted,findBoard:boardId=>this.hubs.findBoard(boardId),locate:taskId=>this.locator.byTask(taskId),all:()=>this.locator.all(),transact,wake:filter=>this.scriptedRuntime?.wakeWaiting(filter)});
+  const approval=new ScriptedApprovalService({runtime:()=>this.nativeScripted,findBoard:boardId=>this.hubs.findBoard(boardId),locate:taskId=>this.locator.byTask(taskId),all:()=>this.locator.allViews(),transact,wake:filter=>this.scriptedRuntime?.wakeWaiting(filter)});
   this.scriptedApproval=approval;
   if(this.initialized){
     // Late native attachment: normalize legacy captures before supervision starts.
@@ -640,7 +644,7 @@ export class KanbanApp {
  private attentionChanged(changedSessionIds?:readonly string[]):void{
   if(this.disposed)return;
   if(changedSessionIds===undefined)this.scriptedRuntime?.sync();
-  else{const woken=new Set<string>();for(const sessionId of changedSessionIds){const task=this.locator.bySession(sessionId)?.task;if(task!==undefined&&!woken.has(task.id)){woken.add(task.id);this.scriptedRuntime?.wake(task.id);}}}
+  else{const woken=new Set<string>();for(const sessionId of changedSessionIds){const task=this.locator.viewBySession(sessionId)?.task;if(task!==undefined&&!woken.has(task.id)){woken.add(task.id);this.scriptedRuntime?.wake(task.id);}}}
   this.sequence++;this.publisher.request();this.publisher.flush();
  }
  subscribe(listener:()=>void):()=>void{this.listeners.add(listener);return()=>this.listeners.delete(listener);}
@@ -686,7 +690,7 @@ export class KanbanApp {
  private async migrateScriptedCaptures():Promise<void>{
   const runtime=this.nativeScripted;if(!runtime)return;
   let changed=false;
-  for(const located of this.locator.all()){
+  for(const located of this.locator.allViews()){
    const control=located.task.scripted;if(!control?.capture)continue;
    try{
     const normalized=await runtime.normalizeCapture(control.capture,control.definition);
@@ -1342,7 +1346,7 @@ export class KanbanApp {
   const taskRelevant=this.locator.hasSession(sessionId);
   // The exceptional capture is the same ownership rule as the ordinary coordinator: a
   // conversation that does not own the current stage never captures a transition.
-  const taskLocated=taskRelevant?this.locator.bySession(sessionId):undefined;
+  const taskLocated=taskRelevant?this.locator.viewBySession(sessionId):undefined;
   // A retained request waits on native status: an answered approval, a cleared
   // question, or a settled prompt is the edge that lets the drain re-evaluate.
   if(taskLocated?.task.pendingTransition?.coordination!==undefined){void this.dispatchPending().catch(error=>this.options.report?.(error));
@@ -1368,7 +1372,7 @@ export class KanbanApp {
   return heldMessagesFor(task,task.columnId).filter(message=>addressedConversationId(task,message.agent)===sessionId);
  }
  private clearInstructionPending(sessionId:string,time:number):void{
-  const located=this.locator.bySession(sessionId);const task=located?.task;const marker=task?.instructionPending;
+  const located=this.locator.viewBySession(sessionId);const task=located?.task;const marker=task?.instructionPending;
   if(!located||!task||!marker||marker.columnId!==task.columnId||marker.enteredAt>time)return;
   // A batch entry waits for its instruction and handoffs together, not for any prompt.
   if(this.batchHandoffsFor(task,sessionId).length>0)return;
@@ -1376,7 +1380,7 @@ export class KanbanApp {
  }
  /** Resolve an entry whose instruction its conversation durably recorded, retiring its retry action. */
  private resolveAcceptedInstruction(sessionId:string,entryId:string):void{
-  const located=this.locator.bySession(sessionId);const task=located?.task;const marker=task?.instructionPending;
+  const located=this.locator.viewBySession(sessionId);const task=located?.task;const marker=task?.instructionPending;
   if(!located||!task||!marker||marker.columnId!==task.columnId||task.stageEntry?.id!==entryId)return;
   // The batch admission retires a batch entry once every handoff is durable; this observer
   // only answers for entries that carry nothing into their first step.
@@ -1595,12 +1599,13 @@ export class KanbanApp {
   }
   return [...reasons];
  }
- sessionActivity(sessionId?:string):void{if(this.disposed)return;if(sessionId!==undefined&&!this.locator.hasSession(sessionId))return;this.attention.touch(sessionId);this.markChanged();if(sessionId!==undefined){const task=this.locator.bySession(sessionId)?.task;if(task)this.scriptedRuntime?.wake(task.id);}else for(const {task} of this.locator.all())if(task.scripted?.result)this.scriptedRuntime?.wake(task.id);}
+ sessionActivity(sessionId?:string):void{if(this.disposed)return;if(sessionId!==undefined&&!this.locator.hasSession(sessionId))return;this.attention.touch(sessionId);this.markChanged();if(sessionId!==undefined){const task=this.locator.viewBySession(sessionId)?.task;if(task)this.scriptedRuntime?.wake(task.id);}else for(const {task} of this.locator.allViews())if(task.scripted?.result)this.scriptedRuntime?.wake(task.id);}
  /**
   * One snapshot request. Presentation projects only resolved facts and schedules the
   * rest; an explicit refresh awaits only the conversations it was asked to re-read.
   */
  async snapshot(request:SnapshotRequest={},mode:'full'|'cache'='full'):Promise<FullHostSnapshot>{
+  const startedAt=performance.now();
   const tasks=this.attentionTasks();
   if(mode==='full'&&request.priorityTaskIds!==undefined&&request.priorityTaskIds.length>0){
    const wanted=new Set(request.priorityTaskIds);
@@ -1618,8 +1623,12 @@ export class KanbanApp {
   this.scheduleRetainedPrune();
   this.observations.prune(new Set(tasks.flatMap(task=>task.sessionIds)));
   const conversationObservations=this.observations.all();
-  return {...parts,sequence,scripted,...(Object.keys(conversationObservations).length===0?{}:{conversationObservations}),...(Object.keys(scheduleRuntime).length===0?{}:{scheduleRuntime}),...(this.retainedCheckouts.length===0?{}:{retainedCheckouts:this.retainedCheckouts.map(value=>({...value}))}),...(this.attachmentCleanupWarnings.length===0?{}:{attachmentCleanupWarnings:this.attachmentCleanupWarnings.map(value=>({...value}))})};
+  const published:FullHostSnapshot={...parts,sequence,scripted,...(Object.keys(conversationObservations).length===0?{}:{conversationObservations}),...(Object.keys(scheduleRuntime).length===0?{}:{scheduleRuntime}),...(this.retainedCheckouts.length===0?{}:{retainedCheckouts:this.retainedCheckouts.map(value=>({...value}))}),...(this.attachmentCleanupWarnings.length===0?{}:{attachmentCleanupWarnings:this.attachmentCleanupWarnings.map(value=>({...value}))})};
+  this.snapshotCost.record(performance.now()-startedAt);
+  return published;
  }
+ /** Recent snapshot assembly cost for diagnosis; it adds no copy and no I/O. */
+ snapshotMetrics():SnapshotMetricsSummary{return this.snapshotCost.summary();}
  /** Publish a new snapshot after publishing or authorization state changed outside a board command. */
  sharingChanged():void{this.assembler.invalidateAuth();this.assembler.invalidateSharing();this.markChanged();}
  /** Execute one publishing action, then reconcile automatic checks and return a fresh snapshot. */
@@ -1668,14 +1677,14 @@ export class KanbanApp {
    : {action:'list',page:await discovery.browse(request.path)};
  }
  async assertExecutionContext(sessionId:string):Promise<void>{
-  const located=this.locator.bySession(sessionId);if(!located)return;const task=located.task;const project=located.project;
+  const located=this.locator.viewBySession(sessionId);if(!located)return;const task=located.task;const project=located.project;
   this.assertProjectRelocation(project,'running this task');
   if(!isGitProject(project)){
    // Without a Git root the recorded directory cannot be re-derived; it must still be the project path or its retained checkout.
    const expected=task.effectiveCwd;
    invariant(expected===project.projectPath||(task.worktree!==null&&containsPath(task.worktree.path,expected)),'CONTEXT_MISMATCH','The active task directory is neither its configured project nor its retained checkout. Restore the expected context before running.');
    await this.sessions.validateDirectory(sessionId,expected);
-   const latest=this.locator.bySession(sessionId);
+   const latest=this.locator.viewBySession(sessionId);
    invariant(latest&&latest.hubId===located.hubId&&latest.task.projectId===task.projectId&&latest.project.projectPath===project.projectPath&&latest.task.sessionIds.includes(sessionId)&&latest.task.effectiveCwd===expected,'CONTEXT_CHANGED','The task context changed while execution was being validated. Review its directory before retrying.');
    return;
   }
@@ -1685,7 +1694,7 @@ export class KanbanApp {
   const expected=await this.git.projectDirectory(gitProject,root);
   invariant(expected===task.effectiveCwd,'CONTEXT_MISMATCH','The recorded task directory no longer matches its active project or worktree. Restore the expected context before running.');
   await this.sessions.validateDirectory(sessionId,expected);
-  const latest=this.locator.bySession(sessionId);
+  const latest=this.locator.viewBySession(sessionId);
   invariant(latest&&latest.hubId===located.hubId&&latest.task.projectId===task.projectId&&latest.project.projectPath===project.projectPath&&latest.project.gitRootPath===project.gitRootPath&&latest.task.sessionIds.includes(sessionId)&&latest.task.effectiveCwd===expected,'CONTEXT_CHANGED','The task context changed while execution was being validated. Review its directory before retrying.');
  }
  /**
@@ -2526,7 +2535,7 @@ export class KanbanApp {
   // Cancellation interrupts a pass that is still awaiting Git, so it cannot queue
   // behind the serial lane that pass holds.
   if(command.type==='operation.cancel')return this.cancelOperation(command);
-  const ids=command.type==='project.relocate'&&command.confirmed?this.locator.all().filter(value=>value.project.id===command.project.id).map(value=>value.task.id)
+  const ids=command.type==='project.relocate'&&command.confirmed?this.locator.allViews().filter(value=>value.project.id===command.project.id).map(value=>value.task.id)
    :((command.type==='task.delete'||command.type==='worktree.remove')&&command.confirmed)||command.type==='worktree.create'||command.type==='worktree.attach'||command.type==='worktree.discardCreate'||command.type==='operation.return'?[command.taskId]:[];
   for(const id of ids)invariant(!this.contextAdmissions.has(id),'CONTEXT_ADMISSION_PENDING','Another operation is changing this task context.');
   for(const id of ids)this.contextAdmissions.add(id);
@@ -2567,7 +2576,7 @@ export class KanbanApp {
  private prepareScriptedContext(command:Command):Promise<void>|undefined{
   if(!this.scriptedRuntime)return undefined;
   let taskIds:string[]=[];
-  if(command.type==='project.relocate'&&command.confirmed)taskIds=this.locator.all().filter(value=>value.project.id===command.project.id).map(value=>value.task.id);
+  if(command.type==='project.relocate'&&command.confirmed)taskIds=this.locator.allViews().filter(value=>value.project.id===command.project.id).map(value=>value.task.id);
   else if(command.type==='task.delete'||command.type==='worktree.remove'){
    if(!command.confirmed)return undefined;
    this.assertDestructiveTarget(command.taskId,command.expectedWorktreePath,command.type==='task.delete'?'delete':'remove');taskIds=[command.taskId];
@@ -2696,7 +2705,7 @@ export class KanbanApp {
     invariant(command.confirmed,'CONFIRMATION_REQUIRED','Confirm the project relocation and its migration impact.');
     const store=this.hubStore(command.hubId);
     const found=this.hubs.findProject(command.project.id);invariant(found,'PROJECT_NOT_FOUND','Project does not exist.');invariant(found.hubId===store.hubId,'PROJECT_NOT_FOUND','Project does not exist in the selected Hub.');
-    for(const value of this.locator.all())if(value.project.id===command.project.id)this.assertScriptContextStopped(value.task.id);
+    for(const value of this.locator.allViews())if(value.project.id===command.project.id)this.assertScriptContextStopped(value.task.id);
      await this.relocations.request({...await this.project(command.project),id:command.project.id},command.expectedRevision);
     commandReceipt={kind:'project',id:command.project.id};
     break;
@@ -3259,7 +3268,7 @@ export class KanbanApp {
  }
  private async finalizeDeferredStart(taskId:string,deliveryId:string,outcome:{status:'started'|'failed';sessionId?:string;error?:Problem}):Promise<void>{
   for(let attempt=0;attempt<3;attempt++){
-   const located=this.locator.byTask(taskId);if(located===undefined)return;
+   const located=this.locator.viewByTask(taskId);if(located===undefined)return;
    try{
     await this.hubs.hub(located.hubId).transact(draft=>{
      const task=draft.tasks.find(value=>value.id===taskId);if(task===undefined)return;
@@ -3272,7 +3281,7 @@ export class KanbanApp {
  }
  private async drainPending():Promise<void>{
   if(this.disposed)return;if(this.driving){this.driveAgain=true;return;}this.driving=true;
-  try{do{this.driveAgain=false;this.pendingTransitions.refresh(this.locator.summaries());for(const taskId of [...this.pendingTransitions.list()]){const located=this.locator.byTask(taskId);const task=located?.task;const pending=task?.pendingTransition;if(!located||!task||!pending||pending.status!=='waiting'||pending.exceptionUnfinalized!==undefined||task.operation||this.exceptionalAdmissionTasks.has(task.id)||this.scriptedSurface.isReserved(task.id)||(pending.worktreeRequest&&task.worktree?.status!=='ready'))continue;const store=this.hubs.hub(located.hubId);
+  try{do{this.driveAgain=false;this.pendingTransitions.refresh(this.locator.summaries());for(const taskId of [...this.pendingTransitions.list()]){const located=this.locator.viewByTask(taskId);const task=located?.task;const pending=task?.pendingTransition;if(!located||!task||!pending||pending.status!=='waiting'||pending.exceptionUnfinalized!==undefined||task.operation||this.exceptionalAdmissionTasks.has(task.id)||this.scriptedSurface.isReserved(task.id)||(pending.worktreeRequest&&task.worktree?.status!=='ready'))continue;const store=this.hubs.hub(located.hubId);
    // A same-column request is a reorder, never an entry: it faces no gate, sends no
    // context, and releases nothing.
    const reorder=pending.fromColumnId===pending.columnId;
@@ -3381,7 +3390,7 @@ export class KanbanApp {
   this.draftPruneTimers.clear();
   await Promise.allSettled(pendingPrunes.map(sessionId=>this.enqueueDraftWrite(sessionId,()=>this.pruneAnsweredDrafts(sessionId))));
   await this.retentionPrune;
-  await this.flushQuestions();await this.flushQuestionDrafts();await this.flushRevisionAttempts();this.publisher.flush();this.disposed=true;this.publisher.dispose();this.attention.dispose();this.turnAdvance.dispose();this.exceptionalTurn.dispose();for(const dispose of this.disposers)dispose();this.listeners.clear();this.worktrees.dispose();this.relocations.dispose();this.operationQueue.dispose();
+  await this.flushQuestions();await this.flushQuestionDrafts();await this.flushRevisionAttempts();this.publisher.flush();this.disposed=true;this.scriptedSurface.dispose();this.publisher.dispose();this.attention.dispose();this.turnAdvance.dispose();this.exceptionalTurn.dispose();for(const dispose of this.disposers)dispose();this.listeners.clear();this.worktrees.dispose();this.relocations.dispose();this.operationQueue.dispose();
   // Disposing the worktree coordinator releases its waiters, so a queued start finishes
   // by recording its known result instead of writing after the host is gone.
   await this.whenFirstStartsSettled();

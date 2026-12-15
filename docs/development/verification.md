@@ -61,6 +61,16 @@ The real-composition lane runs with replay-only model fixtures and either a comm
 
 For appearance evidence, switch `page.emulateMedia({ colorScheme: 'light' | 'dark' })`, confirm the host `data-ds-dark-theme` state, assert the host theme tokens and contrast that the plugin actually renders, and store screenshots under `.verification/`.
 
+## Snapshot cost profile
+
+Profile the running Host with the Node inspector: send `SIGUSR1` to the Host process to open its inspector, connect to the inspector endpoint, run `Profiler.enable`, `Profiler.start`, wait 30 seconds while six or more task conversations are active, then run `Profiler.stop` and save the returned `cpuprofile` under the ignored `.verification/` directory.
+
+Attribute inclusive samples to `KanbanApp.snapshot` -> `scriptedSummaries` -> `ScriptedSurface.summaries` and to `structuredClone`, and read garbage-collection and idle shares from the same profile. Use the same Host data, task count, active conversation count, and sampling interval for every comparison.
+
+The reference baseline for this procedure is a 30-second profile of 152 tasks across three Hubs: 69.3% of samples under the snapshot clone chain, 15.6% in garbage collection, and 7.5% idle. The acceptance targets for the snapshot cost are at most 5% under the clone chain and at least 50% idle under the same load.
+
+`KanbanApp.snapshotMetrics()` is the diagnostic read for published snapshot cost: it reports the count, latest, maximum, 95th percentile duration, and per-second rate of snapshot assemblies over the elapsed span of the retained samples, capped at a 30-second window. Each duration is wall time for the snapshot assembly, including any awaited work. The accessor copies no state and performs no I/O, and it is neither a wire message nor a setting.
+
 ## Evidence policy
 
 Acceptance evidence is never committed. Screenshots, reports, raw QA JSON, and native conversation content belong in `.verification/`, which is ignored, or in Git history. A tracked document never carries a test count, run timestamp, or build fingerprint. A failed historical run is not relabelled a pass, and a time-scoped resource observation is not rewritten as current evidence.
