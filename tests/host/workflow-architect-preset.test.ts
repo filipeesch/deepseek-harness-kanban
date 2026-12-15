@@ -323,6 +323,21 @@ describe('shipped agent presets', () => {
       expect(allowed(byId.get('kanban-project-manager')!), name).not.toContain(name);
     }
   });
+  it('exposes mark_coordination_work_done to card-working roles and not to the planner or manager', async () => {
+    const { presets } = await composition();
+    expect(PRODUCT_TOOL_NAMES).toContain('mark_coordination_work_done');
+    const surface = (preset: (typeof presets)[number]): string[] => plugin(preset, 'preset-tools') === undefined
+      ? [...PRODUCT_TOOL_NAMES]
+      : PRODUCT_TOOL_NAMES.filter(name => allowed(preset).includes(name));
+    const byId = new Map(presets.map(preset => [preset.definition.id, preset] as const));
+    for (const id of ['kanban-workflow-operator', 'kanban-workflow-architect']) {
+      expect(surface(byId.get(id)!), id).toContain('mark_coordination_work_done');
+    }
+    for (const id of ['kanban-project-planner', 'kanban-project-manager']) {
+      expect(surface(byId.get(id)!), id).not.toContain('mark_coordination_work_done');
+      expect(allowed(byId.get(id)!), id).not.toContain('mark_coordination_work_done');
+    }
+  });
   it('masks card deletion out of the manager surface through the shipped allowlist', async () => {
     const { presets } = await composition();
     const manager = presets.find(preset => preset.definition.id === 'kanban-project-manager')!;

@@ -1,11 +1,10 @@
 import type {
-  CoordinationAutoStartGateState,
-  CoordinationAutoStartSkipReason,
-  CoordinationAutoStartSlots,
   CoordinationGate,
   CoordinationHold,
   CoordinationPlan,
   CoordinationRelease,
+  CoordinationSlots,
+  CoordinationWakeSkipReason,
 } from '../shared/coordination.js';
 
 /** One validation finding: a structure that cannot be stored, or a rule Start would refuse. */
@@ -15,19 +14,58 @@ export interface CoordinationFinding {
   readonly gateId?: string;
 }
 
+/** One wake-eligibility report for one member. */
+export interface CoordinationWakeMember {
+  readonly taskId: string;
+  /** Whether this member is to be woken now in this activation. */
+  readonly wakeable: boolean;
+  /** Why the member is not woken; absent when wakeable or already woken. */
+  readonly reason?: CoordinationWakeSkipReason;
+  /** Whether a wake record for this member already exists in this activation. */
+  readonly alreadyWoken: boolean;
+  /** Gate identifiers whose paragraphs go with this wake, once. */
+  readonly gateIds: readonly string[];
+  /** The stage the member occupies right now. */
+  readonly stageAtWake?: string;
+  /** Whether the member already occupies an in-progress slot. */
+  readonly inProgress: boolean;
+  /** FIFO key: when the last milestone of its direct gate was proven, or the activation time. */
+  readonly provenAt?: string;
+  readonly memberOrder: number;
+}
+
+/** The wake-eligibility computation of one plan revision. */
+export interface CoordinationWakeAnalysis {
+  readonly planId: string;
+  readonly planRevision: number;
+  readonly activationId?: string;
+  readonly limit: number;
+  readonly inProgress: number;
+  readonly reserved: number;
+  readonly wakeCap: number;
+  readonly slots: CoordinationSlots;
+  /** Every member with its decision and reason, in member order. */
+  readonly members: readonly CoordinationWakeMember[];
+  /** Members to wake now. */
+  readonly wakeable: readonly CoordinationWakeMember[];
+  /** Members not woken, each with its reason. */
+  readonly skipped: readonly CoordinationWakeMember[];
+}
+
 /** The result of validating one plan for a read or a Start. */
 export type CoordinationValidation =
-  | { readonly ok: true }
-  | { readonly ok: false; readonly findings: readonly CoordinationFinding[] };
+  | { readonly ok: true; readonly members?: readonly CoordinationWakeMember[] }
+  | { readonly ok: false; readonly findings: readonly CoordinationFinding[]; readonly members?: readonly CoordinationWakeMember[] };
 
 /** The decision one authorized entry faces before placement. */
 export type CoordinationDecision =
   | { readonly kind: 'none' }
   | {
-    /** The entry is retained: the gate is unsatisfiable now, invalid, or waiting for Start. */
+    /** The entry is retained: the gate is unsatisfiable now, invalid, or waiting for Start or a slot. */
     readonly kind: 'hold';
     readonly hold: CoordinationHold;
-    readonly gate: CoordinationGate;
+    /** Absent when the hold is only the slot queue, with no gate governing the destination. */
+    readonly gate?: CoordinationGate;
     readonly planId: string;
     readonly planRevision: number;
     readonly issues: readonly CoordinationFinding[];
@@ -39,54 +77,10 @@ export type CoordinationDecision =
     readonly gateId: string;
     readonly planRevision: number;
     readonly paragraph: string;
+    /** Where the paragraph was delivered: with the wake, with this entry, or earlier. */
+    readonly paragraphDelivered: 'wake' | 'entry' | 'earlier';
     readonly gate: CoordinationGate;
   };
-
-/** One satisfied automatic-start gate that may start now. */
-export interface CoordinationAutoStartCandidate {
-  readonly planId: string;
-  readonly planRevision: number;
-  readonly gateId: string;
-  readonly taskId: string;
-  readonly destinationStageId: string;
-  readonly destinationStageIdentity: string;
-  readonly paragraph: string;
-  /** FIFO key: when the last prerequisite was proven, or the activation time for an empty gate. */
-  readonly provenAt: string;
-  readonly memberOrder: number;
-}
-
-/** One satisfied automatic-start gate that cannot start right now. */
-export interface CoordinationAutoStartSkip {
-  readonly planId: string;
-  readonly planRevision: number;
-  readonly gateId: string;
-  readonly taskId: string;
-  readonly destinationStageId: string;
-  readonly destinationStageIdentity: string;
-  readonly reason: CoordinationAutoStartSkipReason;
-  readonly provenAt: string;
-  readonly memberOrder: number;
-}
-
-/** The automatic-start computation of one active plan. */
-export interface CoordinationAutoStartPlan {
-  readonly planId: string;
-  readonly planRevision: number;
-  readonly inProgress: number;
-  readonly limit: number;
-  readonly slots: CoordinationAutoStartSlots;
-  readonly candidates: readonly CoordinationAutoStartCandidate[];
-  readonly skipped: readonly CoordinationAutoStartSkip[];
-}
-
-/** The whole-Hub automatic-start computation: per-plan detail plus flat views. */
-export interface CoordinationAutoStartAnalysis {
-  readonly plans: readonly CoordinationAutoStartPlan[];
-  readonly candidates: readonly CoordinationAutoStartCandidate[];
-  readonly skipped: readonly CoordinationAutoStartSkip[];
-  readonly slots: Readonly<Record<string, CoordinationAutoStartSlots>>;
-}
 
 /** One milestone as a card read reports it. */
 export interface CoordinationMilestoneView {
@@ -110,9 +104,7 @@ export interface CoordinationGateView {
   readonly paragraph: string;
   readonly milestones: readonly CoordinationMilestoneView[];
   readonly held: boolean;
-  readonly autoStart?: boolean;
-  readonly autoStartState?: CoordinationAutoStartGateState;
-  readonly autoStartReason?: CoordinationAutoStartSkipReason;
+  readonly waitingForSlot?: boolean;
   readonly issues: readonly string[];
   readonly releases: readonly CoordinationRelease[];
 }
@@ -130,6 +122,9 @@ export interface CoordinationPlanView {
   readonly members: readonly string[];
   readonly held: number;
   readonly issues: number;
-  readonly slots?: CoordinationAutoStartSlots;
+  readonly woken?: number;
+  readonly waiting?: number;
+  readonly finished?: number;
+  readonly slots?: CoordinationSlots;
   readonly findings: readonly CoordinationFinding[];
 }

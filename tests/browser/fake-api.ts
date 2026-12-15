@@ -198,17 +198,14 @@ export function coordinationPendingScenario(): CoordinationFixture {
   };
 }
 
-/** One active plan showing every automatic-start drawer state: slots, started, ready, busy and queued. */
-export function coordinationAutoStartScenario(): CoordinationFixture {
-  const planId = 'auto-start-plan';
+/** One active plan showing the wake drawer states: slots, woken, waiting, and finished. */
+export function coordinationWakeScenario(): CoordinationFixture {
+  const planId = 'wake-plan';
   const revision = 4;
   const gates: CoordinationGate[] = [
-    { id: 'gate-auto-started', taskId: 'auto-started', stage: coordinationStage('propose'), prerequisites: [], unlockContext: 'The plan started this card automatically.', autoStart: true },
-    { id: 'gate-auto-ready', taskId: 'auto-ready', stage: coordinationStage('apply'), prerequisites: [], unlockContext: 'This card is ready for the next review.', autoStart: true },
-    { id: 'gate-auto-busy', taskId: 'auto-busy', stage: coordinationStage('propose'), prerequisites: [], unlockContext: 'This card waits while it is paused.', autoStart: true },
-    { id: 'gate-auto-idle', taskId: 'auto-idle', stage: coordinationStage('propose'), prerequisites: [], unlockContext: 'This card waits for a slot.', autoStart: true },
+    { id: 'gate-waiting', taskId: 'wake-waiting', stage: coordinationStage('propose'), prerequisites: [], unlockContext: 'Waiting member will enter propose after a slot is free.' },
   ];
-  const members = ['auto-started', 'auto-active', 'auto-ready', 'auto-busy', 'auto-idle'];
+  const members = ['wake-woken', 'wake-working', 'wake-waiting', 'wake-finished'];
   const gatesCopy = (): CoordinationGate[] => structuredClone(gates);
   const plan: CoordinationPlan = {
     id: planId,
@@ -217,26 +214,38 @@ export function coordinationAutoStartScenario(): CoordinationFixture {
     projectId: 'p',
     state: 'active',
     revision,
-    maxInProgress: 3,
     members,
     gates: gatesCopy(),
-    lastActive: { revision, activatedAt: COORDINATION_AT, maxInProgress: 3, members: [...members], gates: gatesCopy() },
+    finished: { 'wake-finished': COORDINATION_AT },
+    lastActive: {
+      revision,
+      activatedAt: COORDINATION_AT,
+      members: [...members],
+      gates: gatesCopy(),
+      activation: { id: 'activation-1', at: COORDINATION_AT, message: 'Begin your work.', maxParallel: 2 },
+      wakes: [{
+        taskId: 'wake-woken',
+        at: COORDINATION_AT,
+        gateIdsDelivered: [],
+        stageAtWake: 'explore',
+        confirmed: true,
+        deliveredAt: COORDINATION_AT,
+        sessionId: 's-wake-woken',
+      }],
+    },
     createdAt: COORDINATION_AT,
     updatedAt: COORDINATION_AT,
   };
   return {
     tasks: [
       task('coord-owner', 'Plan the release', 'explore', 60),
-      task('auto-started', 'Auto started member', 'propose', 61),
-      task('auto-active', 'Active member', 'propose', 62),
-      task('auto-ready', 'Ready member', 'explore', 63),
-      { ...task('auto-busy', 'Busy member', 'explore', 64), autoMode: { enabled: true, hold: { reason: 'Review the diff', at: COORDINATION_AT } } },
-      task('auto-idle', 'Waiting member', 'explore', 65),
+      task('wake-woken', 'Woken member', 'explore', 61),
+      task('wake-working', 'Working member', 'propose', 62),
+      task('wake-waiting', 'Waiting member', 'explore', 63),
+      task('wake-finished', 'Finished member', 'explore', 64),
     ],
     plans: [plan],
-    releases: [
-      { id: 'release-auto-started', planId, gateId: 'gate-auto-started', planRevision: revision, taskId: 'auto-started', columnId: 'propose', stageIdentity: COORDINATION_STAGE_IDENTITIES.propose, paragraph: 'The plan started this card automatically.', outcome: 'confirmed', origin: 'auto-start', at: COORDINATION_AT, deliveredAt: COORDINATION_AT },
-    ],
+    releases: [],
   };
 }
 

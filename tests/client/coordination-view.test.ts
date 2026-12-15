@@ -101,7 +101,7 @@ describe('the plan overview index', () => {
     expect(view.rows.all.map(row => row.taskId)).toEqual(['coord-b', 'coord-c', 'coord-invalid', 'coord-unconfirmed']);
     expect(view.rows.all.find(row => row.taskId === 'coord-c')?.reason).toBe('Gate for Apply.');
     expect(view.counts.all).toBe(4);
-    expect(view.summary).toBe('4 members · 2 held · 2 issues');
+    expect(view.summary).toBe('4 members · 2 held · 2 issues · 0 woken · 0 waiting · 0 finished');
     expect(view.rows.issues).toHaveLength(view.counts.issues);
   });
 

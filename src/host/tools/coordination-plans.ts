@@ -4,16 +4,19 @@
  * Reads report persisted state and never mutate or dispatch.
  * @module host/tools/coordination-plans
  */
-import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
+import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools';
 import type { CoordinationGate, CoordinationGateInput, CoordinationPlan } from '../../shared/coordination.js';
 import { COORDINATION_LIMITS } from '../../shared/coordination.js';
+import { KanbanError, invariant } from '../../shared/errors.js';
 import { planNotFound } from '../../domain/coordination-plan.js';
-import type { CoordinationPlans } from '../coordination.js';
+import type { CoordinationPlanRead, CoordinationPlans } from '../coordination.js';
 import { normal, text } from './support.js';
 
 /** What the plan tools need: the host service that owns every revision write. */
 export interface CoordinationPlanToolDeps {
   readonly coordinationPlans: CoordinationPlans;
+  /** The task a conversation belongs to; absent refuses the card-side finish tool. */
+  readonly taskOfSession?: (sessionId: string) => string | undefined;
 }
 
 /** One gate as a caller authors it. */
@@ -23,24 +26,26 @@ interface GateArgument {
   column_id: string;
   prerequisites?: Array<{ task_id: string; column_id: string }>;
   unlock_context: string;
-  auto_start?: boolean;
 }
 
 interface CreateArguments {
   owner_task_id: string;
-  max_in_progress?: number;
-  members?: string[];
-  gates?: GateArgument[];
 }
 
 interface ListArguments { board_id?: string; project_id?: string; owner_task_id?: string }
 
+interface GetArguments {
+  plan_id: string;
+  task_id?: string;
+  updated_since?: string;
+}
+
 interface PatchArguments {
   plan_id: string;
   expected_revision: number;
-  max_in_progress?: number;
   add_members?: string[];
   remove_members?: string[];
+  reopen_members?: string[];
   upsert_gates?: GateArgument[];
   remove_gates?: string[];
 }
@@ -62,30 +67,41 @@ const PREREQUISITE_ARGUMENTS = {
 function gateArguments(edit: boolean) {
   return {
     type: 'array' as const,
-    description: 'Gates to author, one per card and destination stage. Each gate holds that card entry until its milestones are proven and the plan is active, then delivers its paragraph into the destination entry. With auto_start on, Start of the reviewed revision authorizes the host to admit that configured route automatically once every milestone is proven.',
+    description: 'Gates to author, one per card and destination stage. Each gate holds that card entry until its milestones are proven and the plan is active, then delivers its paragraph into the entry once, either with the wake or with the entry. Start wakes cards; the host never moves a card because of a gate.',
     items: {
       type: 'object' as const,
       additionalProperties: false,
       properties: {
-        ...(edit ? { gate_id: text('Existing gate identifier to edit. An edited gate keeps its card, destination stage, and milestones.') } : {}),
+        ...(edit ? { gate_id: text('Existing gate identifier to edit.') } : {}),
         task_id: text('Member card whose entry this gate guards.', true),
         column_id: text('Destination stage identifier the gate guards on that card\'s own board.', true),
         prerequisites: PREREQUISITE_ARGUMENTS,
-        unlock_context: text('Paragraph delivered once into the destination entry; at most ' + COORDINATION_LIMITS.paragraphLength + ' characters. It is context, never script input or an instruction to execute.', true),
-        auto_start: { type: 'boolean' as const, description: 'Opt-in automatic start: while the plan is active and every milestone is proven, the host admits the already configured route to this destination without auto mode or a source turn. Defaults to off; a gate without it only guards.' },
+        unlock_context: text('Paragraph delivered once into the wake or the destination entry; at most ' + COORDINATION_LIMITS.paragraphLength + ' characters. It is context, never script input or an instruction to execute.', true),
       },
     },
   };
 }
 
-const CREATE_GATE_ARGUMENTS = gateArguments(false);
 const PATCH_GATE_ARGUMENTS = gateArguments(true);
-
 const PLAN_ID_ARGUMENT = 'Coordination plan identifier.';
 const EXPECTED_REVISION_ARGUMENT = 'The reviewed plan revision, not the Hub revision. Read it with get_coordination_plan; a stale value is refused so an unreviewed change is never activated.';
 
-/** One gate as a tool result reports it. */
-function gateResult(gate: CoordinationGate) {
+/** The gate as a filtered or full read reports it. */
+function gateResult(hub: CoordinationPlanRead, gate: CoordinationGate) {
+  const wakes = hub.plan.lastActive?.wakes ?? [];
+  const wake = [...wakes].reverse().find(value => value.taskId === gate.taskId);
+  const releases = hub.releases
+    .filter(release => release.taskId === gate.taskId && release.gateId === gate.id)
+    .map(release => ({
+      id: release.id,
+      planRevision: release.planRevision,
+      paragraph: release.paragraph,
+      ...(release.paragraphDelivered === undefined ? {} : { paragraphDelivered: release.paragraphDelivered }),
+      outcome: release.outcome,
+      at: release.at,
+      ...(release.deliveredAt === undefined ? {} : { deliveredAt: release.deliveredAt }),
+      ...(release.sessionId === undefined ? {} : { sessionId: release.sessionId }),
+    }));
   return {
     id: gate.id,
     taskId: gate.taskId,
@@ -98,12 +114,58 @@ function gateResult(gate: CoordinationGate) {
       stageIdentity: value.stage.stageIdentity,
     })),
     unlockContext: gate.unlockContext,
-    ...(gate.autoStart === undefined ? {} : { autoStart: gate.autoStart }),
+    paragraph: gate.unlockContext,
+    ...(gate.updatedAt === undefined ? {} : { updatedAt: gate.updatedAt }),
+    ...(wake === undefined ? {} : {
+      wake: {
+        at: wake.at,
+        stageAtWake: wake.stageAtWake,
+        gateIdsDelivered: [...wake.gateIdsDelivered],
+        confirmed: wake.confirmed,
+        ...(wake.deliveredAt === undefined ? {} : { deliveredAt: wake.deliveredAt }),
+        ...(wake.sessionId === undefined ? {} : { sessionId: wake.sessionId }),
+      },
+    }),
+    releases,
   };
 }
 
-/** One plan as a write receipt or a read reports it. */
-function planResult(plan: CoordinationPlan) {
+function wakeResult(wake: { taskId: string; at: string; stageAtWake: string; gateIdsDelivered: readonly string[]; confirmed: boolean; deliveredAt?: string; sessionId?: string }) {
+  return {
+    taskId: wake.taskId,
+    at: wake.at,
+    stageAtWake: wake.stageAtWake,
+    gateIdsDelivered: [...wake.gateIdsDelivered],
+    confirmed: wake.confirmed,
+    ...(wake.deliveredAt === undefined ? {} : { deliveredAt: wake.deliveredAt }),
+    ...(wake.sessionId === undefined ? {} : { sessionId: wake.sessionId }),
+  };
+}
+
+/** One plan read, either whole or narrowed to the matching card and changed-since slice. */
+function planReadResult(read: CoordinationPlanRead, filters: { taskId?: string; updatedSince?: string }) {
+  const { plan, validation } = read;
+  const filtered = filters.taskId !== undefined || filters.updatedSince !== undefined;
+  let sinceMs: number | undefined;
+  if (filters.updatedSince !== undefined) {
+    sinceMs = Date.parse(filters.updatedSince);
+    if (!Number.isFinite(sinceMs)) throw new KanbanError('INVALID_INPUT', 'updated_since must be an ISO date-time.');
+  }
+  const changedSince = (value: string | undefined): boolean => {
+    if (sinceMs === undefined) return true;
+    if (value === undefined) return false;
+    return Date.parse(value) >= sinceMs;
+  };
+  const wakes = plan.lastActive?.wakes ?? [];
+  const matchingWakes = wakes.filter(wake => (filters.taskId === undefined || wake.taskId === filters.taskId)
+    && (sinceMs === undefined || Date.parse(wake.at) >= sinceMs));
+  const gates = plan.gates.filter(gate => {
+    if (filters.taskId !== undefined && gate.taskId !== filters.taskId) return false;
+    if (sinceMs === undefined) return true;
+    if (changedSince(gate.updatedAt)) return true;
+    return wakes.some(wake => wake.taskId === gate.taskId && Date.parse(wake.at) >= sinceMs!);
+  });
+  const activation = plan.lastActive?.activation;
   return {
     planId: plan.id,
     ownerTaskId: plan.ownerTaskId,
@@ -112,26 +174,21 @@ function planResult(plan: CoordinationPlan) {
     state: plan.state,
     revision: plan.revision,
     ...(plan.lastActive === undefined ? {} : { activeRevision: plan.lastActive.revision }),
-    ...(plan.maxInProgress === undefined ? {} : { maxInProgress: plan.maxInProgress }),
+    ...(activation === undefined ? {} : { activation: { id: activation.id, at: activation.at, message: activation.message, maxParallel: activation.maxParallel } }),
     members: [...plan.members],
-    gates: plan.gates.map(gateResult),
-  };
-}
-
-/** One plan with the validation that would decide its activation. */
-function validatedPlan(plan: CoordinationPlan, validation: { ok: boolean; findings?: readonly { code: string; message: string; gateId?: string }[] }) {
-  return { ...planResult(plan), ok: validation.ok, findings: validation.ok ? [] : validation.findings ?? [] };
-}
-
-/** The gate input one authored gate maps to, with snake_case arguments. */
-function gateInput(gate: GateArgument): CoordinationGateInput {
-  return {
-    ...(gate.gate_id === undefined ? {} : { id: gate.gate_id }),
-    taskId: gate.task_id,
-    columnId: gate.column_id,
-    ...(gate.prerequisites === undefined ? {} : { prerequisites: gate.prerequisites.map(value => ({ taskId: value.task_id, columnId: value.column_id })) }),
-    unlockContext: gate.unlock_context,
-    ...(gate.auto_start === undefined ? {} : { autoStart: gate.auto_start }),
+    ...(Object.keys(plan.finished ?? {}).length === 0 ? {} : { finished: { ...plan.finished } }),
+    wakes: (filtered ? matchingWakes : wakes).map(wakeResult),
+    gates: gates.map(gate => gateResult(read, gate)),
+    ok: validation.ok,
+    findings: validation.ok ? [] : validation.findings,
+    ...(validation.members === undefined ? {} : {
+      members: validation.members.map(member => ({
+        taskId: member.taskId,
+        wakeable: member.wakeable,
+        ...(member.reason === undefined ? {} : { reason: member.reason }),
+        ...(member.alreadyWoken ? { alreadyWoken: true } : {}),
+      })),
+    }),
   };
 }
 
@@ -142,22 +199,14 @@ function planExists(deps: CoordinationPlanToolDeps, planId: string): boolean {
 
 export function coordinationPlanTools(deps: CoordinationPlanToolDeps): ToolDefinition[] {
   return [
-    normal('create_coordination_plan', 'Create one inert Coordination Plan draft owned by a planning card. Only the project planner holds this surface. Use it when the person asked for a reviewed plan of stage-entry gates. Creating never moves a card, starts execution, or delivers context; Start is a separate explicit step. A plan spans the whole Hub: the owner and every member are cards of this Hub, on any board or project, and each stage resolves on the board of the card it names, including homonymous stage identifiers. Cross-Hub references are impossible because the plan is Hub state. members are the planned cards; each gate also makes its own card a member. max_in_progress bounds automatic starts (1 to 20, default 6) and counts every member in progress.', {
+    normal('create_coordination_plan', 'Create one inert Coordination Plan draft owned by a planning card. Only the project planner holds this surface. Use it when the person asked for a reviewed plan of stage-entry gates. Creating never moves a card, starts execution, or delivers context; Start is a separate explicit step. The plan starts empty; author members and gates with patch_coordination_plan. A plan spans the whole Hub: the owner and every member are cards of this Hub, on any board or project, and each stage resolves on the board of the card it names.', {
       owner_task_id: text('The planning card that owns this plan. It may live on any board of this Hub.', true),
-      max_in_progress: { type: 'integer' as const, description: 'Maximum members in progress for automatic starts, an integer from ' + COORDINATION_LIMITS.minInProgress + ' to ' + COORDINATION_LIMITS.maxInProgress + '. Absent uses the default ' + COORDINATION_LIMITS.defaultMaxInProgress + '.' },
-      members: { type: 'array' as const, items: { type: 'string' as const }, description: 'Cards the plan coordinates. Every gate card joins them; an unknown card refuses the whole write.' },
-      gates: CREATE_GATE_ARGUMENTS,
     }, async args => {
       const input = args as CreateArguments;
-      const plan = await deps.coordinationPlans.create({
-        ownerTaskId: input.owner_task_id,
-        ...(input.max_in_progress === undefined ? {} : { maxInProgress: input.max_in_progress }),
-        ...(input.members === undefined ? {} : { members: input.members }),
-        ...(input.gates === undefined ? {} : { gates: input.gates.map(gateInput) }),
-      });
-      return planResult(plan);
+      const plan = await deps.coordinationPlans.create({ ownerTaskId: input.owner_task_id });
+      return { planId: plan.id, state: plan.state, revision: plan.revision };
     }),
-    normal('list_coordination_plans', 'List Coordination Plans with their state, authored revision, last active revision, membership, held count, issue count, and validation findings. Reads persisted Hub state; it never mutates a plan or dispatches an entry. Narrow the list with board_id, project_id, or owner_task_id.', {
+    normal('list_coordination_plans', 'List Coordination Plans with their state, authored revision, last active revision, membership, held count, issue count, slot counts, and validation findings. Reads persisted Hub state; it never mutates a plan or dispatches an entry. Narrow the list with board_id, project_id, or owner_task_id.', {
       board_id: text('Board ID. Lists only plans of that board.'),
       project_id: text('Registered project ID. Lists only plans of that project.'),
       owner_task_id: text('Planning card ID. Lists only the plan that card owns.'),
@@ -169,56 +218,121 @@ export function coordinationPlanTools(deps: CoordinationPlanToolDeps): ToolDefin
         ...(input.owner_task_id === undefined ? {} : { ownerTaskId: input.owner_task_id }),
       });
     }, true),
-    normal('get_coordination_plan', 'Read one Coordination Plan: its state, authored revision, last active revision, members, gates with their milestones and paragraphs, and the findings validation reports. Reads persisted state; it never mutates the plan, moves a card, or dispatches an entry.', {
+    normal('get_coordination_plan', 'Read one Coordination Plan. Without filters it returns the whole plan, the form a patch is authored against. With task_id and/or updated_since it returns only the matching gates, each with the paragraph it delivers and its wake and release state, plus the plan header, activation, and wake summary. Reads persisted state; it never mutates the plan, moves a card, or dispatches an entry.', {
       plan_id: text(PLAN_ID_ARGUMENT, true),
+      task_id: text('Optional member card ID. Returns only that card\'s gates.'),
+      updated_since: text('Optional ISO date-time. Returns only gates authored or woken at or after that moment.'),
     }, async args => {
-      const read = deps.coordinationPlans.get((args as { plan_id: string }).plan_id);
-      if (read === undefined) throw planNotFound((args as { plan_id: string }).plan_id);
-      return validatedPlan(read.plan, read.validation);
+      const input = args as GetArguments;
+      const read = await deps.coordinationPlans.read(input.plan_id);
+      if (read === undefined) throw planNotFound(input.plan_id);
+      return planReadResult(read, {
+        ...(input.task_id === undefined ? {} : { taskId: input.task_id }),
+        ...(input.updated_since === undefined ? {} : { updatedSince: input.updated_since }),
+      });
     }, true),
-    normal('validate_coordination_plan', 'Validate one Coordination Plan without changing it: structural findings such as a deleted card or stage, and activation findings such as a deadlock the workflow routes cannot resolve. Reads persisted state and never starts the plan.', {
+    normal('validate_coordination_plan', 'Validate one Coordination Plan without changing it: structural findings such as a deleted card or stage, activation findings such as a deadlock the workflow routes cannot resolve, and wake eligibility with a reason per member that cannot be woken. Reads persisted state and never starts the plan.', {
       plan_id: text(PLAN_ID_ARGUMENT, true),
     }, async args => {
       const planId = (args as { plan_id: string }).plan_id;
-      const validation = deps.coordinationPlans.validate(planId);
+      const validation = await deps.coordinationPlans.validate(planId);
       if (validation === undefined) throw planNotFound(planId);
-      return { planId, ok: validation.ok, findings: validation.ok ? [] : validation.findings };
+      return {
+        planId,
+        ok: validation.ok,
+        findings: validation.ok ? [] : validation.findings,
+        ...(validation.members === undefined ? {} : {
+          members: validation.members.map(member => ({
+            taskId: member.taskId,
+            wakeable: member.wakeable,
+            ...(member.reason === undefined ? {} : { reason: member.reason }),
+            ...(member.alreadyWoken ? { alreadyWoken: true } : {}),
+          })),
+        }),
+      };
     }, true),
-    normal('patch_coordination_plan', 'Apply one atomic batch of membership, gate, and limit changes to a draft or stopped plan. Only the project planner holds this surface; an active plan refuses edits, so stop it first. expected_revision guards the reviewed revision: any accepted patch writes the next authored revision, and a stale value is refused. An edited gate may change only its unlock_context and auto_start opt-in; remove it and author a new gate to retarget its card, destination, or milestones. max_in_progress changes the plan limit (1 to 20). Every change applies together or nothing does. It never moves a card, starts execution, or delivers context; Start of the exact revision authorizes automatic starts.', {
+    normal('patch_coordination_plan', 'Apply one atomic batch of membership, gate, and reopen changes to a plan. Only the project planner holds this surface. A draft or stopped plan accepts every edit as one new authored revision. An active plan accepts only edits to its not-yet-started part: a gate with no committed release and no pending transition toward its destination, a member not in progress and not woken in this activation, and reopen of a finished member; a patch that touches a started part is refused with the offending identifier and changes nothing. expected_revision guards the reviewed revision. The receipt lists only the identifiers it added, edited, removed, or reopened and the new revision, never the plan body.', {
       plan_id: text(PLAN_ID_ARGUMENT, true),
       expected_revision: { type: 'integer' as const, description: EXPECTED_REVISION_ARGUMENT, required: true as const },
-      max_in_progress: { type: 'integer' as const, description: 'New maximum members in progress for automatic starts, an integer from ' + COORDINATION_LIMITS.minInProgress + ' to ' + COORDINATION_LIMITS.maxInProgress + '.' },
       add_members: { type: 'array' as const, items: { type: 'string' as const }, description: 'Cards to add to the plan. Every card must belong to this Hub; boards and projects may differ.' },
       remove_members: { type: 'array' as const, items: { type: 'string' as const }, description: 'Cards to remove. Removing a member also removes the gates guarding its entries.' },
+      reopen_members: { type: 'array' as const, items: { type: 'string' as const }, description: 'Finished members to make wakeable again. Only the planner can reopen a member.' },
       upsert_gates: PATCH_GATE_ARGUMENTS,
       remove_gates: { type: 'array' as const, items: { type: 'string' as const }, description: 'Gate identifiers to remove from the plan.' },
     }, async args => {
       const input = args as PatchArguments;
       if (!planExists(deps, input.plan_id)) throw planNotFound(input.plan_id);
-      const plan = await deps.coordinationPlans.patch(input.plan_id, {
+      const result = await deps.coordinationPlans.patch(input.plan_id, {
         expectedRevision: input.expected_revision,
-        ...(input.max_in_progress === undefined ? {} : { maxInProgress: input.max_in_progress }),
         ...(input.add_members === undefined ? {} : { addMembers: input.add_members }),
         ...(input.remove_members === undefined ? {} : { removeMembers: input.remove_members }),
+        ...(input.reopen_members === undefined ? {} : { reopenMembers: input.reopen_members }),
         ...(input.upsert_gates === undefined ? {} : { upsertGates: input.upsert_gates.map(gateInput) }),
         ...(input.remove_gates === undefined ? {} : { removeGates: input.remove_gates }),
       });
-      return planResult(plan);
+      const changed = result.changed;
+      return {
+        planId: result.plan.id,
+        revision: result.plan.revision,
+        ...(changed.addedMembers.length === 0 ? {} : { addedMembers: [...changed.addedMembers] }),
+        ...(changed.removedMembers.length === 0 ? {} : { removedMembers: [...changed.removedMembers] }),
+        ...(changed.addedGates.length === 0 ? {} : { addedGates: [...changed.addedGates] }),
+        ...(changed.editedGates.length === 0 ? {} : { editedGates: [...changed.editedGates] }),
+        ...(changed.removedGates.length === 0 ? {} : { removedGates: [...changed.removedGates] }),
+        ...(changed.reopenedMembers.length === 0 ? {} : { reopenedMembers: [...changed.reopenedMembers] }),
+      };
     }),
-    normal('start_coordination_plan', 'Activate exactly the reviewed Coordination Plan revision. Only the project planner holds this surface, and the caller must already have the person\'s explicit request to start that revision: a matching number is a review guard, not proof of consent. expected_revision is required and must match the current authored revision; validation runs again and a plan that cannot start is refused. Repeating Start on the active revision is a no-op. Start authorizes the automatic starts of the gates marked auto_start in that revision; a gate without auto_start still only guards entries that are already authorized.', {
+    normal('start_coordination_plan', 'Activate exactly the reviewed Coordination Plan revision and wake every free member with the start message, plus each member\'s gate context once. Only the project planner holds this surface, and the caller must already have the person\'s explicit request to start that revision: a matching expected_revision is a review guard, not proof of consent. The host never moves a card because of Start; the woken card declares its own transition, which its gate and the parallelism limit govern. Start refuses an already active plan, a plan with blocking validation findings, and a plan with no wakeable member. The start message is frozen with the activation and reused for later wakes in the same activation. The receipt lists only the woken members with identifier, title, and current stage.', {
       plan_id: text(PLAN_ID_ARGUMENT, true),
       expected_revision: { type: 'integer' as const, description: EXPECTED_REVISION_ARGUMENT, required: true as const },
+      message: text('Start message sent to every woken member in this activation; at most ' + COORDINATION_LIMITS.messageLength + ' characters.', true),
+      max_parallel: { type: 'integer' as const, description: 'Parallelism limit frozen with the activation, an integer from ' + COORDINATION_LIMITS.minParallel + ' to ' + COORDINATION_LIMITS.maxParallel + '. Defaults to ' + COORDINATION_LIMITS.defaultMaxParallel + '.' },
     }, async args => {
-      const input = args as { plan_id: string; expected_revision: number };
+      const input = args as { plan_id: string; expected_revision: number; message: string; max_parallel?: number };
       if (!planExists(deps, input.plan_id)) throw planNotFound(input.plan_id);
-      return planResult(await deps.coordinationPlans.start(input.plan_id, input.expected_revision));
+      const result = await deps.coordinationPlans.start(input.plan_id, {
+        expectedRevision: input.expected_revision,
+        message: input.message,
+        ...(input.max_parallel === undefined ? {} : { maxParallel: input.max_parallel }),
+      });
+      return { planId: result.plan.id, woken: result.woken };
     }),
-    normal('stop_coordination_plan', 'Stop an active Coordination Plan. Only the project planner holds this surface. Stop starts nothing new and moves, interrupts, or undoes no already admitted member; an admitted release keeps its delivery, a request not yet committed stays held even when its milestones are met, and the last active rules keep governing existing holds until Start again. A stopped plan keeps its last active revision and can be patched for a later Start.', {
+    normal('stop_coordination_plan', 'Stop an active Coordination Plan. Only the project planner holds this surface. Stop bars new wakes and releases and moves, interrupts, or undoes no already admitted member; the last active rules keep governing existing holds until Start again. With halt_in_flight, Stop delivers its message once to every in-progress member without interrupting a running turn and returns only those members with identifier, title, and stage; without it no message is sent. A stopped plan can be patched for a later Start.', {
       plan_id: text(PLAN_ID_ARGUMENT, true),
+      halt_in_flight: { type: 'boolean' as const, description: 'Send the halt message to every in-progress member of the plan.' },
+      message: text('Halt message delivered once to each in-progress member when halt_in_flight is true; at most ' + COORDINATION_LIMITS.messageLength + ' characters.'),
     }, async args => {
-      const planId = (args as { plan_id: string }).plan_id;
-      if (!planExists(deps, planId)) throw planNotFound(planId);
-      return planResult(await deps.coordinationPlans.stop(planId));
+      const input = args as { plan_id: string; halt_in_flight?: boolean; message?: string };
+      if (!planExists(deps, input.plan_id)) throw planNotFound(input.plan_id);
+      const result = await deps.coordinationPlans.stop(input.plan_id, {
+        ...(input.halt_in_flight === undefined ? {} : { haltInFlight: input.halt_in_flight }),
+        ...(input.message === undefined ? {} : { message: input.message }),
+      });
+      return { planId: result.plan.id, halted: result.halted };
+    }),
+    normal('mark_coordination_work_done', 'Declare that this card\'s work in its Coordination Plan is finished. Call it only when a stage instruction, an explicit request of another card, or the person asks. The card is no longer woken, receives no Start or Stop message, holds no slot, and only the planner can reopen it. Its stage and the milestones it proved are unchanged. The call is idempotent and takes no task_id: it always addresses the card of the calling conversation.', {}, async (args, exec) => {
+      const context = exec as ToolRunContext;
+      invariant(context.agent !== undefined, 'MISSING_SESSION', 'Declaring plan work finished requires an owning task conversation.');
+      const taskId = deps.taskOfSession?.(String(context.agent.id));
+      invariant(taskId !== undefined, 'MISSING_TASK_CONTEXT', 'This conversation does not belong to a task card, so it has no Coordination Plan work to finish.');
+      const result = await deps.coordinationPlans.finish(taskId);
+      return {
+        planId: result.planId,
+        taskId: result.taskId,
+        finishedAt: result.finishedAt,
+        ...(result.plans.length <= 1 ? {} : { plans: [...result.plans] }),
+      };
     }),
   ];
+}
+
+/** The gate input one authored gate maps to, with snake_case arguments. */
+function gateInput(gate: GateArgument): CoordinationGateInput {
+  return {
+    ...(gate.gate_id === undefined ? {} : { id: gate.gate_id }),
+    taskId: gate.task_id,
+    columnId: gate.column_id,
+    ...(gate.prerequisites === undefined ? {} : { prerequisites: gate.prerequisites.map(value => ({ taskId: value.task_id, columnId: value.column_id })) }),
+    unlockContext: gate.unlock_context,
+  };
 }

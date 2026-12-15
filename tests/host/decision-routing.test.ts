@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { fixture } from './helpers.js';
+import { fixture, planWith, startPlan } from './helpers.js';
 import type { PendingTransition } from '../../src/shared/types.js';
 
 let active: Array<Awaited<ReturnType<typeof fixture>>> = [];
@@ -245,8 +245,8 @@ describe('decision routing with a coordination gate', () => {
     const { f, taskId, entryId } = await gated();
     const planner = await f.app.createTask({ projectId: f.project.id, title: 'Planner', description: '' });
     const source = await f.app.createTask({ projectId: f.project.id, title: 'Source', description: '' });
-    const plan = await f.store.createCoordinationPlan({ ownerTaskId: planner.id, gates: [{ taskId, columnId: 'review', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Read the shipped source before reviewing.' }] });
-    await f.store.startCoordinationPlan(plan.id, plan.revision);
+    const plan = await planWith(f.store, { ownerTaskId: planner.id, gates: [{ taskId, columnId: 'review', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Read the shipped source before reviewing.' }] });
+    await startPlan(f.store, plan.id, plan.revision);
     await choose(f, taskId, entryId, 'fix', 'review');
     await expect.poll(() => f.store.requireTask(taskId).pendingTransition?.coordination?.gateId).toBe(plan.gates[0]!.id);
     expect(f.store.requireTask(taskId).columnId).toBe('gate');

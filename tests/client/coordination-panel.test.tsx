@@ -69,7 +69,7 @@ describe('the Coordination plan section', () => {
     expect(screen.getByRole('heading', { name: 'Plan overview' })).toBeTruthy();
     expect(screen.getByText('Active')).toBeTruthy();
     expect(screen.getByText('Revision 3')).toBeTruthy();
-    expect(screen.getByText('3 members · 2 held · 2 issues')).toBeTruthy();
+    expect(screen.getByText('3 members · 2 held · 2 issues · 0 woken · 0 waiting · 0 finished')).toBeTruthy();
     const filters = screen.getAllByRole('radio');
     expect(filters.map(filter => filter.textContent)).toEqual(['Held · 2', 'Issues · 2', 'All cards · 3']);
     expect(filters[0]!.getAttribute('aria-checked')).toBe('true');

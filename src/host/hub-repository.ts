@@ -6,7 +6,7 @@ import type { AgentModelFallback, AutoModePause, Board, BoardSettings, ContextOp
 import { repositoryLane } from './repository-lane.js';
 import type { HubStorage } from '../shared/ports.js';
 import { HubStateSchema, initialHubState, defaultHubState } from '../domain/hub-schema.js';
-import { createCoordinationPlan, patchCoordinationPlan, recordCoordinationEntry, seedCoordinationEntries, settleCoordinationRelease, startCoordinationPlan, stopCoordinationPlan, type CoordinationPlanInput, type CoordinationPlanPatch } from '../domain/coordination-plan.js';
+import { createCoordinationPlan, finishCoordinationWork, patchCoordinationPlan, recordCoordinationEntry, seedCoordinationEntries, settleCoordinationHalt, settleCoordinationRelease, settleCoordinationWake, startCoordinationPlan, stopCoordinationPlan, type CoordinationFinishResult, type CoordinationPatchResult, type CoordinationPlanInput, type CoordinationPlanPatch, type CoordinationStartInput, type CoordinationStopInput, type CoordinationStopResult } from '../domain/coordination-plan.js';
 import type { CoordinationPlan, CoordinationRelease } from '../shared/coordination.js';
 import type { NoteInput, OperationDeps, TaskTextPatch } from '../domain/hub-operations.js';
 import * as operations from '../domain/hub-operations.js';
@@ -924,17 +924,31 @@ export class HubStore {
     const located = this.repository.requireTask(input.ownerTaskId);
     return this.transact(draft => createCoordinationPlan(draft, input, this.deps()));
   }
-  async patchCoordinationPlan(planId: string, patch: CoordinationPlanPatch): Promise<CoordinationPlan> {
+  async patchCoordinationPlan(planId: string, patch: CoordinationPlanPatch): Promise<CoordinationPatchResult> {
     const hubId = this.hubOfPlan(planId);
     return this.repository.hub(hubId).transact(draft => patchCoordinationPlan(draft, planId, patch, this.deps()));
   }
-  async startCoordinationPlan(planId: string, expectedRevision: number): Promise<CoordinationPlan> {
+  async startCoordinationPlan(planId: string, input: CoordinationStartInput): Promise<CoordinationPlan> {
     const hubId = this.hubOfPlan(planId);
-    return this.repository.hub(hubId).transact(draft => startCoordinationPlan(draft, planId, expectedRevision, this.deps()));
+    return this.repository.hub(hubId).transact(draft => startCoordinationPlan(draft, planId, input, this.deps()));
   }
-  async stopCoordinationPlan(planId: string): Promise<CoordinationPlan> {
+  async stopCoordinationPlan(planId: string, input: CoordinationStopInput = {}): Promise<CoordinationStopResult> {
     const hubId = this.hubOfPlan(planId);
-    return this.repository.hub(hubId).transact(draft => stopCoordinationPlan(draft, planId, this.deps()));
+    return this.repository.hub(hubId).transact(draft => stopCoordinationPlan(draft, planId, input, this.deps()));
+  }
+  async finishCoordinationWork(taskId: string): Promise<CoordinationFinishResult> {
+    const located = this.repository.requireTask(taskId);
+    const hubId = located.hubId;
+    const { result } = await this.repository.hub(hubId).transact(draft => finishCoordinationWork(draft, taskId, this.deps()));
+    return result;
+  }
+  async settleCoordinationWake(planId: string, activationId: string, taskId: string, sessionId?: string): Promise<boolean> {
+    const hubId = this.hubOfPlan(planId);
+    return this.repository.hub(hubId).transact(draft => settleCoordinationWake(draft, planId, activationId, taskId, sessionId));
+  }
+  async settleCoordinationHalt(planId: string, stopId: string, taskId: string, sessionId?: string): Promise<boolean> {
+    const hubId = this.hubOfPlan(planId);
+    return this.repository.hub(hubId).transact(draft => settleCoordinationHalt(draft, planId, stopId, taskId, sessionId));
   }
   /** The plan record, read-only, without dispatching anything. */
   coordinationPlan(planId: string): { hubId: string; plan: CoordinationPlan } | undefined {

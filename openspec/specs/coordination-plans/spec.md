@@ -7,11 +7,11 @@ Let a project planner author and review a local coordination plan whose stage-en
 ## Requirements
 
 ### Requirement: Reviewed plan revisions
-A planning card SHALL own at most one plan. A plan SHALL be local to its Hub: its members and milestones MAY live on any board or registered project of that Hub, and every gate and milestone SHALL resolve its stage on the board of the card it names, including homonymous stage identifiers. A plan SHALL NOT be published or exported with workflow definitions and SHALL NOT reference another Hub. Creation SHALL produce an inert draft. Only an explicit Start of the reviewed revision SHALL activate it. Stop SHALL retain the last active rules and prevent new releases without interrupting admitted work or losing milestones.
+A planning card SHALL own at most one plan. A plan SHALL be local to its Hub: its members and milestones MAY live on any board or registered project of that Hub, and every gate and milestone SHALL resolve its stage on the board of the card it names, including homonymous stage identifiers. A plan SHALL NOT be published or exported with workflow definitions and SHALL NOT reference another Hub. Creation SHALL produce an empty inert draft. Only an explicit Start of the reviewed revision SHALL activate it. Stop SHALL retain the last active rules and prevent new wakes and releases without interrupting admitted work or losing milestones.
 
 #### Scenario: Draft for review
-- **WHEN** a planner creates and patches a draft
-- **THEN** the draft alone does not move cards, start agents, release entries, or impose its authored gates on existing cards
+- **WHEN** a planner creates a plan and patches gates into it
+- **THEN** the draft alone does not move cards, start agents, wake cards, release entries, or impose its authored gates on existing cards
 - **AND** a card explicitly created with planned first execution stays unstarted until authorized release
 
 #### Scenario: Patch a stopped plan
@@ -22,14 +22,13 @@ A planning card SHALL own at most one plan. A plan SHALL be local to its Hub: it
 - **AND** removing a member does not delete the card or rewrite prior release records
 
 #### Scenario: Refuse unsafe edits and starts
-- **WHEN** a caller patches an active plan, patches or starts with a stale revision, or starts a revision with blocking validation findings
-- **THEN** the operation is refused without applying changes or releasing any request
+- **WHEN** a caller patches with a stale revision, patches a part of an active plan that already started, starts a plan that is already active, or starts a revision with blocking validation findings
+- **THEN** the operation is refused without applying changes, waking a card, or releasing any request
 
 #### Scenario: Start a stopped plan
 - **WHEN** Start activates the reviewed revision
 - **THEN** held requests are reevaluated under that revision without undoing completed work
 - **AND** removing a gate can release its still-valid request under the reviewed revision without delivering the former gate's paragraph
-- **AND** repeating Start on the already-active revision does not repeat a release
 
 ### Requirement: Stage-specific gates and verified milestones
 A gate SHALL target one member card and one stable destination stage resolved on that card's own board, carry its own nonblank context paragraph, and require all of its declared source milestones. A milestone SHALL mean a verified entry of a named card into a stable stage. A card SHALL support multiple distinct gates. Conflicting gates for the same card and destination SHALL be refused.
@@ -77,7 +76,7 @@ The host SHALL enforce a matching active or stopped gate before committing a sta
 - **AND** a request not yet committed remains held even if all milestones are met
 
 ### Requirement: Per-entry context and delivery outcome
-The host SHALL freeze the releasing revision and paragraph with the entry. It SHALL include that paragraph once in the destination's normal agent context, or record it without a synthetic turn when no agent turn is designated. Entry and delivery SHALL have separately readable outcomes.
+The host SHALL freeze the releasing revision and paragraph with the entry. It SHALL deliver each gate's paragraph to one card at most once, either with the wake or with the destination entry, in the destination's normal agent context, or record it without a synthetic turn when no agent turn is designated. Entry and delivery SHALL have separately readable outcomes.
 
 #### Scenario: Use the reviewed pending paragraph
 - **WHEN** a stopped plan's gate paragraph changes and the new revision releases a pending request
@@ -95,6 +94,11 @@ The host SHALL freeze the releasing revision and paragraph with the entry. It SH
 - **WHEN** an eligible gated entry has no designated agent turn
 - **THEN** its paragraph is recorded for inspection with a no-turn outcome
 - **AND** no extra conversation turn is created and text does not become script input
+
+#### Scenario: Never repeat a delivered paragraph
+- **GIVEN** a gate paragraph was delivered with the card's wake
+- **WHEN** the card later enters the gate's destination
+- **THEN** the entry is released without delivering that paragraph again
 
 ### Requirement: Plan-owner triage
 The planning card's drawer SHALL expose a read-only overview with state and revision, compact Held and Issues views, and All cards. Held SHALL identify actual retained requests with card, origin, destination, and reason. Issues SHALL include invalid references and unconfirmed delivery independently of Held. The index SHALL NOT expand every context paragraph.
@@ -141,62 +145,6 @@ Upgrade SHALL preserve existing typed links in an installation-local, inert copy
 - **AND** no historical relation tool, payload, epic roll-up, or drawer section is exposed
 - **AND** repeating the migration creates no coordination state or activity
 
-### Requirement: Opt-in automatic start per gate
-A gate SHALL carry an optional `autoStart` attribute that defaults to off. While its plan is active, the host SHALL start a member whose `autoStart` gate has every milestone proven by admitting the member's already configured route to the gate's destination, without a source turn, auto mode, a client, or a coordinator agent. A gate without `autoStart` SHALL only guard entries, and a draft or stopped plan SHALL start nothing.
-
-#### Scenario: Start a member when its milestones are proven
-- **GIVEN** an active plan whose gate for a backlog card names a configured destination, has `autoStart` on, and has all milestones proven
-- **WHEN** the host reconciles the plan
-- **THEN** the card has exactly one destination entry, exactly one release recording the plan revision and paragraph, and exactly one agent delivery
-- **AND** no source turn, auto mode, or board client was required
-
-#### Scenario: Gate without opt-in keeps guarding
-- **GIVEN** a gate with all milestones proven and no `autoStart`
-- **WHEN** the host reconciles the plan
-- **THEN** the member has zero destination entries and zero sends until someone authorizes the entry
-
-#### Scenario: Plan not active
-- **WHEN** the plan is a draft or stopped, or a milestone is reached while it is stopped
-- **THEN** no member starts
-- **AND** Start of the reviewed revision starts the eligible members within the in-progress limit
-
-#### Scenario: Not startable right now
-- **GIVEN** a satisfied `autoStart` gate whose member is in a stage with no direct allowed route to the destination, or in a decision or scripted stage
-- **WHEN** the host reconciles the plan
-- **THEN** the member does not move and the gate stays a guard
-- **AND** the plan reports it as not startable now, not as an error, and starts it if the member later reaches an eligible source stage
-
-#### Scenario: Busy or paused member
-- **WHEN** the member has an operation, a pending or held transition, a pending question or approval, a running turn, a pause set by pause_task, or its project is relocating
-- **THEN** it is not started and its gate remains visibly pending
-
-#### Scenario: No duplicate start
-- **WHEN** the host restarts between deciding and committing a start, or two reconciliations run concurrently
-- **THEN** the member has exactly one destination entry and one release
-- **AND** an admission that loses a race with a manual or Manager move is dropped without error or a second entry
-
-#### Scenario: Entry without an agent turn
-- **WHEN** the started destination designates no agent turn
-- **THEN** the paragraph is recorded with a no-turn outcome and never becomes script input
-
-### Requirement: Per-plan in-progress limit
-A plan SHALL have a `maxInProgress` limit, an integer from 1 to 20 whose effective default is 6, frozen with each activated revision. The host SHALL start a member automatically only while the in-progress count is below the limit, evaluated in the same durable transaction that admits the start. The limit SHALL NOT block or move starts made by a person, the Manager, or an agent.
-
-#### Scenario: Limit one with three ready gates
-- **GIVEN** a limit of 1 and three satisfied `autoStart` gates for backlog members
-- **WHEN** the host reconciles the plan
-- **THEN** exactly one member starts and the in-progress count never exceeds 1 at any committed state
-- **AND** when that member reaches a terminal stage, the next in queue order starts in the same reconciliation
-
-#### Scenario: Count already above the limit
-- **GIVEN** more members in progress than the limit, started by other actors
-- **WHEN** the host reconciles the plan
-- **THEN** no automatic start happens and no member is moved back
-
-#### Scenario: Invalid limit
-- **WHEN** a planner submits a limit outside 1 to 20 or a non-integer
-- **THEN** the write is refused and no revision changes
-
 ### Requirement: In-progress definition
 A member SHALL count as in progress when its current stage is neither its board's initial stage nor a terminal stage, or when an admitted transition is pending toward such a stage.
 
@@ -205,42 +153,150 @@ A member SHALL count as in progress when its current stage is neither its board'
 - **WHEN** the in-progress count is computed
 - **THEN** only the active-stage member and the pending-transition member count
 
-### Requirement: Deterministic start queue
-Satisfied `autoStart` gates that do not fit under the limit SHALL wait in a first-in-first-out queue ordered by the moment each gate's last milestone was proven, ties broken by member order in the plan. A queued gate SHALL start in the same reconciliation in which a slot frees.
+### Requirement: Start wakes free cards
+Start SHALL activate the reviewed revision and send the start message to every member that is free, recording one wake per member for that activation. The host SHALL NOT move a card because of Start. The woken card SHALL decide and declare its own transition, which an existing gate or slot hold governs.
+
+#### Scenario: Wake and let the card decide
+- **GIVEN** an inactive plan with a free backlog member whose first transition has no pending gate and a free slot
+- **WHEN** the planner starts it with a message
+- **THEN** the member receives the start message once, in its own conversation
+- **AND** the member stays in its stage until it declares a transition
+- **AND** the receipt lists only that member's identifier, title, and current stage
+
+#### Scenario: Refuse an active plan
+- **WHEN** Start names a plan that is already active
+- **THEN** it is refused and no card is woken
+- **AND** the planner must stop the plan, let cards finish their turn, and start again
+
+#### Scenario: Refuse a plan with nobody to wake
+- **GIVEN** every member is blocked, finished, terminal, or without a free slot
+- **WHEN** the planner starts the plan
+- **THEN** Start is refused with a reason per member and the plan stays inactive
+
+### Requirement: Wake eligibility
+A member SHALL be woken only when it is free. A member in its board's initial stage SHALL be free only when no gate toward a stage reachable by one configured route is pending and a slot is free. A member in progress SHALL be free regardless of a gate on its next transition.
+
+#### Scenario: Initial-stage member behind a gate
+- **GIVEN** a backlog member whose gate toward its next stage has an unproven milestone
+- **WHEN** the plan starts
+- **THEN** the member is not woken and its reason is reported by validation
+
+#### Scenario: In-progress member behind a gate
+- **GIVEN** a member in an active stage whose gate toward a later stage is unsatisfied
+- **WHEN** the plan starts
+- **THEN** the member receives the start message
+- **AND** the gate holds only the member's later transition
+
+### Requirement: Members never woken
+A finished member, a member in a terminal or scripted stage, a member with an operation or pending transition, a paused member, a member with a pending user question or approval, and a member whose project is relocating SHALL NOT be woken, and each SHALL be reported with its reason by validation.
+
+#### Scenario: Member waiting for the person
+- **WHEN** a member has a pending question or approval for the person
+- **THEN** it is not woken and its reason is reported by validation
+- **AND** a member with a running turn is woken and receives the message at its next step
+
+### Requirement: Start message and parallelism limit
+Start SHALL accept one start message, sent to every woken member on every Start in addition to that member's gate context, and a parallelism limit, an integer from 1 to 20 with default 6, frozen with the activation. The host SHALL reuse the last start message for members woken later in the same activation.
+
+#### Scenario: Reuse the message for a later wake
+- **GIVEN** an active plan whose start message was "start your work"
+- **WHEN** a milestone is proven and a waiting backlog member becomes free
+- **THEN** that member is woken with the same message in the same activation
+
+#### Scenario: Invalid limit
+- **WHEN** Start receives a limit outside 1 to 20 or a non-integer
+- **THEN** it is refused and the plan stays inactive
+
+### Requirement: Gate context delivered once
+Each gate SHALL deliver its paragraph to one card exactly once: with the wake when the gate guards the transition from the initial stage the member is waking from, and with the destination entry in every other case. The paragraph SHALL be frozen with the plan revision that delivered it, and a member without a gate SHALL receive only the start message.
+
+#### Scenario: Context at wake and not again at entry
+- **GIVEN** a backlog member with a satisfied gate toward explore
+- **WHEN** it is woken and later enters explore
+- **THEN** the paragraph arrived once with the wake and the entry delivers no second copy
+
+#### Scenario: Context at a later entry
+- **GIVEN** a member in progress with a gate toward a later stage
+- **WHEN** the member enters that stage after the gate is satisfied
+- **THEN** the paragraph arrives once with the entry
+
+### Requirement: Parallelism holds the initial-stage exit
+An active plan SHALL hold a member's transition out of its board's initial stage while the members in progress meet or exceed the limit. A woken member still in the initial stage SHALL reserve a slot. The limit SHALL NOT block or move transitions made from a later stage by a person, the Manager, or an agent.
+
+#### Scenario: Limit one with three ready members
+- **GIVEN** a limit of 1 and three satisfied initial-stage members
+- **WHEN** the plan starts
+- **THEN** exactly one member is woken and in progress count never exceeds 1 at a committed state
+- **AND** when that member reaches a terminal stage or is marked finished, the member proven earliest is woken next
+
+#### Scenario: Count above the limit
+- **GIVEN** more members in progress than the limit
+- **WHEN** the plan starts or reconciles
+- **THEN** no further member is woken and nobody is moved back
+
+#### Scenario: Declared exit without a slot
+- **WHEN** an initial-stage member declares a transition while no slot is free
+- **THEN** its request is held waiting for a slot, visible with the hold marker and reason
+- **AND** it enters its destination, once, when its turn in the queue arrives
+
+### Requirement: Deterministic slot queue
+Held exits SHALL be released in first-in-first-out order by when each gate's last milestone was proven, then by member order. The host SHALL wake waiting members only up to the free slots, in the same reconciliation in which a slot frees.
 
 #### Scenario: Queue order
-- **GIVEN** two queued gates whose last milestones were proven at different times
+- **GIVEN** two held exits whose last milestones were proven at different times
 - **WHEN** a slot frees
-- **THEN** the gate proven earlier starts first
+- **THEN** the member proven earlier is released and woken first
 
-### Requirement: Authoring and activation of automatic start
-Only the project planner's plan tools SHALL write `autoStart` and `maxInProgress`, in the same atomic revision batch as other plan edits. An active plan or a stale revision SHALL refuse the edit, and Start of the exact reviewed revision SHALL be the authorization for the plan's automatic starts.
+### Requirement: Stop with optional halt message
+Stop SHALL bar new wakes and releases. When `halt_in_flight` is set, Stop SHALL deliver its message to every in-progress member of the plan without interrupting a running turn or moving any card, and SHALL return only the affected members.
 
-#### Scenario: Enable on an active plan
-- **WHEN** the planner needs to turn `autoStart` on for an active plan
-- **THEN** a patch is refused until Stop, the patch writes the next revision, and Start of that exact revision activates it
-- **AND** repeating Start on the active revision starts nothing again
+#### Scenario: Stop without halting
+- **WHEN** the planner stops the plan without `halt_in_flight`
+- **THEN** in-flight members continue and no message is sent
+- **AND** no new member is woken until the next Start
 
-#### Scenario: Non-planner roles
-- **WHEN** the manager or any non-planner role is active
-- **THEN** it has no surface to set `autoStart` or `maxInProgress`
+#### Scenario: Stop and halt in-flight work
+- **WHEN** the planner stops with `halt_in_flight` and a message
+- **THEN** each in-progress member receives the message once and its running turn is not interrupted
+- **AND** the receipt lists those members with identifier, title, and stage
 
-### Requirement: Automatic start validation and Stop
-Validation SHALL report an activation finding for an `autoStart` gate whose destination no configured route reaches from any stage the member can occupy. A committed start SHALL keep its own revision and paragraph if the gate is later edited or removed. Stop SHALL start nothing new without moving, interrupting, or undoing members already admitted.
+### Requirement: Finished members
+A member SHALL be able to declare its own plan work finished. A finished member SHALL NOT receive a Start message or a Stop halt message, SHALL NOT be woken by the host, and SHALL NOT occupy a slot. Finishing SHALL NOT change the member's stage or the milestones it proved, and only the planner SHALL reopen it through a patch.
 
-#### Scenario: Unreachable destination
-- **WHEN** a planner starts a revision with an `autoStart` gate whose destination no configured route reaches
-- **THEN** Start is refused with that finding and nothing starts
+#### Scenario: Finish and keep milestones
+- **WHEN** a member finishes and the plan later stops and starts
+- **THEN** the member receives nothing and holds no slot
+- **AND** a milestone it already proved still satisfies other gates
 
-#### Scenario: Stop after a start
-- **WHEN** a plan stops after a member was started automatically
-- **THEN** the member keeps its entry and delivery and no further member starts until Start
+#### Scenario: Reopen
+- **WHEN** the planner reopens a finished member by patch
+- **THEN** the member is eligible for the next wake like any other member
 
-### Requirement: Automatic start states in drawers
-The planner drawer and the member drawer SHALL report, read-only, the gate state "ready, waiting for a slot" for a satisfied `autoStart` gate that is queued or not startable now, "started automatically" for a release that began with an automatic start, and the plan's slots in use out of its limit. These states SHALL be distinct from held, SHALL NOT use the neutral gray hold marker on the workflow, SHALL NOT rely on color alone, and SHALL keep native navigation and focus behavior.
+### Requirement: Live edit of the not-yet-started part
+An active plan SHALL accept a patch that changes only gates, and members, that have not started: a gate with no committed release and no pending transition toward its destination, and a member that is not in progress and not woken in the current activation. Such a patch SHALL write the next authored revision and the matching active rules together, or change nothing.
 
-#### Scenario: Review a queued start
-- **WHEN** a plan has queued, not-startable, and automatically started members
-- **THEN** the drawers show each state with its reason and the slot count
-- **AND** the workflow marks only real holds
+#### Scenario: Edit a gate that has not started
+- **GIVEN** an active plan and a gate with no release
+- **WHEN** the planner patches its paragraph or milestones
+- **THEN** the next revision becomes the active revision and the earlier releases keep their own revision and paragraph
+
+#### Scenario: Refuse a started part
+- **WHEN** a patch edits or removes a gate that already released, or removes a member that is in progress or woken in this activation
+- **THEN** the whole patch is refused with the offending identifier and nothing changes
+
+### Requirement: Legacy active plans only guard
+A plan whose active rules were frozen before wake-on-Start existed SHALL keep guarding entries and SHALL NOT wake any card until its next explicit Start.
+
+#### Scenario: Upgrade with an active plan
+- **WHEN** the host starts with such a plan
+- **THEN** no card is woken or moved and held requests keep their reasons
+- **AND** the next Start wakes cards under the new rules
+
+### Requirement: Wake and slot states in drawers
+The planner drawer and the member drawer SHALL report, read-only, woken members that have not left their stage since the wake, members waiting for a slot, finished members, and the slots in use out of the limit. These states SHALL be distinct from held, SHALL NOT rely on color alone, and SHALL keep native navigation and focus behavior.
+
+#### Scenario: Observe a member that ignored the wake
+- **GIVEN** a member woken in this activation that is still in its initial stage
+- **WHEN** the planner opens the overview
+- **THEN** the member reads as woken and not yet moved, with the wake time
 - **AND** at 390 and 1280 CSS pixels in light and dark themes there is no horizontal drawer overflow and live updates do not take focus

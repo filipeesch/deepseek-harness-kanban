@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { HubRepository } from '../../src/host/hub-repository.js';
 import { operationDeps, MemoryHubStorage, sampleHub } from './hub-helpers.js';
+import { planWith, startPlan } from '../host/helpers.js';
 
 async function repo() {
   const storage = new MemoryHubStorage();
@@ -102,15 +103,15 @@ describe('HubRepository', () => {
     const member = await store.createTask({ projectId: project.id, title: 'Member', description: '' });
     const writesBefore = storage.writes.length;
     const revisionBefore = store.snapshot().revision;
-    const plan = await store.createCoordinationPlan({ ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'backlog', prerequisites: [], unlockContext: 'Read the reviewed paragraph.' }] });
-    expect(storage.writes.length).toBe(writesBefore + 1);
-    expect(store.snapshot().revision).toBe(revisionBefore + 1);
+    const plan = await planWith(store, { ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'backlog', prerequisites: [], unlockContext: 'Read the reviewed paragraph.' }] });
+    expect(storage.writes.length).toBe(writesBefore + 2);
+    expect(store.snapshot().revision).toBe(revisionBefore + 2);
     expect(store.snapshot().coordination?.plans).toHaveLength(1);
     await hubs.close();
     const reopened = await HubRepository.open(storage, operationDeps());
     const reopenedStore = reopened.defaultHub();
     expect(reopenedStore.snapshot().coordination?.plans[0]?.gates[0]?.unlockContext).toBe('Read the reviewed paragraph.');
-    const started = await reopenedStore.startCoordinationPlan(plan.id, plan.revision);
+    const started = await startPlan(reopenedStore, plan.id, plan.revision);
     expect(started.state).toBe('active');
     expect(started.lastActive?.revision).toBe(plan.revision);
     await reopened.close();

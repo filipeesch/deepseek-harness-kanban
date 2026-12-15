@@ -6,7 +6,7 @@ import { HubRepository } from '../../src/host/hub-repository.js';
 import { KanbanApp } from '../../src/host/app.js';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
-import { fixture, taskWithConversation } from './helpers.js';
+import { fixture, taskWithConversation, planWith } from './helpers.js';
 import { NativeExecutionOwnership } from '../../src/host/scripted/ownership.js';
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -256,7 +256,7 @@ describe('the calling scope boundary', () => {
     const root = path.join(f.root, 'trees', 'full-cleanup');
     await f.app.command({ type: 'worktree.create', taskId: target.id, mode: 'new', path: root, branchName: 'task/full-cleanup', sourceBranch: 'main' });
     await f.store.saveNote(target.id, { content: 'Goes with the card' });
-    await f.store.createCoordinationPlan({ ownerTaskId: sibling.id, members: [target.id] });
+    await planWith(f.store, { ownerTaskId: sibling.id, members: [target.id] });
     f.sessions.busy.delete(target.sessionIds[0]!);
     // The fake Git only knows the branches it is told about, so the created branch is
     // registered here; the assertion then means what it says.

@@ -477,7 +477,7 @@ const sessionOrigin=(session:unknown):string|undefined=>{
 const sessionParent=(session:unknown):string|undefined=>{
  try{const id=(session as {header?:{parentSession?:unknown}}|undefined)?.header?.parentSession;return id===undefined?undefined:String(id);}catch{return undefined;}
 };
-offTools=registerProductTools(ctx,app,taskMessages,{revisions,images:createWorkflowImagePort(ctx),plans:createPlanFilePort(ctx),coordinationPlans:new CoordinationPlans(app.hubs),sessionOrigin,sessionParent,
+offTools=registerProductTools(ctx,app,taskMessages,{revisions,images:createWorkflowImagePort(ctx),plans:createPlanFilePort(ctx),coordinationPlans:new CoordinationPlans(app.hubs,{nativeBusy:taskId=>app.pendingUserBusy(taskId)}),sessionOrigin,sessionParent,
   conversations:{
    history:async id=>(await history.read(id,{signal:AbortSignal.any([lifetime.signal,AbortSignal.timeout(30_000)])})).events,
    authorize:(caller,target)=>authorizeTranscript(conversationAccess,caller,target),
