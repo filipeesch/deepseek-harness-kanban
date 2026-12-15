@@ -395,6 +395,10 @@ describe('shipped agent presets', () => {
       const metadata = parseDocument(frontmatter![1]!).toJS();
       expect(metadata.name).toBe(definition.skill);
       expect(metadata.description.length).toBeGreaterThan(20);
+      const improvement = await readFile(path.join(resolved, 'kanban-workflow-improvement', 'SKILL.md'), 'utf8');
+      const improvementFrontmatter = /^---\n([\s\S]*?)\n---\n/.exec(improvement);
+      expect(improvementFrontmatter, 'kanban-workflow-improvement').not.toBeNull();
+      expect(parseDocument(improvementFrontmatter![1]!).toJS().name).toBe('kanban-workflow-improvement');
     }
   });
 
@@ -962,5 +966,103 @@ describe('workflow architect authoring scenarios', () => {
     const saved = await runTool(f, 'update_board', { ...args, expected_revision: refreshed.hubRevision, expect_sha256: refreshed.sha256 });
     expect(saved.saved).toBe(true);
     expect(await authoredBoard(f, boardId)).toBe(candidate);
+  });
+});
+
+describe('workflow improvement skill', () => {
+  const improvementRoot = path.join(skillRoot, 'kanban-workflow-improvement');
+
+  async function allFiles(directory: string): Promise<string[]> {
+    const entries = await readdir(directory, { withFileTypes: true });
+    const files = await Promise.all(entries.map(entry => {
+      const target = path.join(directory, entry.name);
+      return entry.isDirectory() ? allFiles(target) : [target];
+    }));
+    return files.flat();
+  }
+
+  it('ships the skill with valid frontmatter, references, and the digest script', async () => {
+    const skill = await readFile(path.join(improvementRoot, 'SKILL.md'), 'utf8');
+    const frontmatter = /^---\n([\s\S]*?)\n---\n/.exec(skill);
+    expect(frontmatter).not.toBeNull();
+    const metadata = parseDocument(frontmatter![1]!).toJS();
+    expect(metadata.name).toBe('kanban-workflow-improvement');
+    expect(metadata.description).toContain('Workflow Architect');
+    expect(metadata.description).toContain('cards');
+    for (const phase of ['1. Scope', '2. Aggregate evidence', '3. Card deep dive', '4. Diagnosis', '5. Design', '6. Apply and close']) {
+      expect(skill, phase).toContain(phase);
+    }
+    for (const file of ['references/evidence-sources.md', 'references/batch-summary-prompt.md', 'references/cycle-report.md', 'scripts/session-digest.py']) {
+      expect((await readFile(path.join(improvementRoot, file), 'utf8')).length, file).toBeGreaterThan(100);
+    }
+  });
+
+  it('links the design skill in design and apply without restating its rules', async () => {
+    const skill = await readFile(path.join(improvementRoot, 'SKILL.md'), 'utf8');
+    const designStart = skill.indexOf('### 5. Design');
+    const applyStart = skill.indexOf('### 6. Apply and close');
+    const rulesStart = skill.indexOf('## Extract method into a skill');
+    expect(designStart).toBeGreaterThan(0);
+    expect(applyStart).toBeGreaterThan(designStart);
+    expect(rulesStart).toBeGreaterThan(applyStart);
+    const design = skill.slice(designStart, applyStart);
+    const apply = skill.slice(applyStart, rulesStart);
+    for (const link of ['../kanban-workflow-design/references/batch-authoring.md', '../kanban-workflow-design/references/operations.md']) {
+      expect(design, link).toContain(link);
+    }
+    for (const link of ['../kanban-workflow-design/references/candidate-approval.md', '../kanban-workflow-design/references/operations.md']) {
+      expect(apply, link).toContain(link);
+    }
+    for (const restated of [
+      'Draft no workflow YAML', 'preview_workflow_batch', 'apply_workflow_batch',
+      'quote the reviewed digest', 'expect_sha256', 'layout_metrics', 'render_workflow_diagram',
+      'compare current and proposed effective routes', 'order-derived defaults', 'clear assent in chat',
+      'Show full YAML only on request',
+    ]) {
+      expect(skill, restated).not.toContain(restated);
+    }
+  });
+
+  it('states the standing rules and the extraction rule', async () => {
+    const skill = await readFile(path.join(improvementRoot, 'SKILL.md'), 'utf8');
+    for (const phrase of [
+      'Cards are evidence, not a model',
+      'counts and paraphrases',
+      'personal data, production data, or credentials',
+      'Delete temporary files',
+      'Routes change only after alignment with the person',
+      'stage-and-route graph stays by default',
+      'engine enforces',
+      'only an instruction to an agent',
+      'decision_request',
+      'Write nothing by default',
+      'name no default location',
+      'no version with the board',
+      'takes effect immediately',
+      'The stage instruction keeps the contract',
+      'The skill takes the method',
+      'too large to read at once',
+      'the same procedure repeats in several stages',
+      'a prompt embeds code',
+      'Recommend nothing until the person answers',
+      'never as a model for a stage rule',
+    ]) {
+      expect(skill, phrase).toContain(phrase);
+    }
+  });
+
+  it('stays generic and free of domain and originating-session vocabulary', async () => {
+    const files = await allFiles(improvementRoot);
+    expect(files.length).toBeGreaterThanOrEqual(5);
+    for (const file of files) {
+      const content = await readFile(file, 'utf8');
+      expect(content, file).not.toMatch(/\b(deploy|merge|pull request|openspec|migration)s?\b/i);
+      expect(content, file).not.toMatch(/\b(repository|repositories|git|gradle|test|tests)\b/i);
+      expect(content, file).not.toMatch(/\b(3P|Gradle|Pessoal|retro|retros|retrospective|retrospectives|worktree|worktrees)\b|Quinto Andar|Open Spec|local-verification|code-review|shipping-pull-requests|card-retrospective|worktree-housekeeping/i);
+      expect(content, file).not.toMatch(/\/Users\/|private-dsh|projects\/worktrees/);
+    }
+    const skill = await readFile(path.join(improvementRoot, 'SKILL.md'), 'utf8');
+    expect(skill).toContain('Assume nothing about the medium');
+    expect(skill).toContain('Ask what the workflow produces and which artifacts its cards leave');
   });
 });

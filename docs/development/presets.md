@@ -12,6 +12,8 @@ Update the smallest relevant section in the same change. Replace obsolete guidan
 
 Keep each fact out of two places: the persona states the role and the standing rules, the skill states how the role works, and a reference states one technical contract.
 
+The architect's [workflow improvement skill](<../../presets/skills/kanban-workflow-improvement/SKILL.md>) owns the method for an evidence-based improvement cycle: keep its text domain-neutral, free of example-card vocabulary, and linked to the design skill for design and application instead of restating those rules.
+
 ## Validation
 
 Validate the bundle declaration, the packaged skill paths and links, YAML examples against the current parser, and preset mounting in an isolated DSH composition. Keep the persona under 4,000 characters and each skill or reference under 7,000 characters, leaving room for tool-result wrappers below the 8,192-character pruning threshold. These are ceilings, not targets; remove repetition before adding text. Never use real-model traffic or the owner's profile for acceptance checks.
