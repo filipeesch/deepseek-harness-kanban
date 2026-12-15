@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools';
 import { productToolDefinitions } from '../../src/host/tools.js';
 import { batchTools } from '../../src/host/tools/batch.js';
@@ -813,5 +816,91 @@ describe('coordinated batch across boards', () => {
       expected_revision: revision,
       boards: [{ board_id: 'absent-board', operations: operationsFor('a') }],
     })).rejects.toMatchObject({ code: 'BOARD_NOT_FOUND' });
+  });
+});
+
+describe('batch operations from a file', () => {
+  async function withFile<T>(content: string | Buffer, use: (file: string, directory: string) => Promise<T>): Promise<T> {
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'dsh-batch-file-'));
+    try {
+      const file = path.join(directory, 'operations.json');
+      await writeFile(file, content);
+      return await use(file, directory);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+
+  it('produces the same candidate, diff, report, and digest as the inline form', async () => {
+    const f = await setup();
+    const boardId = await boardWith(f);
+    const before = await document(f, boardId);
+    const inline = await preview(f, boardId, COORDINATED, { detail: 'full' });
+    await withFile(JSON.stringify(COORDINATED), async file => {
+      const fromFile = await run(f, 'preview_workflow_batch', { board_id: boardId, expected_revision: before.hubRevision, operations_file: file, detail: 'full' });
+      expect(fromFile.previewed).toBe(true);
+      expect(fromFile.sha256).toBe(inline.sha256);
+      expect(fromFile.baseSha256).toBe(inline.baseSha256);
+      expect(fromFile.hubRevision).toBe(inline.hubRevision);
+      expect(fromFile.operations).toBe(inline.operations);
+      expect(fromFile.appliedOperations).toEqual(inline.appliedOperations);
+      for (const part of ['yaml', 'diff', 'report', 'impact'] as const) {
+        const inlinePart = await readAll(f, inline.previewId, part);
+        const filePart = await readAll(f, fromFile.previewId, part);
+        expect(filePart.text).toBe(inlinePart.text);
+      }
+      expect(fromFile.yaml).toBe(inline.yaml);
+      expect(fromFile.diff).toBe(inline.diff);
+      const after = await document(f, boardId);
+      expect(after.yaml).toBe(before.yaml);
+      expect(after.hubRevision).toBe(before.hubRevision);
+    });
+  });
+
+  it('refuses both, neither, relative, missing, oversized, invalid, non-list, and coordinated sources without changing anything', async () => {
+    const f = await setup();
+    const boardId = await boardWith(f);
+    const before = await document(f, boardId);
+    const base = { board_id: boardId, expected_revision: before.hubRevision };
+    const operations = [{ op: 'set_stage_prompt', stage_id: 'triage', prompt: 'Decide.' }];
+    await expect(run(f, 'preview_workflow_batch', { ...base, operations, operations_file: '/tmp/never.json' })).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    await expect(run(f, 'preview_workflow_batch', base)).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    await expect(run(f, 'preview_workflow_batch', { ...base, operations_file: 'relative.json' })).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    await expect(run(f, 'preview_workflow_batch', { ...base, operations_file: path.join(os.tmpdir(), 'absent-batch-' + process.pid + '.json') })).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    await expect(run(f, 'preview_workflow_batch', { ...base, operations_file: path.join(os.tmpdir(), 'absent-batch-' + process.pid + '.json') })).rejects.toMatchObject({ message: expect.stringMatching(/does not exist/) });
+    await withFile(' '.repeat(1024 * 1024 + 1), async file => {
+      await expect(run(f, 'preview_workflow_batch', { ...base, operations_file: file })).rejects.toMatchObject({ code: 'INVALID_INPUT', message: expect.stringMatching(/1 MiB/) });
+    });
+    await withFile('{not json', async file => {
+      await expect(run(f, 'preview_workflow_batch', { ...base, operations_file: file })).rejects.toMatchObject({ code: 'INVALID_INPUT', message: expect.stringMatching(/JSON/) });
+    });
+    await withFile(JSON.stringify({ op: 'set_stage_prompt' }), async file => {
+      await expect(run(f, 'preview_workflow_batch', { ...base, operations_file: file })).rejects.toMatchObject({ code: 'INVALID_INPUT', message: expect.stringMatching(/list/) });
+    });
+    const tooMany = Array.from({ length: 51 }, () => ({ op: 'set_stage_prompt', stage_id: 'triage', prompt: 'Work.' }));
+    await withFile(JSON.stringify(tooMany), async file => {
+      const refused = await run(f, 'preview_workflow_batch', { ...base, operations_file: file });
+      expect(refused.previewed).toBe(false);
+      expect(refused.previewId).toBeUndefined();
+      expect(refused.error).toMatchObject({ code: 'INVALID_INPUT', message: expect.stringMatching(/at most 50/) });
+    });
+    const coordinator = await run(f, 'preview_workflow_batch', {
+      expected_revision: before.hubRevision,
+      boards: [{ board_id: boardId, operations }],
+    });
+    expect(coordinator.previewed).toBe(true);
+    await withFile(JSON.stringify(operations), async file => {
+      await expect(run(f, 'preview_workflow_batch', {
+        expected_revision: before.hubRevision,
+        boards: [{ board_id: boardId, operations }],
+        operations_file: file,
+      })).rejects.toMatchObject({ code: 'INVALID_INPUT', message: expect.stringMatching(/inline/) });
+      await expect(run(f, 'preview_workflow_batch', {
+        board_id: boardId, expected_revision: before.hubRevision, operations, operations_file: file,
+      })).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    });
+    const after = await document(f, boardId);
+    expect(after.yaml).toBe(before.yaml);
+    expect(after.hubRevision).toBe(before.hubRevision);
   });
 });

@@ -89,7 +89,7 @@ describe('board revisions', () => {
     await run(f, 'set_stage_prompt', { board_id: boardId, stage_id: 'todo', prompt: 'Start carefully.' });
     const list = await run(f, 'list_board_revisions', { board_id: boardId });
     expect(list.revisions).toHaveLength(2);
-    expect(list.revisions[0]).toMatchObject({ origin: 'tool', summary: 'changed 1 stage' });
+    expect(list.revisions[0]).toMatchObject({ origin: 'tool', summary: 'changed 1 stage: todo' });
     expect(list.revisions[1]!.summary).toBe('Created the board workflow.');
   });
 
@@ -98,7 +98,7 @@ describe('board revisions', () => {
     const boardId = await boardWith(f, 'Archived flow', FLOW);
     await f.app.command({ type: 'board.workflow.save', hubId: f.hub.id, boardId, yaml: FLOW.replace('label: Done', 'label: Finished'), expectedRevision: f.hubs.requireHub(f.hub.id).revision });
     const list = await run(f, 'list_board_revisions', { board_id: boardId });
-    expect(list.revisions[0]).toMatchObject({ actor: { kind: 'operator' }, origin: 'editor', summary: 'changed 1 stage' });
+    expect(list.revisions[0]).toMatchObject({ actor: { kind: 'operator' }, origin: 'editor', summary: 'changed 1 stage: done' });
   });
 
   it('continues an older page without a gap or a repeat', async () => {

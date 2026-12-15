@@ -283,6 +283,111 @@ describe('team file creation and editing', () => {
   });
 });
 
+describe('team file batch moves and deletions', () => {
+  it('moves nine files into a new directory and names each destination', async () => {
+    const { store, files } = build();
+    const moves = Array.from({ length: 9 }, (_, index) => ({ from: 'docs/file-' + index + '.md', to: 'archive/file-' + index + '.md' }));
+    for (const move of moves) store.seed(move.from, 'body ' + move.from);
+    const result = await files.move('hub', { moves });
+    expect(result.moved).toEqual(moves);
+    for (const move of moves) {
+      expect(store.files.has(move.from)).toBe(false);
+      expect(store.content(move.to)).toBe('body ' + move.from);
+    }
+  });
+
+  it('refuses a missing source or an occupied destination before moving anything', async () => {
+    const { store, files } = build();
+    store.seed('docs/a.md', 'alpha');
+    store.seed('docs/b.md', 'beta');
+    await expect(files.move('hub', { moves: [{ from: 'docs/a.md', to: 'archive/a.md' }, { from: 'docs/missing.md', to: 'archive/m.md' }] })).rejects.toMatchObject({ code: 'TEAM_FILE_NOT_FOUND' });
+    expect(store.moves).toEqual([]);
+    expect(store.files.has('docs/a.md')).toBe(true);
+    await expect(files.move('hub', { moves: [{ from: 'docs/a.md', to: 'archive/a.md' }, { from: 'docs/b.md', to: 'docs/a.md' }] })).rejects.toMatchObject({ code: 'TEAM_FILE_EXISTS' });
+    expect(store.moves).toEqual([]);
+  });
+
+  it('undoes the moves already applied in reverse order after a failure on the fourth of six', async () => {
+    const { store, files } = build();
+    const moves = Array.from({ length: 6 }, (_, index) => ({ from: 'docs/' + index + '.md', to: 'archive/' + index + '.md' }));
+    for (const move of moves) store.seed(move.from, 'body ' + move.from);
+    const original = store.move.bind(store);
+    let calls = 0;
+    store.move = async (from, to, options) => {
+      calls += 1;
+      if (calls === 4) throw new KanbanError('TEAM_FILE_WRITE_FAILED', 'Injected failure.');
+      return original(from, to, options);
+    };
+    const failure = await files.move('hub', { moves }).then(() => undefined, error => error as KanbanError);
+    expect(failure).toMatchObject({ code: 'TEAM_FILE_WRITE_FAILED' });
+    expect(failure?.details).toMatchObject({
+      undone: [...moves.slice(0, 3)].reverse(),
+      notRestored: [],
+      failed: moves[3],
+    });
+    for (const move of moves) {
+      expect(store.files.has(move.from)).toBe(true);
+      expect(store.content(move.from)).toBe('body ' + move.from);
+      expect(store.files.has(move.to)).toBe(false);
+    }
+  });
+
+  it('refuses trash paths, repeated paths, and both deletion forms before changing anything', async () => {
+    const { store, files } = build();
+    store.seed('docs/a.md', 'alpha');
+    store.seed('docs/b.md', 'beta');
+    await expect(files.move('hub', { moves: [{ from: 'docs/a.md', to: '.trash/a.md' }] })).rejects.toMatchObject({ code: 'TEAM_FILE_TRASH_RESERVED' });
+    await expect(files.move('hub', { moves: [{ from: '.trash/a.md', to: 'docs/c.md' }] })).rejects.toMatchObject({ code: 'TEAM_FILE_TRASH_RESERVED' });
+    await expect(files.move('hub', { moves: [{ from: 'docs/a.md', to: 'archive/a.md' }, { from: 'docs/a.md', to: 'archive/b.md' }] })).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    await expect(files.move('hub', { moves: [{ from: 'docs/a.md', to: 'archive/a.md' }, { from: 'docs/b.md', to: 'archive/a.md' }] })).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    await expect(files.remove('hub', { paths: ['docs/a.md', 'docs/a.md'], confirmed: true })).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    await expect(files.remove('hub', { path: 'docs/a.md', paths: ['docs/b.md'], confirmed: true } as never)).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    expect(store.moves).toEqual([]);
+    expect(store.files.has('docs/a.md')).toBe(true);
+    expect(store.files.has('docs/b.md')).toBe(true);
+  });
+
+  it('deletes thirty-four paths in one call and names every destination', async () => {
+    const { store, files } = build();
+    const paths = Array.from({ length: 34 }, (_, index) => 'docs/' + String(index).padStart(2, '0') + '.md');
+    for (const path of paths) store.seed(path, 'body ' + path);
+    const result = await files.remove('hub', { paths, confirmed: true });
+    expect('deleted' in result && result.deleted.map(entry => entry.path)).toEqual(paths);
+    if ('deleted' in result) expect(result.deleted.every(entry => entry.trashPath.startsWith('.trash/'))).toBe(true);
+    for (const path of paths) expect(store.files.has(path)).toBe(false);
+  });
+
+  it('reports already moved files when a batch deletion fails midway without claiming restore', async () => {
+    const { store, files } = build();
+    store.seed('docs/a.md', 'alpha');
+    store.seed('docs/b.md', 'beta');
+    const original = store.move.bind(store);
+    let calls = 0;
+    store.move = async (from, to, options) => {
+      calls += 1;
+      if (calls === 2) throw new KanbanError('TEAM_FILE_WRITE_FAILED', 'Injected delete failure.');
+      return original(from, to, options);
+    };
+    const failure = await files.remove('hub', { paths: ['docs/a.md', 'docs/b.md'], confirmed: true }).then(() => undefined, error => error as KanbanError);
+    expect(failure).toMatchObject({ code: 'TEAM_FILE_WRITE_FAILED' });
+    expect(failure?.message).toMatch(/not restored/);
+    expect(failure?.details).toMatchObject({ moved: [expect.objectContaining({ path: 'docs/a.md' })], failed: 'docs/b.md' });
+    expect(store.files.has('docs/a.md')).toBe(false);
+    expect(store.files.has('docs/b.md')).toBe(true);
+  });
+
+  it('refuses a batch deletion with a missing path or missing confirmation before touching any file', async () => {
+    const { store, files } = build();
+    store.seed('docs/a.md', 'alpha');
+    store.seed('docs/b.md', 'beta');
+    await expect(files.remove('hub', { paths: ['docs/a.md', 'docs/missing.md'], confirmed: true })).rejects.toMatchObject({ code: 'TEAM_FILE_NOT_FOUND' });
+    await expect(files.remove('hub', { paths: ['docs/a.md'], confirmed: false })).rejects.toMatchObject({ code: 'CONFIRMATION_REQUIRED' });
+    expect(store.moves).toEqual([]);
+    expect(store.files.has('docs/a.md')).toBe(true);
+    expect(store.files.has('docs/b.md')).toBe(true);
+  });
+});
+
 describe('team file deletion', () => {
   it('moves the file into the trash under its original path with a timestamp', async () => {
     const { store, files } = build();

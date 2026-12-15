@@ -217,13 +217,19 @@ export class TeamFileDirectory {
    * always lives on the same filesystem as the file it preserves.
    */
   async move(from: string, to: string): Promise<{ path: string }> {
+    const toTrash = to.split('/')[0] === TEAM_FILES_TRASH_DIRECTORY;
+    if (!toTrash) {
+      // An ordinary move shares creation's reserved skills containment on both ends.
+      await this.assertReservedContainment(from);
+      await this.assertReservedContainment(to);
+    }
     const canonicalFrom = await this.root.canonical(from);
     if (canonicalFrom === null) throw new KanbanError('TEAM_FILE_NOT_FOUND', 'The team file "' + from + '" does not exist.', { path: from });
     const info = await stat(canonicalFrom).catch(() => null);
     if (info === null || !info.isFile()) throw new KanbanError('TEAM_FILE_NOT_FOUND', 'The team path "' + from + '" is not a file.', { path: from });
     // A trash that is a symbolic link would send a deleted file somewhere the
     // plugin never chose, so it is refused rather than followed.
-    if (to.split('/')[0] === TEAM_FILES_TRASH_DIRECTORY) {
+    if (toTrash) {
       const entry = path.join(await this.root.canonicalRoot(), TEAM_FILES_TRASH_DIRECTORY);
       const info = await lstat(entry).catch(() => null);
       if (info?.isSymbolicLink()) throw new KanbanError('TEAM_FILE_WRITE_FAILED', 'The team files trash is a symbolic link; refusing to move a file into it.', { path: from });
@@ -235,10 +241,27 @@ export class TeamFileDirectory {
       await mkdir(parent, { recursive: true });
       canonicalParent = await realpath(parent);
     } catch (error) { throw writeFailed(to, error); }
-    // The destination is the trash itself, so it is only required to stay inside
-    // the owned directory; the source path is the one that must be reachable.
     await this.root.assertInside(to, canonicalParent);
+    if (!toTrash) await this.root.assertReachable(to, canonicalParent);
     const destination = path.join(canonicalParent, path.basename(requested));
+    if (!toTrash) {
+      // An ordinary move never replaces or renames around an existing entry.
+      try {
+        await link(canonicalFrom, destination);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'EEXIST') throw new KanbanError('TEAM_FILE_EXISTS', 'The team file "' + to + '" already exists. A move never replaces a file.', { path: to });
+        throw writeFailed(to, error);
+      }
+      try {
+        await rm(canonicalFrom);
+      } catch (error) {
+        await rm(destination, { force: true }).catch(() => undefined);
+        throw writeFailed(from, error);
+      }
+      const canonicalRoot = await this.root.canonicalRoot();
+      return { path: path.relative(canonicalRoot, destination).split(path.sep).join('/') };
+    }
     let landed: string | undefined;
     for (let attempt = 1; attempt <= this.collisionAttempts && landed === undefined; attempt++) {
       const candidate = attempt === 1 ? destination : destination + '-' + attempt;

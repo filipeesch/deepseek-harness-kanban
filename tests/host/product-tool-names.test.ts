@@ -37,7 +37,7 @@ describe('the product tool name list', () => {
       'write_plan', 'patch_plan',
       'create_coordination_plan', 'list_coordination_plans', 'get_coordination_plan',
       'validate_coordination_plan', 'patch_coordination_plan', 'start_coordination_plan', 'stop_coordination_plan',
-      'read_conversation',
+      'read_conversation', 'get_conversation_digest',
     ]) {
       expect(names, name).not.toContain(name);
     }

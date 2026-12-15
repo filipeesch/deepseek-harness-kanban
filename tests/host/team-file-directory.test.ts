@@ -138,6 +138,48 @@ describe('directory team file store', () => {
     expect(await readFile(path.join(base, 'team-files', 'docs', 'notes.md'), 'utf8')).toBe('source');
   });
 
+  it('moves an ordinary file into a new parent without replacing or escaping', async () => {
+    const base = await temporary();
+    const outside = await temporary();
+    const store = await storeIn(base);
+    await store.ensure();
+    await store.write('docs/a.md', 'alpha', { operation: 'create' });
+    const moved = await store.move('docs/a.md', 'archive/nested/a.md', { operation: 'move' });
+    expect(moved.path).toBe('archive/nested/a.md');
+    expect((await store.list()).map(entry => entry.path)).toEqual(['archive/nested/a.md']);
+    expect(await readFile(path.join(base, 'team-files', 'archive', 'nested', 'a.md'), 'utf8')).toBe('alpha');
+    await store.write('docs/b.md', 'beta', { operation: 'create' });
+    await expect(store.move('docs/b.md', 'archive/nested/a.md', { operation: 'move' })).rejects.toMatchObject({ code: 'TEAM_FILE_EXISTS' });
+    expect(await readFile(path.join(base, 'team-files', 'archive', 'nested', 'a.md'), 'utf8')).toBe('alpha');
+    expect(await readFile(path.join(base, 'team-files', 'docs', 'b.md'), 'utf8')).toBe('beta');
+    await symlink(outside, path.join(base, 'team-files', 'escape'));
+    await expect(store.move('docs/b.md', 'escape/x.md', { operation: 'move' })).rejects.toMatchObject({ code: 'TEAM_FILE_PATH_INVALID' });
+    expect(await lstat(path.join(outside, 'x.md')).catch(() => null)).toBeNull();
+    expect(await readFile(path.join(base, 'team-files', 'docs', 'b.md'), 'utf8')).toBe('beta');
+  });
+
+  it('refuses an ordinary move into or out of a redirected reserved skill directory', async () => {
+    const base = await temporary();
+    const store = await storeIn(base);
+    await store.ensure();
+    await mkdir(path.join(base, 'team-files', 'skills'), { recursive: true });
+    await mkdir(path.join(base, 'team-files', 'elsewhere'), { recursive: true });
+    await writeFile(path.join(base, 'team-files', 'elsewhere', 'SKILL.md'), 'redirected skill', 'utf8');
+    await symlink(path.join(base, 'team-files', 'elsewhere'), path.join(base, 'team-files', 'skills', 'redirected'));
+    await store.write('plain.md', 'plain', { operation: 'create' });
+    await expect(store.move('plain.md', 'skills/redirected/SKILL.md', { operation: 'move' })).rejects.toMatchObject({ code: 'TEAM_FILE_PATH_INVALID' });
+    expect(await readFile(path.join(base, 'team-files', 'plain.md'), 'utf8')).toBe('plain');
+    expect(await readFile(path.join(base, 'team-files', 'elsewhere', 'SKILL.md'), 'utf8')).toBe('redirected skill');
+    await expect(store.move('skills/redirected/SKILL.md', 'out.md', { operation: 'move' })).rejects.toMatchObject({ code: 'TEAM_FILE_PATH_INVALID' });
+    expect(await readFile(path.join(base, 'team-files', 'elsewhere', 'SKILL.md'), 'utf8')).toBe('redirected skill');
+    expect(await store.read('out.md')).toBeNull();
+    await mkdir(path.join(base, 'team-files', 'skills', 'real'), { recursive: true });
+    await writeFile(path.join(base, 'team-files', 'skills', 'real', 'SKILL.md'), 'real skill', 'utf8');
+    const moved = await store.move('skills/real/SKILL.md', 'skills/real/README.md', { operation: 'move' });
+    expect(moved.path).toBe('skills/real/README.md');
+    expect(await readFile(path.join(base, 'team-files', 'skills', 'real', 'README.md'), 'utf8')).toBe('real skill');
+  });
+
   it('creates without replacing an entry the listing never showed', async () => {
     const base = await temporary();
     const store = await storeIn(base);

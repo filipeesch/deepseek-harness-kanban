@@ -32,6 +32,19 @@ target and an unauthorized one receive the same refusal before any history is re
 checked again before the result is returned. Reading is passive; it is not a message and it approves
 nothing.
 
+## Prefer the digest to raw logs
+
+When you need the shape of a conversation — its turns and outcomes, models, human messages,
+tool counts, declared routes, compactions, or delegated-agent catalogs — call
+`get_conversation_digest` instead of decompressing or parsing session files. It returns counts and
+metadata only: never tool results, command text, or a message a visible read would not show, and it
+counts literal substrings once per shell tool call (`bash`, `pwsh`, `shell`) from its raw command
+field, never the `run_code` wrapper program text. It takes an optional time window
+(`from` and `to`), up to eight `matches`, and `max_turns`, states each omission with its count, and
+shares authorization and the read allowance with `read_conversation`; delegated subagent sessions
+remain unreadable through it. When you need the recent visible messages themselves, read
+`read_conversation` from its newest page.
+
 ## Contact a task from a standalone chat
 
 When the person explicitly asks you to message a card from this standalone chat, `send_task_message`

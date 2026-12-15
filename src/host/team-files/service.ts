@@ -14,6 +14,7 @@ import { normalizeTeamFilePath } from './root.js';
 import { assertTextContent, assertTextPath, decodeTeamFileText, isBinaryPath } from './text.js';
 
 const MAX_EDITS = 100;
+const MAX_BATCH_FILES = 100;
 const MAX_EXISTING_TEXT_LENGTH = 20_000;
 
 export interface TeamFileSearchRequest { path?: string; content?: string; limit?: number }
@@ -46,9 +47,19 @@ export interface TeamFileEditRequest { path: string; edits: TeamFileEdit[] }
 
 export interface TeamFileDeleteRequest { path: string; confirmed?: boolean }
 
+export interface TeamFileDeleteBatchRequest { paths: readonly string[]; confirmed?: boolean }
+
+export interface TeamFileMove { from: string; to: string }
+
+export interface TeamFileMoveRequest { moves: readonly TeamFileMove[] }
+
 export interface TeamFileWriteResult { path: string; size: number; head?: string; replacements?: number }
 
 export interface TeamFileDeleteResult { path: string; trashPath: string; head?: string }
+
+export interface TeamFileDeleteBatchResult { deleted: Array<{ path: string; trashPath: string }>; head?: string }
+
+export interface TeamFileMoveResult { moved: Array<{ from: string; to: string }>; head?: string }
 
 /** Host reactions to a team file write, such as refreshing a derived catalog. */
 export interface TeamFilesOptions {
@@ -102,6 +113,48 @@ function normalizeEdits(value: unknown): TeamFileEdit[] {
     if (typeof record.new !== 'string') throw new KanbanError('INVALID_INPUT', 'Replacement ' + (index + 1) + ' needs a new text; use an empty string to delete.');
     return { old: record.old, new: record.new };
   });
+}
+
+function normalizeMoves(value: unknown): Array<{ from: string; to: string }> {
+  if (!Array.isArray(value) || value.length === 0) throw new KanbanError('INVALID_INPUT', 'At least one move is required.');
+  if (value.length > MAX_BATCH_FILES) throw new KanbanError('INVALID_INPUT', 'A call can move at most ' + MAX_BATCH_FILES + ' files.');
+  const moves = value.map((item, index) => {
+    if (typeof item !== 'object' || item === null) throw new KanbanError('INVALID_INPUT', 'Move ' + (index + 1) + ' must be an object with a source and a destination.');
+    const record = item as { from?: unknown; to?: unknown };
+    if (typeof record.from !== 'string' || typeof record.to !== 'string') throw new KanbanError('INVALID_INPUT', 'Move ' + (index + 1) + ' needs a source and a destination path.');
+    return { from: normalizeTeamFilePath(record.from), to: normalizeTeamFilePath(record.to) };
+  });
+  const sources = new Set<string>();
+  const destinations = new Set<string>();
+  for (const [index, move] of moves.entries()) {
+    assertTextPath(move.to);
+    if (sources.has(move.from)) throw new KanbanError('INVALID_INPUT', 'Move ' + (index + 1) + ' repeats source "' + move.from + '".', { path: move.from });
+    if (destinations.has(move.to)) throw new KanbanError('INVALID_INPUT', 'Move ' + (index + 1) + ' repeats destination "' + move.to + '".', { path: move.to });
+    if (move.from === move.to) throw new KanbanError('INVALID_INPUT', 'Move ' + (index + 1) + ' names the same source and destination.');
+    sources.add(move.from);
+    destinations.add(move.to);
+  }
+  const sourceIndex = new Map(moves.map((move, index) => [move.from, index] as const));
+  for (const [index, move] of moves.entries()) {
+    const later = sourceIndex.get(move.to);
+    if (later !== undefined && later > index) throw new KanbanError('INVALID_INPUT', 'Move ' + (index + 1) + ' would overwrite the source "' + move.to + '" of a later move.', { path: move.to });
+  }
+  return moves;
+}
+
+function normalizeDeletePaths(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length === 0) throw new KanbanError('INVALID_INPUT', 'At least one path is required.');
+  if (value.length > MAX_BATCH_FILES) throw new KanbanError('INVALID_INPUT', 'A call can delete at most ' + MAX_BATCH_FILES + ' files.');
+  const paths = value.map((item, index) => {
+    if (typeof item !== 'string') throw new KanbanError('INVALID_INPUT', 'Path ' + (index + 1) + ' must be a string.');
+    return normalizeTeamFilePath(item);
+  });
+  const seen = new Set<string>();
+  for (const [index, relative] of paths.entries()) {
+    if (seen.has(relative)) throw new KanbanError('INVALID_INPUT', 'Path ' + (index + 1) + ' repeats "' + relative + '".', { path: relative });
+    seen.add(relative);
+  }
+  return paths;
 }
 
 /** Indentation and separators the tool's pretty-printed JSON adds around one item. */
@@ -250,8 +303,14 @@ export class TeamFiles {
     });
   }
 
-  async remove(hubId: string, request: TeamFileDeleteRequest): Promise<TeamFileDeleteResult> {
-    const relative = normalizeTeamFilePath(request.path);
+  async remove(hubId: string, request: TeamFileDeleteRequest): Promise<TeamFileDeleteResult>;
+  async remove(hubId: string, request: TeamFileDeleteBatchRequest): Promise<TeamFileDeleteBatchResult>;
+  async remove(hubId: string, request: TeamFileDeleteRequest | TeamFileDeleteBatchRequest): Promise<TeamFileDeleteResult | TeamFileDeleteBatchResult> {
+    const hasPath = typeof (request as TeamFileDeleteRequest).path === 'string';
+    const hasPaths = (request as TeamFileDeleteBatchRequest).paths !== undefined;
+    if (hasPath === hasPaths) throw new KanbanError('INVALID_INPUT', 'Deleting names either path or paths, never both and never neither.');
+    if (hasPaths) return this.removeMany(hubId, request as TeamFileDeleteBatchRequest);
+    const relative = normalizeTeamFilePath((request as TeamFileDeleteRequest).path);
     if (request.confirmed !== true) throw new KanbanError('CONFIRMATION_REQUIRED', 'Deleting the team file "' + relative + '" requires confirmed: true.', { path: relative });
     const trashPath = normalizeTeamFilePath(TEAM_FILES_TRASH_DIRECTORY + '/' + relative + '.' + trashTimestamp(), { allowTrash: true });
     return this.source.exclusive(hubId, async () => {
@@ -260,6 +319,78 @@ export class TeamFiles {
       const moved = await resolved.store.move(relative, trashPath, { operation: 'delete' });
       this.options.onWrite?.(hubId);
       return { path: relative, trashPath: moved.path, ...(await withHead(resolved.store)) };
+    });
+  }
+
+  private async removeMany(hubId: string, request: TeamFileDeleteBatchRequest): Promise<TeamFileDeleteBatchResult> {
+    const paths = normalizeDeletePaths(request.paths);
+    if (request.confirmed !== true) throw new KanbanError('CONFIRMATION_REQUIRED', 'Deleting ' + paths.length + ' team files requires confirmed: true.');
+    return this.source.exclusive(hubId, async () => {
+      const resolved = this.source.store(hubId);
+      const present = new Set((await resolved.store.list()).map(entry => entry.path));
+      for (const relative of paths) if (!present.has(relative)) throw notFound(relative);
+      const moved: Array<{ path: string; trashPath: string }> = [];
+      try {
+        for (const relative of paths) {
+          const trashPath = normalizeTeamFilePath(TEAM_FILES_TRASH_DIRECTORY + '/' + relative + '.' + trashTimestamp(), { allowTrash: true });
+          const result = await resolved.store.move(relative, trashPath, { operation: 'delete' });
+          moved.push({ path: relative, trashPath: result.path });
+        }
+      } catch (error) {
+        if (moved.length > 0) this.options.onWrite?.(hubId);
+        const base = error instanceof KanbanError
+          ? error
+          : new KanbanError('TEAM_FILE_WRITE_FAILED', 'The team file batch deletion failed.', { cause: error instanceof Error ? error.message : String(error) });
+        throw new KanbanError(base.code, base.message + ' ' + moved.length + ' file(s) were already moved to the trash and were not restored.', {
+          ...base.details,
+          moved,
+          failed: paths[moved.length] ?? null,
+        });
+      }
+      this.options.onWrite?.(hubId);
+      return { deleted: moved, ...(await withHead(resolved.store)) };
+    });
+  }
+
+  async move(hubId: string, request: TeamFileMoveRequest): Promise<TeamFileMoveResult> {
+    const moves = normalizeMoves(request.moves);
+    return this.source.exclusive(hubId, async () => {
+      const resolved = this.source.store(hubId);
+      const files = new Set((await resolved.store.list()).map(entry => entry.path));
+      for (const move of moves) {
+        if (!files.has(move.from)) throw notFound(move.from);
+        if (files.has(move.to)) throw new KanbanError('TEAM_FILE_EXISTS', 'The team file "' + move.to + '" already exists. A move never replaces a file.', { path: move.to });
+      }
+      const applied: Array<{ from: string; to: string }> = [];
+      try {
+        for (const move of moves) {
+          const result = await resolved.store.move(move.from, move.to, { operation: 'move' });
+          applied.push({ from: move.from, to: result.path });
+        }
+      } catch (error) {
+        const undone: Array<{ from: string; to: string }> = [];
+        const notRestored: Array<{ from: string; to: string }> = [];
+        for (const move of [...applied].reverse()) {
+          try {
+            await resolved.store.move(move.to, move.from, { operation: 'move' });
+            undone.push(move);
+          } catch {
+            notRestored.push(move);
+          }
+        }
+        if (applied.length > 0) this.options.onWrite?.(hubId);
+        const base = error instanceof KanbanError
+          ? error
+          : new KanbanError('TEAM_FILE_WRITE_FAILED', 'The team file move failed.', { cause: error instanceof Error ? error.message : String(error) });
+        throw new KanbanError(base.code, base.message + ' Undone: ' + undone.length + '; not restored: ' + notRestored.length + '.', {
+          ...base.details,
+          failed: moves[applied.length] ?? null,
+          undone,
+          notRestored,
+        });
+      }
+      this.options.onWrite?.(hubId);
+      return { moved: applied, ...(await withHead(resolved.store)) };
     });
   }
 }

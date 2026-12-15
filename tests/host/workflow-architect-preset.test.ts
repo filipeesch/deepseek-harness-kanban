@@ -289,6 +289,27 @@ describe('shipped agent presets', () => {
     }
   });
 
+  it('pairs the conversation digest with read_conversation and the move tool with delete_team_file', async () => {
+    const { presets } = await composition();
+    expect(PRODUCT_TOOL_NAMES).toContain('get_conversation_digest');
+    expect(PRODUCT_TOOL_NAMES).toContain('move_team_file');
+    expect(WORKFLOW_DESIGN_TOOLS).not.toContain('get_conversation_digest');
+    expect(WORKFLOW_DESIGN_TOOLS).not.toContain('move_team_file');
+    for (const preset of presets) {
+      const row = preset.plugins.find(entry => entry.id === 'preset-tools');
+      const entries = row === undefined ? [...PRODUCT_TOOL_NAMES] : allowed(preset);
+      expect(entries.includes('get_conversation_digest'), preset.definition.id + ' digest').toBe(entries.includes('read_conversation'));
+      expect(entries.includes('move_team_file'), preset.definition.id + ' move').toBe(entries.includes('delete_team_file'));
+      if (row !== undefined) expect(entries.every(name => PRODUCT_TOOL_NAMES.includes(name))).toBe(true);
+    }
+    const byId = new Map(presets.map(preset => [preset.definition.id, preset] as const));
+    expect(allowed(byId.get('kanban-project-planner')!)).toContain('get_conversation_digest');
+    expect(allowed(byId.get('kanban-project-planner')!)).toContain('move_team_file');
+    expect(allowed(byId.get('kanban-project-manager')!)).toContain('get_conversation_digest');
+    expect(allowed(byId.get('kanban-project-manager')!)).not.toContain('move_team_file');
+    expect(allowed(byId.get('kanban-project-manager')!)).not.toContain('delete_team_file');
+  });
+
   it('lets the planner plan and write cards but never administer a board', async () => {
     const { presets } = await composition();
     const entries = allowed(presets[1]!);

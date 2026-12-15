@@ -10,7 +10,7 @@ export interface TeamFileContent { path: string; bytes: Uint8Array; size: number
 export interface TeamFileWrite { path: string; size: number; head?: string }
 
 /** What the write did, so a transport can name it in its own record. */
-export interface TeamFileWriteOptions { operation: 'create' | 'edit' | 'delete' }
+export interface TeamFileWriteOptions { operation: 'create' | 'edit' | 'delete' | 'move' }
 
 export interface TeamFileReadOptions {
   /** Refuse an entry larger than this, before loading it. */

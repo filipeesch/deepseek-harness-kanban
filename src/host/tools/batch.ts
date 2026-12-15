@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { readFile, stat } from 'node:fs/promises';
+import path from 'node:path';
 import type { ParameterPropertySpec, ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools';
 import type { KanbanApp } from '../app.js';
 import type { BoardAdministration } from '../board-administration.js';
@@ -7,6 +9,8 @@ import { composeWorkflowBatch, MAX_BATCH_OPERATIONS } from '../../domain/workflo
 
 /** The most boards one coordinated preview accepts. */
 const MAX_BATCH_BOARDS = 10;
+/** The largest operations file a preview reads, checked before parsing. */
+const MAX_OPERATIONS_FILE_BYTES = 1024 * 1024;
 import { workflowCardReferences } from '../../domain/workflow-card-references.js';
 import { unifiedLineDiff } from '../../domain/workflow-diff-text.js';
 import { workflowImpact } from '../../domain/workflow-impact.js';
@@ -41,6 +45,28 @@ const INITIAL_RENDER_BUDGET = 7600;
 
 function digestOf(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+/** Read one operations file without blocking the Host main thread; the path is never stored. */
+async function readOperationsFile(value: string): Promise<readonly unknown[]> {
+  invariant(typeof value === 'string' && value.length > 0 && path.isAbsolute(value), 'INVALID_INPUT', 'operations_file must be an absolute path to a UTF-8 JSON file.');
+  let info;
+  try { info = await stat(value); }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    throw new KanbanError('INVALID_INPUT', code === 'ENOENT' ? 'The operations file does not exist.' : 'The operations file could not be read.');
+  }
+  invariant(info.isFile(), 'INVALID_INPUT', 'operations_file must name a file.');
+  invariant(info.size <= MAX_OPERATIONS_FILE_BYTES, 'INVALID_INPUT', 'The operations file is larger than the 1 MiB limit.');
+  let bytes;
+  try { bytes = await readFile(value); }
+  catch { throw new KanbanError('INVALID_INPUT', 'The operations file could not be read.'); }
+  invariant(bytes.length <= MAX_OPERATIONS_FILE_BYTES, 'INVALID_INPUT', 'The operations file is larger than the 1 MiB limit.');
+  let parsed: unknown;
+  try { parsed = JSON.parse(bytes.toString('utf8')); }
+  catch { throw new KanbanError('INVALID_INPUT', 'The operations file is not valid JSON.'); }
+  invariant(Array.isArray(parsed), 'INVALID_INPUT', 'The operations file must contain a JSON list of operations.');
+  return parsed;
 }
 
 /** The conversation that must own a preview handle. */
@@ -231,11 +257,12 @@ export function batchTools(
 ): ToolDefinition[] {
   return [
     normal('preview_workflow_batch',
-      'Review an ordered batch of structured workflow edits on one board, or a coordinated set of boards in one Hub, without saving anything. The operations compose in order — set_agent, remove_agent, set_stage_agent, set_stage_prompt, set_stage_routes, and set_layout — and each uses the same rules and destination checks as its focused tool. Returns the exact candidate YAML, its textual diff, the SHA-256 of the candidate bytes, the reviewed base revision, the validation report with errors separated from warnings, the reviewed script authorization, and the cards and routes the candidate would affect. The report and the card references come from the same Hub snapshot as the quoted revision. A failing operation names its index and no preview handle is issued. Nothing is stored: the board, its revision history, its tasks, and its publication are unchanged. When a first response cannot carry the whole report or impact under the tool-result budget, it trims the listed material, keeps the true counts, and sets reportTruncated or impactTruncated; the complete reviewed report and impact are always readable from the same preview through part report or part impact. Pass preview_id with part, offset, and limit to read the candidate, diff, report, or impact again in order, by character offset. The returned YAML can still be measured with layout_metrics, including synthetic card counts.',
+      'Review an ordered batch of structured workflow edits on one board, or a coordinated set of boards in one Hub, without saving anything. The operations compose in order — set_agent, remove_agent, set_stage_agent, set_stage_prompt, set_stage_routes, and set_layout — and each uses the same rules and destination checks as its focused tool. For a single board the ordered operations come inline through operations or from an absolute JSON file path through operations_file; the candidate, diff, report, and SHA-256 are identical and the path is never stored. The coordinated form takes inline operations only. Returns the exact candidate YAML, its textual diff, the SHA-256 of the candidate bytes, the reviewed base revision, the validation report with errors separated from warnings, the reviewed script authorization, and the cards and routes the candidate would affect. The report and the card references come from the same Hub snapshot as the quoted revision. A failing operation names its index and no preview handle is issued. Nothing is stored: the board, its revision history, its tasks, and its publication are unchanged. When a first response cannot carry the whole report or impact under the tool-result budget, it trims the listed material, keeps the true counts, and sets reportTruncated or impactTruncated; the complete reviewed report and impact are always readable from the same preview through part report or part impact. Pass preview_id with part, offset, and limit to read the candidate, diff, report, or impact again in order, by character offset. The returned YAML can still be measured with layout_metrics, including synthetic card counts.',
       {
         board_id: text('Board ID the batch edits. Required for a new preview and refused on a continued read.'),
         expected_revision: revisionParameter,
         operations: BATCH_OPERATIONS,
+        operations_file: text('Absolute path to a UTF-8 JSON file holding the ordered list of operations, up to 1 MiB, as an alternative to inline operations for a single board. Refused together with operations and in the coordinated form.'),
         boards: {
           type: 'array',
           description: 'A coordinated set: distinct boards of one Hub, each with its ordered operations, composed and reviewed from one Hub snapshot and saved together or not at all. Use it instead of board_id and operations. ' + MAX_BATCH_BOARDS + ' boards at most.',
@@ -258,7 +285,7 @@ export function batchTools(
         await assertBoardWriteAllowed(app, exec);
         const conversationId = conversationOf(exec);
         if (args.preview_id !== undefined) {
-          invariant(args.expected_revision === undefined && args.operations === undefined && args.boards === undefined && args.hub_id === undefined,
+          invariant(args.expected_revision === undefined && args.operations === undefined && args.operations_file === undefined && args.boards === undefined && args.hub_id === undefined,
             'INVALID_INPUT', 'A continued read names only preview_id, board_id, part, offset, and limit.');
           const preview = store.get(args.preview_id, conversationId);
           const part = args.part ?? 'yaml';
@@ -285,7 +312,7 @@ export function batchTools(
           };
         }
         if (args.boards !== undefined) {
-          invariant(args.board_id === undefined && args.operations === undefined, 'INVALID_INPUT', 'A coordinated preview names boards instead of board_id and operations.');
+          invariant(args.board_id === undefined && args.operations === undefined && args.operations_file === undefined, 'INVALID_INPUT', 'A coordinated preview names boards instead of board_id and operations; the coordinated form takes each board\'s operations inline.');
           invariant(args.expected_revision !== undefined, 'INVALID_INPUT', 'A coordinated preview requires expected_revision from the exact Hub read it composes against.');
           const entries = args.boards as ReadonlyArray<{ board_id?: unknown; operations?: unknown }>;
           invariant(entries.length > 0 && entries.length <= MAX_BATCH_BOARDS, 'INVALID_INPUT', 'A coordinated preview requires between 1 and ' + MAX_BATCH_BOARDS + ' boards.');
@@ -400,9 +427,11 @@ export function batchTools(
           }
           return response;
         }
-        invariant(args.board_id !== undefined, 'INVALID_INPUT', 'A new preview requires board_id, expected_revision, and operations.');
+        invariant(args.board_id !== undefined, 'INVALID_INPUT', 'A new preview requires board_id, expected_revision, and operations or operations_file.');
         invariant(args.expected_revision !== undefined, 'INVALID_INPUT', 'A new preview requires expected_revision from the exact board read it composes against.');
-        invariant(args.operations !== undefined, 'INVALID_INPUT', 'A new preview requires at least one operation.');
+        invariant((args.operations === undefined) !== (args.operations_file === undefined), 'INVALID_INPUT',
+          args.operations !== undefined ? 'A preview names either operations or operations_file, not both.' : 'A new preview requires operations or operations_file.');
+        const operations = args.operations_file === undefined ? args.operations as readonly unknown[] : await readOperationsFile(args.operations_file);
         const located = resolveBoard(app, args as ToolArgs, exec);
         const { board, hub, hubId } = located;
         // One snapshot: the base document, the revision, and the card references all
@@ -425,7 +454,7 @@ export function batchTools(
         }
         let composition;
         try {
-          composition = composeWorkflowBatch({ text: base, operations: args.operations as readonly unknown[] });
+          composition = composeWorkflowBatch({ text: base, operations });
         } catch (error) {
           if (!(error instanceof KanbanError)) throw error;
           const problems = problemsOf(error);
