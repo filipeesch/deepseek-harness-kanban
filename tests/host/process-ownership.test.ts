@@ -18,9 +18,9 @@ function fakeTable(initial: Record<number, Membership>, options: { stopped?: boo
   const states = new Map<number, Membership>(Object.entries(initial).map(([pid, value]) => [Number(pid), value]));
   const signals: Array<{ pid: number; signal: string }> = [];
   const control: ProcessTable = {
-    candidates: () => [...states].filter(([, value]) => value === 'owned').map(([pid]) => pid),
-    membership: pid => states.get(pid) ?? 'absent',
-    stopped: () => options.stopped ?? false,
+    candidates: async () => [...states].filter(([, value]) => value === 'owned').map(([pid]) => pid),
+    membership: async pid => states.get(pid) ?? 'absent',
+    stopped: async () => options.stopped ?? false,
   };
   const kill = (pid: number, signal: NodeJS.Signals): void => {
     signals.push({ pid, signal });
@@ -35,8 +35,8 @@ function unreadable(code: string): NodeJS.ErrnoException {
 
 function procFiles(entries: Record<string, string | NodeJS.ErrnoException>): ProcessFiles {
   return {
-    list: directory => [...new Set(Object.keys(entries).filter(path => path.startsWith(directory + '/')).map(path => path.slice(directory.length + 1).split('/')[0]!))],
-    read: path => {
+    list: async directory => [...new Set(Object.keys(entries).filter(path => path.startsWith(directory + '/')).map(path => path.slice(directory.length + 1).split('/')[0]!))],
+    read: async path => {
       const value = entries[path];
       if (value === undefined) throw unreadable('ENOENT');
       if (typeof value !== 'string') throw value;
@@ -47,7 +47,7 @@ function procFiles(entries: Record<string, string | NodeJS.ErrnoException>): Pro
 
 function psPrograms(responses: Record<string, string | Error>): ProcessPrograms {
   return {
-    run: (program, args) => {
+    run: async (program, args) => {
       const key = [program, ...args].join(' ');
       const value = responses[key];
       if (value === undefined) throw new Error('unexpected program call ' + key);
@@ -74,9 +74,9 @@ describe('token sweep', () => {
     const signals: string[] = [];
     let reads = 0;
     const control: ProcessTable = {
-      candidates: () => (signals.includes('SIGSTOP') ? [] : [11]),
-      membership: () => { reads += 1; return reads === 1 ? 'owned' : 'not-owned'; },
-      stopped: () => false,
+      candidates: async () => (signals.includes('SIGSTOP') ? [] : [11]),
+      membership: async () => { reads += 1; return reads === 1 ? 'owned' : 'not-owned'; },
+      stopped: async () => false,
     };
     await sweepOwned(control, marker, { kill: (_pid, signal) => { signals.push(signal); }, sleep: async () => {}, rounds: 2 });
     expect(signals).toEqual(['SIGSTOP', 'SIGCONT']);
@@ -102,9 +102,9 @@ describe('token sweep', () => {
     const environments = new Map<number, string>([[11, 'DSH_DETERMINISTIC_RUN=' + marker + '\0']]);
     const signals: Array<{ pid: number; signal: string }> = [];
     const control: ProcessTable = {
-      candidates: needle => [...environments].filter(([, environment]) => environment.includes(needle)).map(([pid]) => pid),
-      membership: (pid, needle) => environments.get(pid)?.includes(needle) === true ? 'owned' : 'not-owned',
-      stopped: () => false,
+      candidates: async needle => [...environments].filter(([, environment]) => environment.includes(needle)).map(([pid]) => pid),
+      membership: async (pid, needle) => environments.get(pid)?.includes(needle) === true ? 'owned' : 'not-owned',
+      stopped: async () => false,
     };
     await sweepOwned(control, marker, {
       kill: (pid, signal) => { signals.push({ pid, signal }); if (signal === 'SIGKILL') environments.delete(pid); },
@@ -129,27 +129,27 @@ describe('linux process table', () => {
   });
   const table = createLinuxTable(files);
 
-  it('reads ownership from the kernel environment', () => {
-    expect(table.candidates(markerNeedle(marker))).toEqual([31]);
-    expect(table.membership(31, markerNeedle(marker))).toBe('owned');
-    expect(table.membership(32, markerNeedle(marker))).toBe('not-owned');
+  it('reads ownership from the kernel environment', async () => {
+    expect(await table.candidates(markerNeedle(marker))).toEqual([31]);
+    expect(await table.membership(31, markerNeedle(marker))).toBe('owned');
+    expect(await table.membership(32, markerNeedle(marker))).toBe('not-owned');
   });
 
-  it('treats an unreadable environment as outside the tracked set and a missing one as gone', () => {
-    expect(table.candidates(markerNeedle(marker))).not.toContain(33);
-    expect(table.membership(33, markerNeedle(marker))).toBe('not-owned');
-    expect(table.membership(99, markerNeedle(marker))).toBe('absent');
+  it('treats an unreadable environment as outside the tracked set and a missing one as gone', async () => {
+    expect(await table.candidates(markerNeedle(marker))).not.toContain(33);
+    expect(await table.membership(33, markerNeedle(marker))).toBe('not-owned');
+    expect(await table.membership(99, markerNeedle(marker))).toBe('absent');
   });
 
-  it('reports whether a process was already stopped', () => {
-    expect(table.stopped(31)).toBe(false);
-    expect(table.stopped(32)).toBe(true);
-    expect(table.stopped(99)).toBeUndefined();
+  it('reports whether a process was already stopped', async () => {
+    expect(await table.stopped(31)).toBe(false);
+    expect(await table.stopped(32)).toBe(true);
+    expect(await table.stopped(99)).toBeUndefined();
   });
 });
 
 describe('macOS process table', () => {
-  it('reads the environment-bearing command column only', () => {
+  it('reads the environment-bearing command column only', async () => {
     const programs = psPrograms({
       'ps -E -axo pid=,command=': '  41 node DSH_SCRIPTED_RUN=' + marker + '\n  42 node unrelated\n',
       'ps -p 41 -E -o command=': 'node DSH_SCRIPTED_RUN=' + marker,
@@ -158,11 +158,36 @@ describe('macOS process table', () => {
       'ps -p 42 -o stat=': 'T',
     });
     const table = createDarwinTable(programs);
-    expect(table.candidates(markerNeedle(marker))).toEqual([41]);
-    expect(table.membership(42, markerNeedle(marker))).toBe('not-owned');
-    expect(table.membership(43, markerNeedle(marker))).toBe('absent');
-    expect(table.stopped(42)).toBe(true);
-    expect(table.stopped(43)).toBeUndefined();
+    expect(await table.candidates(markerNeedle(marker))).toEqual([41]);
+    expect(await table.membership(42, markerNeedle(marker))).toBe('not-owned');
+    expect(await table.membership(43, markerNeedle(marker))).toBe('absent');
+    expect(await table.stopped(42)).toBe(true);
+    expect(await table.stopped(43)).toBeUndefined();
+  });
+
+  it('lets timers run while a sweep awaits the process table', async () => {
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const table: ProcessTable = {
+      candidates: async () => { await gate; return []; },
+      membership: async () => 'owned',
+      stopped: async () => false,
+    };
+    let timerFired = false;
+    const timer = new Promise<void>(resolve => { setTimeout(() => { timerFired = true; resolve(); }, 0); });
+    const sweep = sweepOwned(table, marker, { kill: () => {}, delayMs: 1 });
+    await timer;
+    expect(timerFired).toBe(true);
+    release?.();
+    await sweep;
+  });
+
+  it('fails the proof when a process listing stalls past its timeout', async () => {
+    const programs: ProcessPrograms = {
+      run: async () => { throw Object.assign(new Error('timed out'), { killed: true, code: 'ETIMEDOUT' }); },
+    };
+    const table = createDarwinTable(programs);
+    await expect(sweepOwned(table, marker, { kill: () => {}, sleep: async () => {}, rounds: 1 })).rejects.toThrow(/timed out/);
   });
 });
 
@@ -184,7 +209,7 @@ describe('platform ownership selection', () => {
     await expect(createProcessOwnership('win32').sweep(marker)).rejects.toThrow(/NATIVE_LIFETIME_UNSUPPORTED/);
     // An empty set would read as proof that nothing survives; no platform without a
     // primitive can claim that.
-    expect(() => ownedProcesses(marker, 'win32')).toThrow(/NATIVE_LIFETIME_UNSUPPORTED/);
+    await expect(ownedProcesses(marker, 'win32')).rejects.toThrow(/NATIVE_LIFETIME_UNSUPPORTED/);
     await expect(terminateOwned(marker, 'win32')).rejects.toThrow(/NATIVE_LIFETIME_UNSUPPORTED/);
     expect(hostTable('win32')).toBeUndefined();
   });

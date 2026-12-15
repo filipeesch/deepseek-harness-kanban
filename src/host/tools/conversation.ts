@@ -5,12 +5,15 @@ import {
   clipTranscriptPage,
   decodeTranscriptCursor,
   encodeTranscriptCursor,
+  foldQuestionRounds,
   projectTranscript,
   selectTranscriptPage,
   transcriptRecordAt,
   type TranscriptRecord,
   type TranscriptSender,
 } from '../../domain/transcript.js';
+import { ConversationReadTracker, HostWorkMetrics } from '../host-metrics.js';
+import type { QuestionRound } from '../../shared/types.js';
 import type { AuthorizedConversation } from '../conversation-access.js';
 import { normal, text } from './support.js';
 
@@ -50,17 +53,98 @@ export interface ConversationTranscriptPorts {
   conversation(sessionId: string): CardConversationView | undefined;
   /** The actual sender of a received agent message, from durable provenance. */
   receivedSender(source: Record<string, unknown>): TranscriptSender | undefined;
+  /** Shared work metrics for transcript projections; absent keeps tool-local timings. */
+  workMetrics?: HostWorkMetrics;
+  /** Shared read cap and counters; absent keeps tool-local counters. */
+  readMetrics?: ConversationReadTracker;
+  /** Subscribe to conversation deletion so cached projections are dropped; absent keeps no invalidation. */
+  onForget?: (listener: (sessionId: string) => void) => () => void;
 }
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+const PROJECTION_CACHE_TARGETS = 8;
+
+interface CachedProjection { key: string; records: readonly TranscriptRecord[]; rounds: readonly QuestionRound[] }
+
+/** Highest durable event sequence in one log, for the observation cut and cache key. */
+function highestSeq(events: readonly unknown[]): number {
+  let highest = 0;
+  for (const event of events) {
+    if (!record(event) || typeof event.seq !== 'number') continue;
+    if (event.seq > highest) highest = event.seq;
+  }
+  return highest;
+}
+
+/** Stable object identities, held weakly, so a rewritten log with the same shape is not mistaken for the old one. */
+const observedEventIds = new WeakMap<object, number>();
+let nextObservedEventId = 1;
+function eventIdentity(event: unknown): number {
+  if (!record(event)) return 0;
+  let id = observedEventIds.get(event);
+  if (id === undefined) {
+    id = nextObservedEventId;
+    nextObservedEventId += 1;
+    observedEventIds.set(event, id);
+  }
+  return id;
+}
+function logIdentity(events: readonly unknown[]): number {
+  let hash = 2166136261;
+  for (const event of events) {
+    hash ^= eventIdentity(event);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
 /** One conversation a caller can read without waking it, and without exporting it. */
 export function conversationReadTools(ports: ConversationTranscriptPorts): ToolDefinition[] {
+  const workMetrics = ports.workMetrics ?? new HostWorkMetrics();
+  const readMetrics = ports.readMetrics ?? new ConversationReadTracker();
+  const projections = new Map<string, CachedProjection>();
+  const dropProjection = (sessionId: string): void => { projections.delete(sessionId); };
+  ports.onForget?.(dropProjection);
+  /** Project one target at one cut, reusing the last projection while the log and cut are unchanged. */
+  const project = (sessionId: string, events: readonly unknown[], cut: number | undefined): TranscriptRecord[] => {
+    const key = (cut === undefined ? 'all' : String(cut)) + ':' + highestSeq(events) + ':' + events.length + ':' + logIdentity(events);
+    const cached = projections.get(sessionId);
+    if (cached !== undefined && cached.key === key) {
+      projections.delete(sessionId);
+      projections.set(sessionId, cached);
+      return cached.records as TranscriptRecord[];
+    }
+    const projected = workMetrics.time('transcript-project', () => {
+      // Resolve each sender once per projection; the host lookup scans committed Hub state.
+      const senders = new Map<string, TranscriptSender | undefined>();
+      const received = (source: Record<string, unknown>): TranscriptSender | undefined => {
+        const key = [source.senderKind, source.senderTaskId, source.senderSessionId, source.senderAgent].map(value => typeof value === 'string' ? value : '').join('|');
+        if (senders.has(key)) return senders.get(key);
+        const sender = ports.receivedSender(source);
+        senders.set(key, sender);
+        return sender;
+      };
+      const rounds = foldQuestionRounds(sessionId, events, cut);
+      return {
+        records: projectTranscript(sessionId, events, received, { ...(cut === undefined ? {} : { cut }), rounds }),
+        rounds,
+      };
+    });
+    const entry: CachedProjection = { key, ...projected };
+    projections.set(sessionId, entry);
+    while (projections.size > PROJECTION_CACHE_TARGETS) {
+      const oldest = projections.keys().next().value;
+      if (oldest === undefined) break;
+      projections.delete(oldest);
+    }
+    return entry.records as TranscriptRecord[];
+  };
   return [
     normal('read_conversation',
-      'Read the latest visible messages of one Kanban card or standalone conversation by session ID, without waking it, messaging it, or starting a turn. Find a card conversation session ID with get_card, which lists each conversation of the card with its agent, open state, and stage ownership. This read is passive: each page selects the newest eligible messages and lists them oldest first. The caller chooses how many messages (limit) and can page backward with the returned next cursor (before); a new call without before reads the newest messages again. Counts and pages include only visible messages: human input, displayed structured questions and submitted answers, visible assistant text, and messages received from other agents with their actual sender. Tool calls, results, private reasoning, system instructions, notices, and automatic context are excluded. A record too large for one response appears as a truncated anchor with its serialized length, listed once under continuations with its exact seq and key; recover it whole with record_seq, record_key, record_offset, and the record_cut from the same response, concatenating the returned JSON fragments. The cut freezes the record identity and content, so a later revision cannot change what is recovered. A card conversation or its delegated descendant reads only card conversations of its own Hub; a standalone chat reads any card conversation of any Hub and any other root standalone conversation. A delegated subagent of a card, a subagent chat, an unreadable session, and an unknown ID are refused. The result reports the target kind: a card identity with kind card, or only kind standalone. Reading never changes execution state.',
+      'Read the latest visible messages of one Kanban card or standalone conversation by session ID, without waking it, messaging it, or starting a turn. Find a card conversation session ID with get_card, which lists each conversation of the card with its agent, open state, and stage ownership. This read is passive: each page selects the newest eligible messages and lists them oldest first. The caller chooses how many messages (limit) and can page backward with the returned next cursor (before); a new call without before reads the newest messages again. Counts and pages include only visible messages: human input, displayed structured questions and submitted answers, visible assistant text, and messages received from other agents with their actual sender. Tool calls, results, private reasoning, system instructions, notices, and automatic context are excluded. A record too large for one response appears as a truncated anchor with its serialized length, listed once under continuations with its exact seq and key; recover it whole with record_seq, record_key, record_offset, and the record_cut from the same response, concatenating the returned JSON fragments. The cut freezes the record identity and content, so a later revision cannot change what is recovered. Read the newest page with as large a limit as the question needs; page backward only to locate one specific record and never loop over the whole history; repeated reads by one conversation are capped. A card conversation or its delegated descendant reads only card conversations of its own Hub; a standalone chat reads any card conversation of any Hub and any other root standalone conversation. A delegated subagent of a card, a subagent chat, an unreadable session, and an unknown ID are refused. The result reports the target kind: a card identity with kind card, or only kind standalone. Reading never changes execution state.',
       {
         session_id: text('Conversation session ID: a card conversation as get_card lists it, or a root standalone conversation. A card caller reads only card conversations of its own Hub; a standalone caller reads any card conversation and any root standalone conversation. The identifier is not a grant by itself.', true),
         limit: { type: 'integer', description: 'How many visible messages the page returns. Defaults to ' + DEFAULT_TRANSCRIPT_MESSAGES + ' and is capped at ' + MAX_TRANSCRIPT_MESSAGES + '.' },
@@ -81,6 +165,16 @@ export function conversationReadTools(ports: ConversationTranscriptPorts): ToolD
         // Authorize before the history read: a denied call never touches target content.
         const authorized = await ports.authorize(callerSessionId, sessionId);
         if (authorized === undefined) throw denied();
+        // A caller that loops over pages is refused before any history read. Whole-record
+        // recovery fragments are exempt from the page allowance so a long record can always
+        // be recovered whole, but a separate higher cap still bounds a looping recovery.
+        if (args.record_seq !== undefined) {
+          if (!readMetrics.allowRecovery(callerSessionId, sessionId)) {
+            throw new KanbanError('READ_RATE_LIMITED', 'read_conversation record recovery was called too often by this conversation. Recover one record at a time and stop when the record is complete; the history itself was not read.');
+          }
+        } else if (!readMetrics.allow(callerSessionId, sessionId)) {
+          throw new KanbanError('READ_RATE_LIMITED', 'read_conversation was called too often by this conversation. Read only the newest page with a larger limit, page backward only to locate one specific record, and stop paging when the recent messages answer the question; the history itself was not read.');
+        }
         let events: readonly unknown[];
         try { events = await ports.history(sessionId); }
         catch { throw new KanbanError('CONVERSATION_UNAVAILABLE', 'The conversation history is unavailable; nothing was read.'); }
@@ -100,7 +194,7 @@ export function conversationReadTools(ports: ConversationTranscriptPorts): ToolD
           invariant(typeof args.record_key === 'string' && args.record_key.length > 0, 'INVALID_INPUT', 'A record recovery requires the exact record_key from its continuation.');
           invariant(args.record_cut !== undefined, 'INVALID_INPUT', 'A record recovery requires the record_cut from the same response.');
           const cut = Math.trunc(args.record_cut);
-          const records = projectTranscript(sessionId, events, ports.receivedSender, { cut });
+          const records = project(sessionId, events, cut);
           const found = transcriptRecordAt(records, args.record_seq, args.record_key);
           if (found === undefined) throw new KanbanError('RECORD_NOT_FOUND', 'No visible record has that identity in this conversation at that cut.');
           // The serialized record is the recovery unit: every field, including each option
@@ -127,11 +221,8 @@ export function conversationReadTools(ports: ConversationTranscriptPorts): ToolD
         if (cursor !== undefined && cursor.sessionId !== sessionId) throw new KanbanError('CURSOR_SESSION_MISMATCH', 'The cursor belongs to another conversation.');
         // A continuation folds the log at the cursor's raw observation cut, so a form
         // revision completed after that cut cannot change anchors or recovered text.
-        const rawCut = cursor?.cut ?? events.reduce<number>((max, event) => {
-          const seq = record(event) && typeof event.seq === 'number' ? event.seq : 0;
-          return Math.max(max, seq);
-        }, 0);
-        const records = projectTranscript(sessionId, events, ports.receivedSender, rawCut === 0 ? {} : { cut: rawCut });
+        const rawCut = cursor?.cut ?? highestSeq(events);
+        const records = project(sessionId, events, rawCut === 0 ? undefined : rawCut);
         if (cursor !== undefined) {
           const failure = checkTranscriptCursor(records, cursor);
           if (failure !== undefined) throw new KanbanError('CURSOR_INVALIDATED', 'The conversation log changed since that cursor was issued; read the newest page again.');

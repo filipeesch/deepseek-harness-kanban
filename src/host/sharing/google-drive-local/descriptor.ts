@@ -21,7 +21,7 @@ import { createDriveMountGuard, drivePermissionDenied, type DriveMountGuardOptio
 /** The discovery surface the descriptor and its store depend on. */
 export interface DriveLocationResolver {
   locate(value: string): Promise<LocatedDriveFolder | undefined>;
-  roots(): Promise<DriveDiscoveryView>;
+  roots(options?: { fresh?: boolean }): Promise<DriveDiscoveryView>;
   refresh(): Promise<DriveDiscoveryView>;
 }
 
@@ -144,7 +144,7 @@ export function createGoogleDriveLocalProviderDescriptor(options: GoogleDriveLoc
 
 /** A refusal for a path outside every discovery location, naming the discovered condition. */
 async function unsupportedLocationError(discovery: DriveLocationResolver, chosen: string): Promise<KanbanError> {
-  const view = await discovery.roots().catch(() => undefined);
+  const view = await discovery.roots({ fresh: true }).catch(() => undefined);
   if (view?.state === 'unsupported') return new KanbanError('SHARING_DRIVE_UNSUPPORTED', 'Google Drive for desktop is not available on this platform.', { path: chosen });
   if (view?.state === 'app-missing') return new KanbanError('SHARING_DRIVE_APP_MISSING', 'Google Drive for desktop was not detected on this computer.', { path: chosen });
   if (view?.state === 'failed') return new KanbanError('SHARING_DRIVE_DISCOVERY_FAILED', 'The Google Drive settings could not be read on this computer.', { path: chosen });

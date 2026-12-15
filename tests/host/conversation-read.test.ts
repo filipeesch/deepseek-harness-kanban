@@ -4,6 +4,7 @@ import { productToolDefinitions } from '../../src/host/tools.js';
 import { authorizeTranscript, type ConversationAccessPorts } from '../../src/host/conversation-access.js';
 import type { ConversationTranscriptPorts } from '../../src/host/tools/conversation.js';
 import { conversationAgent } from '../../src/domain/conversation-role.js';
+import { ConversationReadTracker } from '../../src/host/host-metrics.js';
 import { questionIdForCall, questionRevisionRequestId } from '../../src/shared/question-revision.js';
 import { fixture } from './helpers.js';
 
@@ -21,7 +22,7 @@ function assistant(seq: number, id: string, content: unknown[]) {
   return { type: 'assistant/message', seq, data: { turn: 1, step: 1, message: { id, role: 'assistant', source: { kind: 'model', provider: 'p', model: 'm' }, content } } };
 }
 
-async function setup(options: { revokeOnRead?: boolean; revalidate?: 'kind' | 'hub' | 'standalone-to-card' } = {}) {
+async function setup(options: { revokeOnRead?: boolean; revalidate?: 'kind' | 'hub' | 'standalone-to-card'; readMetrics?: ConversationReadTracker; hostMetrics?: boolean } = {}) {
   let revoked = false;
   const events = new Map<string, unknown[]>([
     ['target-main', [
@@ -43,7 +44,7 @@ async function setup(options: { revokeOnRead?: boolean; revalidate?: 'kind' | 'h
     if (options.revokeOnRead === true) revoked = true;
     return value;
   });
-  const f = await fixture({ history });
+  const f = await fixture({ history, ...(options.hostMetrics === undefined ? {} : { hostMetrics: options.hostMetrics }) });
   fixtures.push(f);
   await f.store.saveBoardWorkflow(f.board.id, f.board.workflowYaml + '\nagents:\n  - id: reviewer\n    name: Reviewer\n');
   const target = await f.store.createTask({ projectId: f.project.id, title: 'Target', description: '' });
@@ -80,8 +81,16 @@ async function setup(options: { revokeOnRead?: boolean; revalidate?: 'kind' | 'h
     ],
   };
   let authorizeCalls = 0;
+  const forgetListeners = new Set<(sessionId: string) => void>();
   const ports: ConversationTranscriptPorts = {
     history,
+    workMetrics: f.app.workMetrics,
+    readMetrics: options.readMetrics ?? f.app.conversationReads,
+    onForget: listener => {
+      forgetListeners.add(listener);
+      const off = f.app.onConversationForgotten(listener);
+      return () => { forgetListeners.delete(listener); off(); };
+    },
     authorize: async (caller, sessionId) => {
       const result = await authorizeTranscript(access, caller, sessionId);
       authorizeCalls += 1;
@@ -106,7 +115,8 @@ async function setup(options: { revokeOnRead?: boolean; revalidate?: 'kind' | 'h
   };
   const tools = productToolDefinitions(f.app, f.app.boards, undefined, { conversations: ports });
   const read = (args: Record<string, unknown>, caller = 'manager-session') => named(tools, 'read_conversation').execute(args, exec(caller));
-  return { f, events, history, read, target, foreignTask };
+  const forget = (sessionId: string): void => { for (const listener of [...forgetListeners]) listener(sessionId); };
+  return { f, events, history, read, target, foreignTask, forget };
 }
 
 function named(definitions: ToolDefinition[], name: string): ToolDefinition {
@@ -310,7 +320,7 @@ describe('read_conversation', () => {
     expect(seen).toEqual(Array.from({ length: 45 }, (_, i) => i + 1));
   });
 
-  it('recovers a many-option form whole and keeps paging past older short records', async () => {
+  it('recovers a many-option form whole under the default cap and keeps paging past older short records', async () => {
     const { events, read } = await setup();
     const form = (options: number) => [
       { type: 'turn/start', seq: 1, data: { turn: 1 } },
@@ -330,7 +340,8 @@ describe('read_conversation', () => {
       expect(first.messages.at(-1)!.truncated).toBe(true);
       expect(first.next).toEqual(expect.any(String));
       expect(JSON.stringify(first, null, 2).length).toBeLessThan(8192);
-      const { record } = await recoverWhole(read, first, first.continuations.findIndex(value => value.key === first.messages.at(-1)!.key));
+      const { record, responses } = await recoverWhole(read, first, first.continuations.findIndex(value => value.key === first.messages.at(-1)!.key));
+      if (count === 64) expect(responses).toBeGreaterThanOrEqual(111);
       const parsed = record as { text: string; question: { context: string; options: Array<{ title: string; description: string }> } };
       expect(parsed.text).toBe('q'.repeat(1000));
       expect(parsed.question.context).toBe('c'.repeat(1000));
@@ -341,6 +352,112 @@ describe('read_conversation', () => {
       expect(older.messages.map(message => message.text)).toEqual(expect.arrayContaining(['older short', 'newer short']));
     }
   });
+  it('reuses one projection for pages of one read and projects again after the log grows', async () => {
+    const { f, events, read } = await setup();
+    events.set('target-main', [1, 2, 3, 4, 5].map(seq => user(seq, 'm' + seq, { kind: 'user' }, 'message ' + seq)));
+    const count = () => f.app.hostMetrics().work.work['transcript-project'].count;
+    const first = await read({ session_id: 'target-main', limit: 2 }) as { messages: Array<{ seq: number }>; next?: string };
+    expect(first.messages.map(message => message.seq)).toEqual([4, 5]);
+    expect(count()).toBe(1);
+    // The continuation shares the same cut and unchanged log, so it reuses the projection.
+    const older = await read({ session_id: 'target-main', limit: 2, before: first.next }) as { messages: Array<{ seq: number }> };
+    expect(older.messages.map(message => message.seq)).toEqual([2, 3]);
+    expect(count()).toBe(1);
+    // A grown log is projected again, including for a continuation at its own cut.
+    events.get('target-main')!.push(user(6, 'm6', { kind: 'user' }, 'message 6'));
+    const continued = await read({ session_id: 'target-main', limit: 1, before: first.next }) as { messages: Array<{ seq: number }> };
+    expect(continued.messages.map(message => message.seq)).toEqual([3]);
+    expect(count()).toBe(2);
+    const fresh = await read({ session_id: 'target-main', limit: 1 }) as { messages: Array<{ seq: number }> };
+    expect(fresh.messages.map(message => message.seq)).toEqual([6]);
+    expect(count()).toBe(3);
+    // A rewritten log with the same sequences and event count is not served from the old cache.
+    events.set('target-main', [1, 2, 3, 4, 5].map(seq => user(seq, 'm' + seq, { kind: 'user' }, 'rewritten ' + seq)));
+    const rewritten = await read({ session_id: 'target-main', limit: 1 }) as { messages: Array<{ text: string }> };
+    expect(rewritten.messages.map(message => message.text)).toEqual(['rewritten 5']);
+    expect(count()).toBe(4);
+  });
+
+  it('drops a cached projection when its conversation is forgotten', async () => {
+    const { f, events, read, forget } = await setup();
+    events.set('target-main', [user(1, 'a', { kind: 'user' }, 'one')]);
+    const count = () => f.app.hostMetrics().work.work['transcript-project'].count;
+    await read({ session_id: 'target-main' });
+    expect(count()).toBe(1);
+    forget('target-main');
+    await read({ session_id: 'target-main' });
+    expect(count()).toBe(2);
+  });
+
+  it('caps repeated reads by one caller and exposes per-caller and per-target counters', async () => {
+    const { f, events, history, read } = await setup();
+    events.set('target-main', [user(1, 'a', { kind: 'user' }, 'one')]);
+    for (let index = 0; index < 60; index += 1) {
+      await read({ session_id: 'target-main', limit: 1 });
+    }
+    expect(history).toHaveBeenCalledTimes(60);
+    let refusal: { code?: string; message?: string } | undefined;
+    try { await read({ session_id: 'target-main', limit: 1 }); }
+    catch (error) { refusal = error as { code?: string; message?: string }; }
+    expect(refusal).toMatchObject({ code: 'READ_RATE_LIMITED' });
+    expect(refusal?.message).toMatch(/newest page/i);
+    expect(history).toHaveBeenCalledTimes(60);
+    // Other callers still read the same target normally.
+    await read({ session_id: 'target-main', limit: 1 }, 'standalone');
+    expect(history).toHaveBeenCalledTimes(61);
+    const counters = f.app.hostMetrics().readConversation;
+    expect(counters.callers['manager-session']).toBe(60);
+    expect(counters.callers['standalone']).toBe(1);
+    expect(counters.targets['target-main']).toBe(61);
+  });
+
+  it('enforces the page-read cap while host metrics are disabled', async () => {
+    const { f, events, history, read } = await setup({ hostMetrics: false });
+    events.set('target-main', [user(1, 'a', { kind: 'user' }, 'one')]);
+    for (let index = 0; index < 60; index += 1) {
+      await read({ session_id: 'target-main', limit: 1 });
+    }
+    expect(history).toHaveBeenCalledTimes(60);
+    await expect(read({ session_id: 'target-main', limit: 1 })).rejects.toMatchObject({ code: 'READ_RATE_LIMITED' });
+    expect(history).toHaveBeenCalledTimes(60);
+    expect(f.app.hostMetrics().readConversation).toEqual({ windowMs: 60_000, limit: 60, callers: {}, targets: {} });
+  });
+
+  it('leaves no projection cache for a refused call', async () => {
+    const denied = await setup();
+    const deniedCount = () => denied.f.app.hostMetrics().work.work['transcript-project'].count;
+    await expect(denied.read({ session_id: 'target-main' }, 'stranger')).rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+    expect(denied.history).not.toHaveBeenCalled();
+    expect(deniedCount()).toBe(0);
+    const revalidated = await setup({ revalidate: 'kind' });
+    const revalidatedCount = () => revalidated.f.app.hostMetrics().work.work['transcript-project'].count;
+    await expect(revalidated.read({ session_id: 'target-main' })).rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+    expect(revalidated.history).toHaveBeenCalledTimes(1);
+    expect(revalidatedCount()).toBe(0);
+  });
+
+  it('bounds runaway record recovery with a separate cap before any history read', async () => {
+    const { f, events, history, read } = await setup();
+    events.set('target-main', [user(1, 'a', { kind: 'user' }, 'z'.repeat(9_000))]);
+    const page = await read({ session_id: 'target-main', limit: 5 }) as { continuations: Array<{ seq: number; key: string; characters: number; cut: number }> };
+    const continuation = page.continuations[0]!;
+    expect(history).toHaveBeenCalledTimes(1);
+    const fragment = { session_id: 'target-main', record_seq: continuation.seq, record_key: continuation.key, record_offset: 0, record_cut: continuation.cut };
+    for (let index = 0; index < 2_000; index += 1) {
+      await read(fragment);
+    }
+    expect(history).toHaveBeenCalledTimes(2_001);
+    let refusal: { code?: string; message?: string } | undefined;
+    try { await read(fragment); }
+    catch (error) { refusal = error as { code?: string; message?: string }; }
+    expect(refusal).toMatchObject({ code: 'READ_RATE_LIMITED' });
+    expect(refusal?.message).toMatch(/record recovery/i);
+    expect(history).toHaveBeenCalledTimes(2_001);
+    const counters = f.app.hostMetrics().readConversation;
+    expect(counters.callers['manager-session']).toBe(2_001);
+    expect(counters.targets['target-main']).toBe(2_001);
+  }, 20_000);
+
   it('reads a fresh revision whose turn-end is newer than its visible record and keeps its cursor valid', async () => {
     const { events, read } = await setup();
     const questionId = questionIdForCall('q1');

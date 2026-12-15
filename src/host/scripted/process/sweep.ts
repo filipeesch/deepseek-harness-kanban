@@ -39,8 +39,8 @@ function defaultSleep(milliseconds: number): Promise<void> {
   return new Promise<void>(resolve => setTimeout(resolve, milliseconds));
 }
 
-function owned(table: ProcessTable, pid: number, needle: string): boolean {
-  return table.membership(pid, needle) === 'owned';
+async function owned(table: ProcessTable, pid: number, needle: string): Promise<boolean> {
+  return await table.membership(pid, needle) === 'owned';
 }
 
 /**
@@ -60,24 +60,24 @@ async function sweepNeedle(table: ProcessTable, needle: string, options: SweepOp
   const kill = options.kill ?? defaultKill;
   const sleep = options.sleep ?? defaultSleep;
   const exclude = options.exclude;
-  const pending = (): number[] => table.candidates(needle).filter(pid => !exclude?.has(pid));
+  const pending = async (): Promise<number[]> => (await table.candidates(needle)).filter(pid => !exclude?.has(pid));
   const rounds = options.rounds ?? DEFAULT_ROUNDS;
   for (let round = 0; round < rounds; round += 1) {
-    const candidates = pending();
+    const candidates = await pending();
     if (candidates.length === 0) return;
     let signalled = 0;
     for (const pid of candidates) {
-      if (!owned(table, pid, needle)) continue;
-      const wasStopped = table.stopped(pid);
+      if (!await owned(table, pid, needle)) continue;
+      const wasStopped = await table.stopped(pid);
       let froze = false;
       if (wasStopped === false) { try { kill(pid, 'SIGSTOP'); froze = true; } catch { continue; } }
       try {
-        if (!owned(table, pid, needle)) { if (froze) { try { kill(pid, 'SIGCONT'); } catch { /* Exited while frozen. */ } } continue; }
+        if (!await owned(table, pid, needle)) { if (froze) { try { kill(pid, 'SIGCONT'); } catch { /* Exited while frozen. */ } } continue; }
         try { kill(pid, 'SIGKILL'); signalled += 1; } catch { /* Exited before the signal. */ }
       } catch (error) { if (froze) { try { kill(pid, 'SIGCONT'); } catch { /* Exited while frozen. */ } } throw error; }
     }
     if (signalled === 0) break;
     await sleep(options.delayMs ?? DEFAULT_DELAY_MS);
   }
-  if (pending().length > 0) throw new Error('Owned processes carrying this execution marker survived cleanup.');
+  if ((await pending()).length > 0) throw new Error('Owned processes carrying this execution marker survived cleanup.');
 }

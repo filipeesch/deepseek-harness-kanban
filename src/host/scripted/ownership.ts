@@ -31,7 +31,7 @@ async function witnessClean(witness: LifetimeWitness, platform: NodeJS.Platform)
     if (witness.marker !== undefined) {
       // A guard can be force-killed before it finishes, so the host completes the
       // same ownership sweep instead of leaving the tree to the provider's grace.
-      try { await terminateOwned(witness.marker, platform); if (ownedProcesses(witness.marker, platform).length === 0) return true; }
+      try { await terminateOwned(witness.marker, platform); if ((await ownedProcesses(witness.marker, platform)).length === 0) return true; }
       catch { /* An unreadable or unkillable set, or a platform with no primitive, cannot prove anything; fail closed. */ }
     }
   }
