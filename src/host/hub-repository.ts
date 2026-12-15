@@ -17,6 +17,11 @@ import { withProjectKeys } from '../domain/project-key.js';
 export interface HubRepositoryOptions { id?: () => string; now?: () => string }
 export interface LocatedTask { hubId: string; hub: HubState; board: Board; project: Project; task: HubTask }
 /**
+ * One task resolved to its Hub, board, and project without cloning them. Every
+ * stored reference belongs to the current snapshot and MUST be treated as read-only.
+ */
+export interface LocatedTaskView { readonly hubId: string; readonly hub: Readonly<HubState>; readonly board: Readonly<Board>; readonly project: Readonly<Project>; readonly task: Readonly<HubTask> }
+/**
  * One task resolved to its Hub without cloning it. The references belong to the
  * stored snapshot, so a caller MUST treat them as read-only.
  */
@@ -140,6 +145,8 @@ export class HubRepository {
   private summaries: readonly TaskSummary[] | undefined;
   private bindings: readonly WorktreeBinding[] | undefined;
   private projectSummaryCache: readonly ProjectSummary[] | undefined;
+  /** Monotonic token identifying the committed state; bumped by every change. */
+  private revisionToken = 0;
   private meta: KanbanMeta;
   private readonly listeners = new Set<() => void>();
   private readonly mutationContext = new AsyncLocalStorage<{ active: boolean }>();
@@ -187,6 +194,8 @@ export class HubRepository {
       repository.meta = { ...repository.meta, initializedAt: at };
     }
     repository.assertLoadedOwnership();
+    // Loading establishes the initial committed state as a new revision.
+    repository.changed();
     return repository;
   }
 
@@ -273,7 +282,11 @@ export class HubRepository {
     catch (error) { throw storageFailure('save', error); }
   }
 
+  /** The current state token. It changes exactly when committed state changes. */
+  revision(): number { return this.revisionToken; }
+
   private changed(): void {
+    this.revisionToken += 1;
     this.summaries = undefined;
     this.bindings = undefined;
     this.projectSummaryCache = undefined;
@@ -347,6 +360,19 @@ export class HubRepository {
       const project = hub.projects.find(value => value.id === task.projectId);
       if (!board || !project) return undefined;
       return { hubId: hub.id, hub: structuredClone(hub), board: structuredClone(board), project: structuredClone(project), task: structuredClone(task) };
+    }
+    return undefined;
+  }
+
+  /** One task's stored references, without cloning its Hub. Treat the result as read-only. */
+  findTaskView(taskId: string): LocatedTaskView | undefined {
+    for (const hub of this.hubs.values()) {
+      const task = hub.tasks.find(value => value.id === taskId);
+      if (!task) continue;
+      const board = hub.boards.find(value => value.id === task.boardId);
+      const project = hub.projects.find(value => value.id === task.projectId);
+      if (!board || !project) return undefined;
+      return { hubId: hub.id, hub, board, project, task };
     }
     return undefined;
   }
@@ -449,6 +475,19 @@ export class HubRepository {
     return undefined;
   }
 
+  /** One task's stored references for a conversation, without cloning its Hub. Treat the result as read-only. */
+  findTaskViewBySession(sessionId: string): LocatedTaskView | undefined {
+    for (const hub of this.hubs.values()) {
+      const task = hub.tasks.find(value => value.sessionIds.includes(sessionId));
+      if (!task) continue;
+      const board = hub.boards.find(value => value.id === task.boardId);
+      const project = hub.projects.find(value => value.id === task.projectId);
+      if (!board || !project) return undefined;
+      return { hubId: hub.id, hub, board, project, task };
+    }
+    return undefined;
+  }
+
   allTasks(): LocatedTask[] {
     const result: LocatedTask[] = [];
     for (const hub of this.hubs.values()) {
@@ -456,6 +495,19 @@ export class HubRepository {
         const board = hub.boards.find(value => value.id === task.boardId);
         const project = hub.projects.find(value => value.id === task.projectId);
         if (board && project) result.push({ hubId: hub.id, hub: structuredClone(hub), board: structuredClone(board), project: structuredClone(project), task: structuredClone(task) });
+      }
+    }
+    return result;
+  }
+
+  /** Every task's stored references, without cloning any Hub. Treat the result as read-only. */
+  allTaskViews(): LocatedTaskView[] {
+    const result: LocatedTaskView[] = [];
+    for (const hub of this.hubs.values()) {
+      for (const task of hub.tasks) {
+        const board = hub.boards.find(value => value.id === task.boardId);
+        const project = hub.projects.find(value => value.id === task.projectId);
+        if (board && project) result.push({ hubId: hub.id, hub, board, project, task });
       }
     }
     return result;

@@ -39,7 +39,7 @@ export function turnEndKey(sessionId: string, event: unknown): string | undefine
   return typeof seq === 'number' && Number.isSafeInteger(seq) ? sessionId + ':' + seq : undefined;
 }
 
-export interface TurnAdvanceTaskView { task: HubTask; board: Board }
+export interface TurnAdvanceTaskView { task: Readonly<HubTask>; board: Readonly<Board> }
 
 export interface TurnAdvancePorts {
   /** The task and board that own a conversation, when any. */

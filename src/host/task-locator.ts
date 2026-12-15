@@ -2,7 +2,7 @@ import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import type { HubState, Project, Task } from '../shared/types.js';
 
-import type { HubRepository, LocatedTask, TaskSummary, WorktreeBinding } from './hub-repository.js';
+import type { HubRepository, LocatedTask, LocatedTaskView, TaskSummary, WorktreeBinding } from './hub-repository.js';
 import type { WorktreeStore } from './worktrees.js';
 
 export interface LocatedProject { hubId: string; hub: HubState; project: Project }
@@ -13,8 +13,14 @@ export class TaskLocator {
 
   byTask(taskId: string): LocatedTask | undefined { return this.hubs.findTask(taskId); }
   bySession(sessionId: string): LocatedTask | undefined { return this.hubs.findTaskBySession(sessionId); }
+  /** Read-only view of one task without cloning its Hub. */
+  viewByTask(taskId: string): LocatedTaskView | undefined { return this.hubs.findTaskView(taskId); }
+  /** Read-only view of one conversation's task without cloning its Hub. */
+  viewBySession(sessionId: string): LocatedTaskView | undefined { return this.hubs.findTaskViewBySession(sessionId); }
   hasSession(sessionId: string): boolean { return this.hubs.hasTaskSession(sessionId); }
   all(): LocatedTask[] { return this.hubs.allTasks(); }
+  /** Read-only views of every task without cloning any Hub. */
+  allViews(): LocatedTaskView[] { return this.hubs.allTaskViews(); }
   /** Lightweight identity and conversation ids for the hot read paths. */
   summaries(): readonly TaskSummary[] { return this.hubs.taskSummaries(); }
 

@@ -1,7 +1,7 @@
 import type { Board, Column, HubState } from '../shared/types.js';
 import type { ScriptedApprovalOrigin, ScriptedCapture, ScriptedDefinition, ScriptedStageReview } from '../shared/scripted.js';
 import type { ScriptedApprovalScope, ScriptedRuntime } from './scripted/ports.js';
-import type { LocatedTask } from './hub-repository.js';
+import type { LocatedTask, LocatedTaskView } from './hub-repository.js';
 import { KanbanError } from '../shared/errors.js';
 import { normalizeCapture } from './scripted/capture.js';
 import { boardStageIdentities, directoryDependent, projectDirectory, representativeProject, stageGeneration, stageTargets } from './scripted-version.js';
@@ -10,7 +10,7 @@ export interface ScriptedApprovalPorts {
   runtime(): ScriptedRuntime | undefined;
   findBoard(boardId: string): { hub: HubState; board: Board } | undefined;
   locate(taskId: string): LocatedTask | undefined;
-  all(): Iterable<LocatedTask>;
+  all(): Iterable<LocatedTaskView>;
   transact<T>(taskId: string, change: (task: LocatedTask['task'], located: LocatedTask) => T): Promise<T>;
   /** Wake the entries waiting for one approved board/stage version. */
   wake(filter: { boardId: string; stageIdentity: string; fingerprint: string }): void;

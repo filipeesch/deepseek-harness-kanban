@@ -3,7 +3,7 @@ import type { ScriptedCapture, ScriptedControl, ScriptedHold, ScriptedInput, Scr
 import type { HubTask, Problem } from '../shared/types.js';
 import type { StageEntryOrigin } from '../shared/task-history.js';
 import { KanbanError, invariant } from '../shared/errors.js';
-import type { LocatedTask } from './hub-repository.js';
+import type { LocatedTask, LocatedTaskView } from './hub-repository.js';
 import { captureStageTargets } from '../domain/stage-identity.js';
 import { boundedRedactedParameters, declaredParameterNames, declaredParameterValues, missingParameterNames, validateParameterValues } from '../domain/scripted-parameters.js';
 import { recordScriptedExecution, recordScriptedHandoff } from '../domain/task-history/record.js';
@@ -28,7 +28,9 @@ export type SupervisorRouteOutcome = { status: 'held'; hold?: ScriptedHold } | {
 /** All control changes belong to the existing durable task transaction, not a run database. */
 export interface SupervisorPorts {
   locate(taskId: string): LocatedTask | undefined;
-  all(): Iterable<LocatedTask>;
+  /** Read-only task lookup for sweeps; absent falls back to the copying lookup. */
+  view?(taskId: string): LocatedTaskView | undefined;
+  all(): Iterable<LocatedTaskView>;
   transact<T>(taskId: string, change: (task: HubTask, located: LocatedTask) => T): Promise<T>;
   capture: {
     /** Write and verify immutable primary bytes before returning their reference. */
@@ -72,7 +74,7 @@ const MAX_MESSAGE_BYTES = 64 * 1024;
 const MAX_DIAGNOSTIC = 4096;
 const DEFAULT_RECHECK_MS = 5_000;
 
-function current(located: LocatedTask | undefined, expected: ScriptedControl): boolean {
+function current(located: { task: Readonly<HubTask> } | undefined, expected: ScriptedControl): boolean {
   const task = located?.task;
   return task?.stageEntry?.id === expected.entryId && task.stageEntry.stageIdentity === expected.stageIdentity
     && task.scripted?.entryId === expected.entryId && task.scripted.executionId === expected.executionId
@@ -147,21 +149,25 @@ export class ScriptedSupervisor {
   reconcile(taskId: string): void {
     if (this.disposed) return;
     const owner = this.owners.get(taskId);
-    const located = this.ports.locate(taskId);
+    const view = this.ports.view?.(taskId);
+    const read = view ?? this.ports.locate(taskId);
     if (owner) {
-      if ((!current(located, owner.control) && !(owner.pendingAttemptId && current(located, { ...owner.control, attemptId: owner.pendingAttemptId }))) || ['stopping', 'stopped'].includes(located?.task.scripted?.phase ?? '')) {
+      if ((!current(read, owner.control) && !(owner.pendingAttemptId && current(read, { ...owner.control, attemptId: owner.pendingAttemptId }))) || ['stopping', 'stopped'].includes(read?.task.scripted?.phase ?? '')) {
         owner.rerun = true; owner.abort.abort();
       }
       return;
     }
-    const control = located?.task.scripted;
+    const control = read?.task.scripted;
     if (this.ports.canStart?.(taskId) === false) return;
     // A planned creation retains this scripted first execution until its Reviewed
     // plan releases it; activation, trust, and parameters stay exactly as authored.
-    const deferred = located?.task.deferredFirstStart;
-    if (deferred !== undefined && deferred.status === 'held' && located?.task.columnId === deferred.columnId) { this.clearRecheck(taskId); return; }
-    if (!control || !current(located, control) || ['stopped', 'failed'].includes(control.phase) || control.result?.deliveryStatus === 'accepted' || control.result?.deliveryStatus === 'failed') { this.clearRecheck(taskId); return; }
-    const next: Owner = { located: located!, control: structuredClone(control), abort: new AbortController(), done: Promise.resolve(), rerun: false };
+    const deferred = read?.task.deferredFirstStart;
+    if (deferred !== undefined && deferred.status === 'held' && read?.task.columnId === deferred.columnId) { this.clearRecheck(taskId); return; }
+    if (!control || !current(read, control) || ['stopped', 'failed'].includes(control.phase) || control.result?.deliveryStatus === 'accepted' || control.result?.deliveryStatus === 'failed') { this.clearRecheck(taskId); return; }
+    // An owner keeps its own detached task references for the length of the run.
+    const detached = view === undefined ? read as LocatedTask : this.ports.locate(taskId);
+    if (detached === undefined) { this.clearRecheck(taskId); return; }
+    const next: Owner = { located: detached, control: structuredClone(control), abort: new AbortController(), done: Promise.resolve(), rerun: false };
     this.owners.set(taskId, next);
     next.done = Promise.resolve().then(() => this.drive(taskId, next)).catch(error => this.ports.report?.(error)).finally(async () => {
       if (next.abort.signal.aborted && next.control.attempt > 0) {
@@ -200,7 +206,7 @@ export class ScriptedSupervisor {
     // check is in flight; match that owner before the task row carries it.
     for (const [taskId, owner] of this.owners) {
       if (owner.control.capture?.fingerprint !== filter.fingerprint || (owner.control.phase !== 'awaiting-trust' && owner.control.phase !== 'capture-pending')) continue;
-      const located = this.ports.locate(taskId);
+      const located = this.ports.view?.(taskId) ?? this.ports.locate(taskId);
       if (located?.task.boardId !== filter.boardId || located.task.stageEntry?.stageIdentity !== filter.stageIdentity) continue;
       owner.rerun = true;
     }
@@ -219,7 +225,7 @@ export class ScriptedSupervisor {
     // A real edge supersedes the scheduled safety re-check for this task.
     this.clearRecheck(taskId);
     const owner = this.owners.get(taskId);
-    if (owner) { if (this.ports.locate(taskId)?.task.scripted?.result) owner.rerun = true; }
+    if (owner) { if ((this.ports.view?.(taskId) ?? this.ports.locate(taskId))?.task.scripted?.result) owner.rerun = true; }
     else this.reconcile(taskId);
   }
   isRunning(taskId: string): boolean { return this.owners.has(taskId); }
