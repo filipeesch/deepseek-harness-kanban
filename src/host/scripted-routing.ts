@@ -138,8 +138,8 @@ export function createScriptedRouter(ports: ScriptedRoutingPorts): (request: Sup
       if (coordination.kind === 'release') {
         const stageIdentity = currentStageIdentity(board, destination.id);
         if (stageIdentity !== undefined) {
-          const release = commitCoordinationRelease(hub, { planId: coordination.planId, gateId: coordination.gateId, planRevision: coordination.planRevision, taskId, columnId: destination.id, stageIdentity, paragraph: coordination.paragraph, outcome: instruction === undefined ? 'no-turn' : 'pending', ...(instruction === undefined ? {} : { requestId: result.deliveryId ?? result.id }) }, { id: () => randomUUID(), now });
-          releaseParagraph = release.paragraph;
+          const release = commitCoordinationRelease(hub, { planId: coordination.planId, gateId: coordination.gateId, planRevision: coordination.planRevision, taskId, columnId: destination.id, stageIdentity, paragraph: coordination.paragraph, paragraphDelivered: coordination.paragraphDelivered, outcome: instruction === undefined ? 'no-turn' : 'pending', ...(instruction === undefined ? {} : { requestId: result.deliveryId ?? result.id }) }, { id: () => randomUUID(), now });
+          releaseParagraph = coordination.paragraphDelivered === 'entry' ? release.paragraph : undefined;
           releaseRecord = release as { entryId?: string };
         }
       }

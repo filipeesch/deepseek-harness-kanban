@@ -14,8 +14,8 @@ import type {
 } from '../shared/coordination.js';
 import {
   achievableEntryFacts,
-  autoStartCandidates,
   coordinationPlanSlots,
+  coordinationReservedSet,
   effectiveCoordinationRules,
   gateFindings,
   reachedCoordinationStage,
@@ -23,18 +23,8 @@ import {
   resolveCoordinationStage,
   structuralFindings,
   validateCoordinationPlan,
+  wakeAnalysis,
 } from './coordination-plan.js';
-import type { CoordinationAutoStartGateState, CoordinationAutoStartSkipReason } from '../shared/coordination.js';
-
-/** The read-only automatic-start state and skip reason per plan-and-gate key. */
-function autoStartGateInfo(hub: HubState): Map<string, { state?: CoordinationAutoStartGateState; reason?: CoordinationAutoStartSkipReason }> {
-  const info = new Map<string, { state?: CoordinationAutoStartGateState; reason?: CoordinationAutoStartSkipReason }>();
-  for (const plan of autoStartCandidates(hub).plans) {
-    for (const candidate of plan.candidates) info.set(plan.planId + '\u0000' + candidate.gateId, { state: 'ready-waiting' });
-    for (const skipped of plan.skipped) info.set(plan.planId + '\u0000' + skipped.gateId, { state: 'ready-waiting', reason: skipped.reason });
-  }
-  return info;
-}
 
 /** The gates a plan displays: its authored rules for a draft, its effective rules otherwise. */
 function displayedGates(plan: CoordinationPlan): readonly CoordinationGate[] {
@@ -53,6 +43,7 @@ interface ActualHold {
   readonly planId: string;
   readonly gateId?: string;
   readonly stageColumnId: string;
+  readonly waitingForSlot?: boolean;
 }
 
 function actualHolds(hub: Pick<HubState, 'coordination' | 'tasks'>, plan: CoordinationPlan): Map<string, ActualHold> {
@@ -68,7 +59,11 @@ function actualHolds(hub: Pick<HubState, 'coordination' | 'tasks'>, plan: Coordi
     if (!plan.members.includes(task.id)) continue;
     const pending = task.pendingTransition?.coordination;
     if (pending !== undefined && pending.planId === plan.id) {
-      holds.set(task.id, { kind: 'entry', planId: pending.planId, gateId: pending.gateId, stageColumnId: task.pendingTransition!.columnId });
+      holds.set(task.id, {
+        kind: 'entry', planId: pending.planId, gateId: pending.gateId,
+        stageColumnId: task.pendingTransition!.columnId,
+        ...(pending.reason === 'waiting-for-slot' ? { waitingForSlot: true } : {}),
+      });
     }
     const scripted = task.scripted?.hold;
     if (scripted?.code === 'coordination-gate' && scripted.coordination?.planId === plan.id) {
@@ -116,13 +111,13 @@ function authoredGateFacts(plan: CoordinationPlan, gate: CoordinationGate): { au
   };
 }
 
-function gateView(hub: HubState, plan: CoordinationPlan, gate: CoordinationGate, achievable: ReadonlySet<string>, holds: ReadonlyMap<string, ActualHold>, autoStart: ReadonlyMap<string, { state?: CoordinationAutoStartGateState; reason?: CoordinationAutoStartSkipReason }>): CoordinationBoardGateView {
+function gateView(hub: HubState, plan: CoordinationPlan, gate: CoordinationGate, achievable: ReadonlySet<string>, holds: ReadonlyMap<string, ActualHold>): CoordinationBoardGateView {
   const board = cardBoard(hub, gate.taskId);
   const destination = board === undefined ? undefined : resolveCoordinationStage(board, gate.stage);
   const task = hub.tasks.find(value => value.id === gate.taskId);
   const releases = releasesOfTask(hub, gate.taskId).filter(release => release.gateId === gate.id).map(releaseView);
-  const info = autoStart.get(plan.id + '\u0000' + gate.id);
-  const autoStarted = releases.some(release => release.origin === 'auto-start');
+  const hold = holds.get(gate.taskId);
+  const held = hold?.gateId === gate.id;
   return {
     planId: plan.id,
     gateId: gate.id,
@@ -133,11 +128,10 @@ function gateView(hub: HubState, plan: CoordinationPlan, gate: CoordinationGate,
     ...(task === undefined ? {} : { projectId: task.projectId }),
     destinationStageId: gate.stage.columnId,
     ...(destination === undefined ? {} : { destinationStageName: destination.name }),
-    held: holds.get(gate.taskId)?.gateId === gate.id,
-    ...(holds.get(gate.taskId)?.gateId === gate.id ? { holdReason: holdReason(hub, gate, plan, achievable) } : {}),
-    ...(gate.autoStart === true ? { autoStart: true } : {}),
-    ...(autoStarted ? { autoStartState: 'auto-started' as const } : info?.state === undefined ? {} : { autoStartState: info.state }),
-    ...(info?.reason === undefined ? {} : { autoStartReason: info.reason }),
+    held,
+    ...(held ? { holdReason: holdReason(hub, gate, plan, achievable, hold?.waitingForSlot === true) } : {}),
+    ...(held && hold?.waitingForSlot === true ? { waitingForSlot: true } : {}),
+    ...(gate.updatedAt === undefined ? {} : { updatedAt: gate.updatedAt }),
     milestones: milestoneViews(hub, gate, achievable),
     issues: gateFindings(hub, gate).map(finding => finding.message),
     paragraph: gate.unlockContext,
@@ -145,18 +139,19 @@ function gateView(hub: HubState, plan: CoordinationPlan, gate: CoordinationGate,
   };
 }
 
-function releaseView(release: { id: string; planRevision: number; paragraph: string; outcome: string; origin?: 'auto-start'; at: string; deliveredAt?: string; sessionId?: string }) {
+function releaseView(release: { id: string; planRevision: number; paragraph: string; paragraphDelivered?: 'wake' | 'entry' | 'earlier'; outcome: string; at: string; deliveredAt?: string; sessionId?: string }) {
   return {
     id: release.id, planRevision: release.planRevision, paragraph: release.paragraph,
-    outcome: release.outcome as 'pending' | 'confirmed' | 'unconfirmed' | 'no-turn',
-    ...(release.origin === undefined ? {} : { origin: release.origin }), at: release.at,
+    ...(release.paragraphDelivered === undefined ? {} : { paragraphDelivered: release.paragraphDelivered }),
+    outcome: release.outcome as 'pending' | 'confirmed' | 'unconfirmed' | 'no-turn', at: release.at,
     ...(release.deliveredAt === undefined ? {} : { deliveredAt: release.deliveredAt }),
     ...(release.sessionId === undefined ? {} : { sessionId: release.sessionId }),
   };
 }
 
 /** Why one actually retained request waits, written for a person. */
-function holdReason(hub: HubState, gate: CoordinationGate, plan: CoordinationPlan, achievable: ReadonlySet<string>): string {
+function holdReason(hub: HubState, gate: CoordinationGate, plan: CoordinationPlan, achievable: ReadonlySet<string>, waitingForSlot = false): string {
+  if (waitingForSlot) return 'Waiting for a free slot.';
   const missing = milestoneViews(hub, gate, achievable).filter(milestone => !milestone.reached);
   const issues = gateFindings(hub, gate).map(finding => finding.message);
   if (issues.length > 0) return issues[0]!;
@@ -174,16 +169,60 @@ function holdReason(hub: HubState, gate: CoordinationGate, plan: CoordinationPla
   return 'Waiting for its entry gate.';
 }
 
+/** One member status summary from the current activation and the slot queue. */
+interface MemberStatus {
+  readonly woken: boolean;
+  readonly wokenAt?: string;
+  readonly waitingForSlot: boolean;
+  readonly finished: boolean;
+  readonly finishedAt?: string;
+}
+
+function memberStatuses(hub: Pick<HubState, 'tasks' | 'boards' | 'coordination'>, plan: CoordinationPlan): Map<string, MemberStatus> {
+  const statuses = new Map<string, MemberStatus>();
+  const activation = plan.state === 'active' ? plan.lastActive?.activation : undefined;
+  const wakes = activation === undefined ? [] : plan.lastActive?.wakes ?? [];
+  const wakeByTask = new Map(wakes.map(wake => [wake.taskId, wake]));
+  const analysis = activation === undefined
+    ? undefined
+    : wakeAnalysis(hub as HubState, plan, { maxParallel: activation.maxParallel, activationId: activation.id, fresh: false });
+  const noSlot = new Set<string>();
+  for (const member of analysis?.members ?? []) {
+    if (member.reason === 'no-slot') noSlot.add(member.taskId);
+    if (member.alreadyWoken) noSlot.delete(member.taskId);
+  }
+  for (const memberId of plan.members) {
+    const task = hub.tasks.find(value => value.id === memberId);
+    const board = task === undefined ? undefined : hub.boards.find(value => value.id === task.boardId);
+    const finishedAt = plan.finished?.[memberId];
+    const wake = wakeByTask.get(memberId);
+    const stillInWakeStage = wake !== undefined && task !== undefined && task.columnId === wake.stageAtWake;
+    const queued = task?.pendingTransition?.coordination?.reason === 'waiting-for-slot';
+    const reserved = activation !== undefined ? coordinationReservedSet(hub as HubState, plan, activation.id) : new Set<string>();
+    const woken = wake !== undefined && (stillInWakeStage || reserved.has(memberId));
+    statuses.set(memberId, {
+      woken,
+      ...(woken && wake !== undefined ? { wokenAt: wake.at } : {}),
+      waitingForSlot: queued || (noSlot.has(memberId) && wake === undefined && finishedAt === undefined),
+      finished: finishedAt !== undefined,
+      ...(finishedAt === undefined ? {} : { finishedAt }),
+    });
+  }
+  return statuses;
+}
+
 /**
  * Every member of one plan with its compact Hub metadata. The card, its board, its
  * stage, and its project all resolve on the card's own board, so a plan spanning two
  * boards never reports a homonymous stage id as this board's stage.
  */
-function memberViews(hub: Pick<HubState, 'tasks' | 'boards'>, plan: CoordinationPlan, gates: readonly CoordinationGate[], holds: ReadonlyMap<string, ActualHold>): CoordinationBoardMemberView[] {
+function memberViews(hub: Pick<HubState, 'tasks' | 'boards' | 'coordination'>, plan: CoordinationPlan, gates: readonly CoordinationGate[], holds: ReadonlyMap<string, ActualHold>): CoordinationBoardMemberView[] {
+  const statuses = memberStatuses(hub, plan);
   return plan.members.map(taskId => {
     const task = hub.tasks.find(value => value.id === taskId);
     const board = task === undefined ? undefined : hub.boards.find(value => value.id === task.boardId);
     const stage = task === undefined || board === undefined ? undefined : board.workflow.columns.find(column => column.id === task.columnId);
+    const status = statuses.get(taskId);
     return {
       taskId,
       ...(task === undefined ? {} : { title: task.title }),
@@ -192,6 +231,9 @@ function memberViews(hub: Pick<HubState, 'tasks' | 'boards'>, plan: Coordination
       ...(stage === undefined ? {} : { stageId: stage.id, stageName: stage.name }),
       gated: gates.some(gate => gate.taskId === taskId),
       held: holds.has(taskId),
+      ...(status?.woken === true ? { woken: true, ...(status.wokenAt === undefined ? {} : { wokenAt: status.wokenAt }) } : {}),
+      ...(status?.waitingForSlot === true ? { waitingForSlot: true } : {}),
+      ...(status?.finished === true ? { finished: true, ...(status.finishedAt === undefined ? {} : { finishedAt: status.finishedAt }) } : {}),
     };
   });
 }
@@ -210,9 +252,11 @@ function planSummary(hub: HubState, plan: CoordinationPlan, achievable: Readonly
     const origin = task === undefined || board === undefined ? undefined : board.workflow.columns.find(column => column.id === task.columnId);
     const gateStage = gate === undefined || board === undefined ? undefined : resolveCoordinationStage(board, gate.stage);
     const destination = gateStage ?? (board === undefined ? undefined : board.workflow.columns.find(column => column.id === hold.stageColumnId));
-    const reason = gate === undefined
-      ? (plan.state === 'active' ? 'Waiting for its entry gate.' : 'Waiting for the plan to start.')
-      : holdReason(hub, gate, plan, achievable);
+    const reason = hold.waitingForSlot === true
+      ? 'Waiting for a free slot.'
+      : gate === undefined
+        ? (plan.state === 'active' ? 'Waiting for its entry gate.' : 'Waiting for the plan to start.')
+        : holdReason(hub, gate, plan, achievable);
     held.push({
       kind: hold.kind, planId: plan.id, ...(hold.gateId === undefined ? {} : { gateId: hold.gateId }),
       taskId,
@@ -232,13 +276,19 @@ function planSummary(hub: HubState, plan: CoordinationPlan, achievable: Readonly
     ...structural,
     ...(validation.ok ? [] : validation.findings.filter(finding => !structural.some(value => value.code === finding.code && value.gateId === finding.gateId && value.message === finding.message))),
   ];
+  const views = memberViews(hub, plan, gates, holds);
+  const activation = plan.lastActive?.activation;
   return {
     id: plan.id, ownerTaskId: plan.ownerTaskId, ...(owner === undefined ? {} : { ownerTitle: owner.title }),
     state: plan.state, revision: plan.revision,
     ...(plan.lastActive === undefined ? {} : { activeRevision: plan.lastActive.revision }),
-    members: plan.members.length, memberIds: [...plan.members], memberViews: memberViews(hub, plan, gates, holds),
+    members: plan.members.length, memberIds: [...plan.members], memberViews: views,
     held: held.length, issues: findings.length, holds: held,
     slots: coordinationPlanSlots(hub, plan),
+    woken: views.filter(view => view.woken === true).length,
+    waiting: views.filter(view => view.waitingForSlot === true).length,
+    finished: views.filter(view => view.finished === true).length,
+    ...(activation === undefined ? {} : { activation: { id: activation.id, at: activation.at, maxParallel: activation.maxParallel } }),
     findings,
   };
 }
@@ -253,12 +303,11 @@ export function boardCoordinationView(hub: Pick<HubState, 'coordination' | 'task
     return plan.gates.some(gate => state.tasks.find(task => task.id === gate.taskId)?.boardId === board.id);
   });
   const holdsByPlan = new Map(plans.map(plan => [plan.id, actualHolds(state, plan)]));
-  const autoStart = autoStartGateInfo(state);
   const gatesByTask: Record<string, CoordinationBoardGateView[]> = {};
   for (const plan of plans) {
     for (const gate of displayedGates(plan)) {
       if (state.tasks.find(task => task.id === gate.taskId)?.boardId !== board.id) continue;
-      (gatesByTask[gate.taskId] ??= []).push(gateView(state, plan, gate, achievable, holdsByPlan.get(plan.id)!, autoStart));
+      (gatesByTask[gate.taskId] ??= []).push(gateView(state, plan, gate, achievable, holdsByPlan.get(plan.id)!));
     }
   }
   const releasesByTask: Record<string, ReturnType<typeof releaseView>[]> = {};
@@ -278,7 +327,6 @@ export function boardCoordinationView(hub: Pick<HubState, 'coordination' | 'task
 export function taskCoordinationDetail(hub: HubState, board: Board, taskId: string): CoordinationTaskDetailView {
   const gates: CoordinationTaskGateDetail[] = [];
   const achievable = achievableEntryFacts(hub);
-  const autoStart = autoStartGateInfo(hub);
   for (const plan of hub.coordination?.plans ?? []) {
     const rules = effectiveCoordinationRules(plan);
     const shown = plan.state === 'draft' ? plan.gates : rules?.gates ?? [];
@@ -291,8 +339,8 @@ export function taskCoordinationDetail(hub: HubState, board: Board, taskId: stri
       const authoredFacts = authoredGateFacts(plan, gate);
       const card = hub.tasks.find(value => value.id === taskId);
       const releases = releasesOfTask(hub, taskId).filter(release => release.gateId === gate.id).map(releaseView);
-      const info = autoStart.get(plan.id + '\u0000' + gate.id);
-      const autoStarted = releases.some(release => release.origin === 'auto-start');
+      const hold = holds.get(taskId);
+      const held = hold?.gateId === gate.id;
       gates.push({
         planId: plan.id, gateId: gate.id, planState: plan.state,
         planRevision: rules?.revision ?? plan.revision,
@@ -302,10 +350,9 @@ export function taskCoordinationDetail(hub: HubState, board: Board, taskId: stri
         destinationStageId: gate.stage.columnId,
         ...(destination === undefined ? {} : { destinationStageName: destination.name }),
         paragraph: gate.unlockContext,
-        held: holds.get(taskId)?.gateId === gate.id,
-        ...(gate.autoStart === true ? { autoStart: true } : {}),
-        ...(autoStarted ? { autoStartState: 'auto-started' as const } : info?.state === undefined ? {} : { autoStartState: info.state }),
-        ...(info?.reason === undefined ? {} : { autoStartReason: info.reason }),
+        held,
+        ...(held && hold?.waitingForSlot === true ? { waitingForSlot: true } : {}),
+        ...(gate.updatedAt === undefined ? {} : { updatedAt: gate.updatedAt }),
         issues, milestones: milestoneViews(hub, gate, achievable),
         releases,
       });
@@ -315,6 +362,7 @@ export function taskCoordinationDetail(hub: HubState, board: Board, taskId: stri
   return {
     taskId,
     ...(plan === undefined ? {} : { planId: plan.id, planState: plan.state }),
+    ...(plan?.finished?.[taskId] === undefined ? {} : { finished: true }),
     gates,
     releases: releasesOfTask(hub, taskId).map(releaseView),
   };
@@ -325,18 +373,21 @@ export function planCoordinationDetail(hub: HubState, plan: CoordinationPlan): C
   const achievable = achievableEntryFacts(hub);
   const holds = actualHolds(hub, plan);
   const summary = planSummary(hub, plan, achievable, holds);
-  const autoStart = autoStartGateInfo(hub);
   const gates = displayedGates(plan);
   const membersDetail = plan.members.map(taskId => {
     const task = hub.tasks.find(value => value.id === taskId);
     const board = task === undefined ? undefined : hub.boards.find(value => value.id === task.boardId);
     const stage = task === undefined || board === undefined ? undefined : board.workflow.columns.find(column => column.id === task.columnId);
+    const view = summary.memberViews?.find(member => member.taskId === taskId);
     return {
       taskId,
       ...(task === undefined ? {} : { title: task.title }),
       ...(board === undefined ? {} : { boardName: board.name }),
       ...(stage === undefined ? {} : { stageName: stage.name }),
-      gates: gates.filter(gate => gate.taskId === taskId).map(gate => gateView(hub, plan, gate, achievable, holds, autoStart)),
+      ...(view?.woken === true ? { woken: true } : {}),
+      ...(view?.finished === true ? { finished: true } : {}),
+      ...(view?.waitingForSlot === true ? { waitingForSlot: true } : {}),
+      gates: gates.filter(gate => gate.taskId === taskId).map(gate => gateView(hub, plan, gate, achievable, holds)),
     };
   });
   return { ...summary, membersDetail };

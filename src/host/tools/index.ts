@@ -75,7 +75,7 @@ export function productToolDefinitions(app:KanbanApp,boards:BoardAdministration=
   ...(extras.conversations===undefined?[]:conversationReadTools(extras.conversations)),
   ...(messaging===undefined?[]:messageTools(messaging,extras.standaloneMessages)),
   ...(extras.plans===undefined?[]:planTools({source:app,plans:extras.plans,origin:extras.sessionOrigin??(()=>undefined),parentOf:extras.sessionParent??(()=>undefined)})),
-  ...(extras.coordinationPlans===undefined?[]:coordinationPlanTools({coordinationPlans:extras.coordinationPlans})),
+  ...(extras.coordinationPlans===undefined?[]:coordinationPlanTools({coordinationPlans:extras.coordinationPlans,taskOfSession:sessionId=>app.locator.bySession(sessionId)?.task.id})),
   // A replacement is accepted only for a page whose round is waiting for the agent to
   // revise it, so the tool reads the live conversation projection instead of trusting
   // the caller's question identity.

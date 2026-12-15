@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { TaskAttachmentStore } from '../../src/host/task-attachments/store.js';
-import { fixture } from './helpers.js';
+import { fixture, planWith } from './helpers.js';
 
 let attachmentsRoot: string;
 const active: Array<Awaited<ReturnType<typeof fixture>>> = [];
@@ -115,7 +115,7 @@ describe('answer files through the host', () => {
     active.push(f);
     const first = await f.app.createTask({ projectId: f.project.id, title: 'First', description: '' });
     const second = await f.app.createTask({ projectId: f.project.id, title: 'Second', description: '' });
-    await f.store.createCoordinationPlan({ ownerTaskId: first.id, members: [second.id] });
+    await planWith(f.store, { ownerTaskId: first.id, members: [second.id] });
     expect(f.store.snapshot().coordination?.plans[0]?.members).toContain(second.id);
     await f.app.command({ type: 'task.delete', taskId: second.id, confirmed: true, expectedWorktreePath: null });
     await expect.poll(() => f.store.snapshot().tasks.some(value => value.id === second.id)).toBe(false);

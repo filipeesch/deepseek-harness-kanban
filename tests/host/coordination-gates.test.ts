@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { KanbanApp } from '../../src/host/app.js';
 import { HubRepository } from '../../src/host/hub-repository.js';
 import * as operations from '../../src/domain/hub-operations.js';
-import { fixture, taskWithConversation, TestSessions } from './helpers.js';
+import { fixture, taskWithConversation, TestSessions, planWith, startPlan, patchPlan } from './helpers.js';
 import { boardCoordinationView } from '../../src/domain/coordination-view.js';
 import { createStageInstructionMessage } from '../../src/host/stage-message.js';
 
@@ -79,11 +79,11 @@ describe('coordination plan entry gates', () => {
     const planner = await f.app.createTask({ projectId: f.project.id, title: 'Planner', description: '' });
     const source = await f.app.createTask({ projectId: f.project.id, title: 'Source', description: '' });
     const member = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Member', description: '' });
-    const plan = await f.store.createCoordinationPlan({
+    const plan = await planWith(f.store, {
       ownerTaskId: planner.id,
       gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Read the implementation of Source before you start.' }],
     });
-    await f.store.startCoordinationPlan(plan.id, plan.revision);
+    await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.autoMode', taskId: member.id, enabled: true });
 
     await endTurn(f.app, member.sessionIds[0]!, 1);
@@ -112,24 +112,27 @@ describe('coordination plan entry gates', () => {
     const f = await setup();
     const planner = await f.app.createTask({ projectId: f.project.id, title: 'Planner', description: '' });
     const member = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Member', description: '' });
-    const plan = await f.store.createCoordinationPlan({ ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [], unlockContext: 'Start from the reviewed paragraph.' }] });
-    await f.store.startCoordinationPlan(plan.id, plan.revision);
+    const plan = await planWith(f.store, { ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [], unlockContext: 'Start from the reviewed paragraph.' }] });
+    await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.autoMode', taskId: member.id, enabled: true });
     await f.store.stopCoordinationPlan(plan.id);
     await endTurn(f.app, member.sessionIds[0]!, 1);
     await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.planState).toBe('stopped');
     expect(f.store.requireTask(member.id).columnId).toBe('backlog');
     expect(f.sessions.sent).toHaveLength(0);
-    await f.store.startCoordinationPlan(plan.id, plan.revision);
+    await startPlan(f.store, plan.id, plan.revision);
     await expect.poll(() => f.store.requireTask(member.id).columnId).toBe('apply');
     await expect.poll(() => f.sessions.sent.length).toBe(1);
-    expect(f.sessions.sent[0]!.text).toContain('Start from the reviewed paragraph.');
+    // The first activation delivered the paragraph with the wake, so the entry does not repeat it.
+    expect(f.sessions.sent[0]!.text).toContain('Apply the change.');
+    expect(f.sessions.sent[0]!.text).not.toContain('Start from the reviewed paragraph.');
+    expect(releasesOf(f, member.id)[0]?.paragraphDelivered).toBe('wake');
   });
 
   it('retains a planned creation until Start and releases its first execution once', async () => {
     const f = await setup(PLANNED_FLOW);
     const planner = await f.app.createTask({ projectId: f.project.id, title: 'Planner', description: '' });
-    const plan = await f.store.createCoordinationPlan({ ownerTaskId: planner.id });
+    const plan = await planWith(f.store, { ownerTaskId: planner.id });
     const created = await f.app.createTaskAndStart({ projectId: f.project.id, boardId: plan.boardId, title: 'Created member', description: '', coordinationPlanId: plan.id }, true);
     expect(created.firstExecution.status).toBe('held');
     expect(created.task.deferredFirstStart?.status).toBe('held');
@@ -144,12 +147,12 @@ describe('coordination plan entry gates', () => {
     // so the earlier revision can no longer be patched or started.
     const reviewed = f.store.coordinationPlan(plan.id)!.plan;
     expect(reviewed.revision).toBe(plan.revision + 1);
-    await expect(f.store.startCoordinationPlan(plan.id, plan.revision)).rejects.toMatchObject({ code: 'REVISION_CONFLICT' });
+    await expect(startPlan(f.store, plan.id, plan.revision)).rejects.toMatchObject({ code: 'REVISION_CONFLICT' });
     // The planner authors the gate once the member exists, then starts the reviewed revision.
-    const patched = await f.store.patchCoordinationPlan(plan.id, { expectedRevision: reviewed.revision, upsertGates: [{ taskId: created.task.id, columnId: 'start', prerequisites: [], unlockContext: 'The plan reviewed this card before it started.' }] });
+    const patched = await patchPlan(f.store, plan.id, { expectedRevision: reviewed.revision, upsertGates: [{ taskId: created.task.id, columnId: 'start', prerequisites: [], unlockContext: 'The plan reviewed this card before it started.' }] });
     // Resolve the worktree choice so the release can prepare this card.
     await f.app.command({ type: 'worktree.dismiss', taskId: created.task.id });
-    await f.store.startCoordinationPlan(plan.id, patched.revision);
+    await startPlan(f.store, plan.id, patched.revision);
     await expect.poll(() => f.store.requireTask(created.task.id).deferredFirstStart?.status).toBe('started');
     await expect.poll(() => f.sessions.sent.length).toBe(1);
     expect(f.sessions.sent[0]!.text).toContain('Start in the initial stage.');
@@ -182,14 +185,14 @@ describe('coordination gates across entry paths', () => {
     const sourceA = await f.app.createTask({ projectId: f.project.id, title: 'Source A', description: '' });
     const sourceB = await f.app.createTask({ projectId: f.project.id, title: 'Source B', description: '' });
     const member = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Member', description: '' });
-    const plan = await f.store.createCoordinationPlan({
+    const plan = await planWith(f.store, {
       ownerTaskId: planner.id,
       gates: [
         { taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: sourceA.id, columnId: 'done' }], unlockContext: 'Read Source A first.' },
         { taskId: member.id, columnId: 'done', prerequisites: [{ taskId: sourceB.id, columnId: 'apply' }], unlockContext: 'Then read Source B before finishing.' },
       ],
     });
-    await f.store.startCoordinationPlan(plan.id, plan.revision);
+    await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.autoMode', taskId: member.id, enabled: true });
     await endTurn(f.app, member.sessionIds[0]!, 1);
     await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.gateId).toBe(plan.gates[0]!.id);
@@ -223,17 +226,21 @@ describe('coordination gates across entry paths', () => {
   it('delivers the patched paragraph after Stop, patch, and Start of a held request', async () => {
     const f = await setup();
     const planner = await f.app.createTask({ projectId: f.project.id, title: 'Planner', description: '' });
+    const source = await f.app.createTask({ projectId: f.project.id, title: 'Source', description: '' });
     const member = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Member', description: '' });
-    const plan = await f.store.createCoordinationPlan({ ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [], unlockContext: 'Old paragraph.' }] });
-    await f.store.startCoordinationPlan(plan.id, plan.revision);
+    const plan = await planWith(f.store, { ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Old paragraph.' }] });
+    await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.autoMode', taskId: member.id, enabled: true });
-    await f.store.stopCoordinationPlan(plan.id);
     await endTurn(f.app, member.sessionIds[0]!, 1);
+    await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.gateId).toBe(plan.gates[0]!.id);
+    await f.store.stopCoordinationPlan(plan.id);
+    // The milestone lands while stopped; the request still waits for Start.
+    await f.app.command({ type: 'task.move', taskId: source.id, columnId: 'done' });
     await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.planState).toBe('stopped');
     expect(f.sessions.sent).toHaveLength(0);
-    const patched = await f.store.patchCoordinationPlan(plan.id, { expectedRevision: plan.revision, upsertGates: [{ id: plan.gates[0]!.id, taskId: member.id, columnId: 'apply', prerequisites: [], unlockContext: 'New paragraph.' }] });
+    const patched = await patchPlan(f.store, plan.id, { expectedRevision: plan.revision, upsertGates: [{ id: plan.gates[0]!.id, taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'New paragraph.' }] });
     expect(patched.revision).toBe(plan.revision + 1);
-    await f.store.startCoordinationPlan(plan.id, patched.revision);
+    await startPlan(f.store, plan.id, patched.revision);
     await expect.poll(() => f.sessions.sent.length).toBe(1);
     expect(f.sessions.sent[0]!.text).toContain('New paragraph.');
     expect(f.sessions.sent[0]!.text).not.toContain('Old paragraph.');
@@ -244,8 +251,8 @@ describe('coordination gates across entry paths', () => {
     const planner = await f.app.createTask({ projectId: f.project.id, title: 'Planner', description: '' });
     const source = await f.app.createTask({ projectId: f.project.id, title: 'Source', description: '' });
     const member = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Member', description: '' });
-    const plan = await f.store.createCoordinationPlan({ ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Survive the restart.' }] });
-    await f.store.startCoordinationPlan(plan.id, plan.revision);
+    const plan = await planWith(f.store, { ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Survive the restart.' }] });
+    await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.autoMode', taskId: member.id, enabled: true });
     await endTurn(f.app, member.sessionIds[0]!, 1);
     await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.gateId).toBe(plan.gates[0]!.id);
@@ -271,8 +278,8 @@ describe('coordination gates across entry paths', () => {
     const f = await setup();
     const planner = await f.app.createTask({ projectId: f.project.id, title: 'Planner', description: '' });
     const member = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Member', description: '' });
-    const plan = await f.store.createCoordinationPlan({ ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [], unlockContext: 'Deliver this paragraph once.' }] });
-    await f.store.startCoordinationPlan(plan.id, plan.revision);
+    const plan = await planWith(f.store, { ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [], unlockContext: 'Deliver this paragraph once.' }] });
+    await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.autoMode', taskId: member.id, enabled: true });
     f.sessions.failSend = true;
     await endTurn(f.app, member.sessionIds[0]!, 1);
@@ -287,8 +294,9 @@ describe('coordination gates across entry paths', () => {
     await f.app.command({ type: 'task.runInstruction', taskId: member.id, columnId: 'apply', expectedEnteredAt: f.store.requireTask(member.id).instructionPending!.enteredAt, expectedInstruction: instruction });
     await expect.poll(() => f.sessions.sent.length).toBe(1);
     expect(f.sessions.sent[0]!.text).toContain('Apply the change.');
-    expect(f.sessions.sent[0]!.text).toContain('Deliver this paragraph once.');
+    expect(f.sessions.sent[0]!.text).not.toContain('Deliver this paragraph once.');
     expect(f.sessions.sent[0]!.requestId).toBe(requestId);
+    expect(releasesOf(f, member.id)[0]?.paragraphDelivered).toBe('wake');
     await expect.poll(() => releasesOf(f, member.id)[0]?.outcome).toBe('confirmed');
   });
 });
@@ -304,6 +312,9 @@ const SCRIPTED_FLOW = [
   '      code: echo ok',
   '      exits:',
   '        ok: done',
+  '  - id: review',
+  '    label: Review',
+  '    allowed_transitions: [done]',
   '  - id: done',
   '    label: Done',
   '',
@@ -313,7 +324,7 @@ describe('planned scripted first execution', () => {
   it('retains a scripted initial entry until Start, preserving control and trust', async () => {
     const f = await setup(SCRIPTED_FLOW);
     const planner = await f.app.createTask({ projectId: f.project.id, title: 'Planner', description: '' });
-    const plan = await f.store.createCoordinationPlan({ ownerTaskId: planner.id });
+    const plan = await planWith(f.store, { ownerTaskId: planner.id });
     const created = await f.app.createTaskAndStart({ projectId: f.project.id, boardId: plan.boardId, title: 'Scripted member', description: '', coordinationPlanId: plan.id }, true);
     expect(created.firstExecution.status).toBe('held');
     const held = f.store.requireTask(created.task.id);
@@ -322,7 +333,7 @@ describe('planned scripted first execution', () => {
     expect(held.instructionPending).toBeUndefined();
     expect(f.sessions.sent).toEqual([]);
     const reviewed = f.store.coordinationPlan(plan.id)!.plan;
-    await f.store.startCoordinationPlan(plan.id, reviewed.revision);
+    await startPlan(f.store, plan.id, reviewed.revision);
     await expect.poll(() => f.store.requireTask(created.task.id).deferredFirstStart?.status).toBe('released');
     const released = f.store.requireTask(created.task.id);
     // The release authorizes the entry; capture, trust, and parameters stay as authored.
@@ -333,12 +344,12 @@ describe('planned scripted first execution', () => {
   it('re-reads the live plan before freezing a planned release, so a queued Stop wins', async () => {
     const f = await setup(PLANNED_FLOW);
     const planner = await f.app.createTask({ projectId: f.project.id, title: 'Planner', description: '' });
-    const plan = await f.store.createCoordinationPlan({ ownerTaskId: planner.id });
+    const plan = await planWith(f.store, { ownerTaskId: planner.id });
     const created = await f.app.createTaskAndStart({ projectId: f.project.id, boardId: plan.boardId, title: 'Planned member', description: '', coordinationPlanId: plan.id }, true);
     expect(created.firstExecution.status).toBe('held');
     await f.app.command({ type: 'worktree.dismiss', taskId: created.task.id });
     // Both writes are admitted before the asynchronous release pass can decide.
-    const started = f.store.startCoordinationPlan(plan.id, f.store.coordinationPlan(plan.id)!.plan.revision);
+    const started = startPlan(f.store, plan.id, f.store.coordinationPlan(plan.id)!.plan.revision);
     const stopped = f.store.stopCoordinationPlan(plan.id);
     await started;
     await stopped;
@@ -349,7 +360,7 @@ describe('planned scripted first execution', () => {
     expect(f.sessions.sent).toHaveLength(0);
     // A later Start releases it exactly once.
     const reviewed = f.store.coordinationPlan(plan.id)!.plan;
-    await f.store.startCoordinationPlan(plan.id, reviewed.revision);
+    await startPlan(f.store, plan.id, reviewed.revision);
     await expect.poll(() => f.sessions.sent.length).toBe(1);
     expect(releasesOf(f, created.task.id)).toHaveLength(0);
   });
@@ -357,13 +368,13 @@ describe('planned scripted first execution', () => {
   it('releases an eligible planned first execution after a clean reopen', async () => {
     const f = await setup(PLANNED_FLOW);
     const planner = await f.app.createTask({ projectId: f.project.id, title: 'Planner', description: '' });
-    const plan = await f.store.createCoordinationPlan({ ownerTaskId: planner.id });
+    const plan = await planWith(f.store, { ownerTaskId: planner.id });
     const created = await f.app.createTaskAndStart({ projectId: f.project.id, boardId: plan.boardId, title: 'Reopened member', description: '', coordinationPlanId: plan.id }, true);
     expect(created.firstExecution.status).toBe('held');
     await f.app.command({ type: 'worktree.dismiss', taskId: created.task.id });
     await f.app.close();
     const reviewed = f.store.coordinationPlan(plan.id)!.plan;
-    await f.store.startCoordinationPlan(plan.id, reviewed.revision);
+    await startPlan(f.store, plan.id, reviewed.revision);
     // Nothing else writes the Hub: the clean open itself must find the eligible intent.
     const reopened = new KanbanApp(await HubRepository.open(f.storage), f.sessions, f.git, { probe: f.probe }, f.workspaces);
     await reopened.initialize();
@@ -384,8 +395,8 @@ describe('coordination release guards and identity', () => {
     const planner = await f.app.createTask({ projectId: f.project.id, title: 'Planner', description: '' });
     const source = await f.app.createTask({ projectId: f.project.id, title: 'Source', description: '' });
     const member = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Member', description: '' });
-    const plan = await f.store.createCoordinationPlan({ ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Read the source first.' }] });
-    await f.store.startCoordinationPlan(plan.id, plan.revision);
+    const plan = await planWith(f.store, { ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Read the source first.' }] });
+    await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.autoMode', taskId: member.id, enabled: true });
     await endTurn(f.app, member.sessionIds[0]!, 1);
     await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.gateId).toBe(plan.gates[0]!.id);
@@ -410,8 +421,8 @@ describe('coordination release guards and identity', () => {
     const f = await setup();
     const planner = await f.app.createTask({ projectId: f.project.id, title: 'Planner', description: '' });
     const member = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Member', description: '' });
-    const plan = await f.store.createCoordinationPlan({ ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'backlog', prerequisites: [], unlockContext: 'Never delivered for a reorder.' }] });
-    await f.store.startCoordinationPlan(plan.id, plan.revision);
+    const plan = await planWith(f.store, { ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'backlog', prerequisites: [], unlockContext: 'Never delivered for a reorder.' }] });
+    await startPlan(f.store, plan.id, plan.revision);
     const before = f.store.requireTask(member.id).stageEntry?.id;
     await f.app.command({ type: 'task.move', taskId: member.id, columnId: 'backlog' });
     const after = f.store.requireTask(member.id);
@@ -427,8 +438,8 @@ describe('coordination release guards and identity', () => {
     const planner = await f.app.createTask({ projectId: f.project.id, title: 'Planner', description: '' });
     const source = await f.app.createTask({ projectId: f.project.id, title: 'Source', description: '' });
     const member = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Member', description: '' });
-    const plan = await f.store.createCoordinationPlan({ ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Renamed destination.' }] });
-    await f.store.startCoordinationPlan(plan.id, plan.revision);
+    const plan = await planWith(f.store, { ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Renamed destination.' }] });
+    await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.autoMode', taskId: member.id, enabled: true });
     await endTurn(f.app, member.sessionIds[0]!, 1);
     await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.destinationStageIdentity).toBeDefined();
@@ -448,8 +459,8 @@ describe('coordination release guards and identity', () => {
     const planner = await f.app.createTask({ projectId: f.project.id, title: 'Planner', description: '' });
     const source = await f.app.createTask({ projectId: f.project.id, title: 'Source', description: '' });
     const member = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Member', description: '' });
-    const plan = await f.store.createCoordinationPlan({ ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Old destination.' }] });
-    await f.store.startCoordinationPlan(plan.id, plan.revision);
+    const plan = await planWith(f.store, { ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Old destination.' }] });
+    await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.autoMode', taskId: member.id, enabled: true });
     await endTurn(f.app, member.sessionIds[0]!, 1);
     await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.destinationStageIdentity).toBeDefined();
@@ -554,8 +565,8 @@ describe('declared and manual gated routes', () => {
     const planner = await f.app.createTask({ projectId: f.project.id, title: 'Planner', description: '' });
     const source = await f.app.createTask({ projectId: f.project.id, title: 'Source', description: '' });
     const member = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Declared member', description: '' });
-    const plan = await f.store.createCoordinationPlan({ ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Declared paragraph.' }] });
-    await f.store.startCoordinationPlan(plan.id, plan.revision);
+    const plan = await planWith(f.store, { ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Declared paragraph.' }] });
+    await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.recordTransition', taskId: member.id, columnId: 'apply', reason: 'Implement after the source lands.' });
     await endTurn(f.app, member.sessionIds[0]!, 1);
     await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.gateId).toBe(plan.gates[0]!.id);
@@ -574,8 +585,8 @@ describe('declared and manual gated routes', () => {
     const planner = await f.app.createTask({ projectId: f.project.id, title: 'Planner', description: '' });
     const source = await f.app.createTask({ projectId: f.project.id, title: 'Source', description: '' });
     const member = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Manual member', description: '' });
-    const plan = await f.store.createCoordinationPlan({ ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Manual paragraph.' }] });
-    await f.store.startCoordinationPlan(plan.id, plan.revision);
+    const plan = await planWith(f.store, { ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Manual paragraph.' }] });
+    await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.move', taskId: member.id, columnId: 'apply' });
     await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.gateId).toBe(plan.gates[0]!.id);
     expect(f.sessions.sent).toHaveLength(0);
@@ -601,8 +612,8 @@ describe('Hub-wide coordination', () => {
     const planner = await f.app.createTask({ projectId: f.project.id, title: 'Planner', description: '' });
     const source = await f.app.createTask({ projectId: f.project.id, title: 'Source', description: '' });
     const member = await taskWithConversation(f.app, { projectId: f.project.id, boardId: boardB.id, title: 'Member on B', description: '' });
-    const plan = await f.store.createCoordinationPlan({ ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Cross-board paragraph.' }] });
-    await f.store.startCoordinationPlan(plan.id, plan.revision);
+    const plan = await planWith(f.store, { ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Cross-board paragraph.' }] });
+    await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.autoMode', taskId: member.id, enabled: true });
     await endTurn(f.app, member.sessionIds[0]!, 1);
     await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.gateId).toBe(plan.gates[0]!.id);
@@ -631,7 +642,7 @@ describe('Hub-wide coordination', () => {
     const boardB = f.store.snapshot().boards.find(board => board.name === 'Board B')!;
     await f.store.saveBoardWorkflow(boardB.id, PLANNED_FLOW);
     const planner = await f.app.createTask({ projectId: f.project.id, title: 'Planner', description: '' });
-    const plan = await f.store.createCoordinationPlan({ ownerTaskId: planner.id });
+    const plan = await planWith(f.store, { ownerTaskId: planner.id });
     const created = await f.app.createTaskAndStart({ projectId: f.project.id, boardId: boardB.id, title: 'Planned on B', description: '', coordinationPlanId: plan.id }, true);
     expect(created.task.boardId).toBe(boardB.id);
     expect(created.firstExecution.status).toBe('held');
@@ -647,8 +658,8 @@ describe('live running authority', () => {
     const planner = await f.app.createTask({ projectId: f.project.id, title: 'Planner', description: '' });
     const source = await f.app.createTask({ projectId: f.project.id, title: 'Source', description: '' });
     const member = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Running member', description: '' });
-    const plan = await f.store.createCoordinationPlan({ ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Running-turn paragraph.' }] });
-    await f.store.startCoordinationPlan(plan.id, plan.revision);
+    const plan = await planWith(f.store, { ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Running-turn paragraph.' }] });
+    await startPlan(f.store, plan.id, plan.revision);
     const sessionId = member.sessionIds[0]!;
     await f.app.command({ type: 'task.recordTransition', taskId: member.id, columnId: 'apply', reason: 'Declared while queued.' });
     await endTurn(f.app, sessionId, 1);
@@ -691,8 +702,8 @@ describe('admitted delivery journal after cleanup', () => {
     const member = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Queued member', description: '' });
     // A second open tab must not be mistaken for the destination conversation.
     await f.app.createConversation(member.id);
-    const plan = await f.store.createCoordinationPlan({ ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Journal paragraph.' }] });
-    await f.store.startCoordinationPlan(plan.id, plan.revision);
+    const plan = await planWith(f.store, { ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Journal paragraph.' }] });
+    await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.recordTransition', taskId: member.id, columnId: 'apply', reason: 'Queued declaration.' });
     await endTurn(f.app, member.sessionIds[0]!, 1);
     await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.gateId).toBe(plan.gates[0]!.id);
@@ -731,8 +742,8 @@ describe('coordinated worktree admission', () => {
     await f.app.command({ type: 'worktree.create', taskId: member.id, mode: 'new', path: join(f.root, 'trees', 'coordinated'), branchName: 'coordinated' });
     await expect.poll(() => f.store.requireTask(member.id).worktree?.status).toBe('ready');
     const tree = f.store.requireTask(member.id).effectiveCwd;
-    const plan = await f.store.createCoordinationPlan({ ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Worktree paragraph.' }] });
-    await f.store.startCoordinationPlan(plan.id, plan.revision);
+    const plan = await planWith(f.store, { ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Worktree paragraph.' }] });
+    await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.recordTransition', taskId: member.id, columnId: 'apply', reason: 'Run in the worktree.' });
     await endTurn(f.app, member.sessionIds[0]!, 1);
     await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.gateId).toBe(plan.gates[0]!.id);
@@ -751,8 +762,8 @@ describe('admitted delivery journal unreadable', () => {
     const planner = await f.app.createTask({ projectId: f.project.id, title: 'Planner', description: '' });
     const source = await f.app.createTask({ projectId: f.project.id, title: 'Source', description: '' });
     const member = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Unreadable member', description: '' });
-    const plan = await f.store.createCoordinationPlan({ ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Unreadable paragraph.' }] });
-    await f.store.startCoordinationPlan(plan.id, plan.revision);
+    const plan = await planWith(f.store, { ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Unreadable paragraph.' }] });
+    await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.recordTransition', taskId: member.id, columnId: 'apply', reason: 'Declared.' });
     await endTurn(f.app, member.sessionIds[0]!, 1);
     await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.gateId).toBe(plan.gates[0]!.id);
@@ -775,19 +786,19 @@ describe('planned first start journal', () => {
   it('freezes the destination session before the planned transport', async () => {
     const f = await setup(PLANNED_FLOW);
     const planner = await f.app.createTask({ projectId: f.project.id, title: 'Planner', description: '' });
-    const plan = await f.store.createCoordinationPlan({ ownerTaskId: planner.id });
+    const plan = await planWith(f.store, { ownerTaskId: planner.id });
     const created = await f.app.createTaskAndStart({ projectId: f.project.id, boardId: plan.boardId, title: 'Planned journal', description: '', coordinationPlanId: plan.id }, true);
     expect(created.firstExecution.status).toBe('held');
     await f.app.command({ type: 'worktree.dismiss', taskId: created.task.id });
     const draftPlan = f.store.coordinationPlan(plan.id)!.plan;
-    await f.store.patchCoordinationPlan(plan.id, { expectedRevision: draftPlan.revision, upsertGates: [{ taskId: created.task.id, columnId: 'start', prerequisites: [], unlockContext: 'Planned paragraph.' }] });
+    await patchPlan(f.store, plan.id, { expectedRevision: draftPlan.revision, upsertGates: [{ taskId: created.task.id, columnId: 'start', prerequisites: [], unlockContext: 'Planned paragraph.' }] });
     let atTransport: { journaled?: string; request?: string; delivered?: string; session?: string; entry?: string } | undefined;
     f.sessions.deliverStageInstruction = async (sessionId, delivery) => {
       const release = (f.hubs.requireHub(f.hub.id).coordination?.releases ?? []).find(value => value.taskId === created.task.id)!;
       atTransport = { journaled: release.sessionId, request: release.requestId, delivered: delivery.requestId, session: sessionId, entry: release.entryId };
       f.sessions.sent.push({ id: sessionId, text: delivery.text, requestId: delivery.requestId, kind: 'stage-instruction' } as never);
     };
-    await f.store.startCoordinationPlan(plan.id, f.store.coordinationPlan(plan.id)!.plan.revision);
+    await startPlan(f.store, plan.id, f.store.coordinationPlan(plan.id)!.plan.revision);
     await expect.poll(() => f.sessions.sent.length).toBe(1);
     expect(atTransport).toBeDefined();
     expect(atTransport!.journaled).toBe(atTransport!.session);
@@ -802,8 +813,8 @@ describe('queued admitted receipt', () => {
     const planner = await f.app.createTask({ projectId: f.project.id, title: 'Planner', description: '' });
     const source = await f.app.createTask({ projectId: f.project.id, title: 'Source', description: '' });
     const member = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Queued tab', description: '' });
-    const plan = await f.store.createCoordinationPlan({ ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Queued paragraph.' }] });
-    await f.store.startCoordinationPlan(plan.id, plan.revision);
+    const plan = await planWith(f.store, { ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Queued paragraph.' }] });
+    await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.recordTransition', taskId: member.id, columnId: 'apply', reason: 'Declared.' });
     await endTurn(f.app, member.sessionIds[0]!, 1);
     await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.gateId).toBe(plan.gates[0]!.id);
@@ -829,8 +840,8 @@ describe('post-reopen live append', () => {
     const member = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Recovering receipt', description: '' });
     const destination = member.sessionIds[0]!;
     const other = await f.app.createConversation(member.id);
-    const plan = await f.store.createCoordinationPlan({ ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Recovered paragraph.' }] });
-    await f.store.startCoordinationPlan(plan.id, plan.revision);
+    const plan = await planWith(f.store, { ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Recovered paragraph.' }] });
+    await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.recordTransition', taskId: member.id, columnId: 'apply', reason: 'Declared.' });
     await endTurn(f.app, destination, 1);
     await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.gateId).toBe(plan.gates[0]!.id);

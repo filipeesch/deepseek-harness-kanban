@@ -23,7 +23,7 @@ import { FeedStatus } from '../../src/client/feed-status.js';
 import { QuestionDock, type QuestionDockServices } from '../../src/client/question-dock.js';
 import { SessionDiagnosis } from '../../src/client/session-diagnosis.js';
 import type { BoardState, ClientApi, Column, Command, HubSharingView, HubTask, KanbanSnapshot, QuestionRound, RoundPage, StoredQuestionDraft, Task } from '../../src/shared/types.js';
-import { coordinationAutoStartScenario, coordinationCrossBoardScenario, coordinationPendingScenario, coordinationScenario, createHarnessApi, workflowYaml, type TestSnapshot } from './fake-api.js';
+import { coordinationWakeScenario, coordinationCrossBoardScenario, coordinationPendingScenario, coordinationScenario, createHarnessApi, workflowYaml, type TestSnapshot } from './fake-api.js';
 import { parseWorkflow } from '../../src/domain/workflow.js';
 import { themeFixture } from './theme-fixture.js';
 import { ScriptedHandoffNodeView } from '../../src/client/scripted-handoff-node.js';
@@ -81,7 +81,7 @@ const coordinationKind = scenario === 'coordination' || scenario === 'coordinati
   : scenario === 'coordination-draft' ? 'draft' as const : scenario === 'coordination-stopped' ? 'stopped' as const : undefined;
 const coordinationFixture = scenario === 'coordination-pending'
   ? coordinationPendingScenario()
-  : scenario === 'coordination-auto-start' ? coordinationAutoStartScenario()
+  : scenario === 'coordination-wake' ? coordinationWakeScenario()
   : scenario === 'coordination-cross-board' ? coordinationCrossBoardScenario()
     : scenario === 'coordination-holds' ? coordinationScenario('active', { scriptedHold: true })
       : coordinationKind === undefined ? undefined : coordinationScenario(coordinationKind);
@@ -1051,7 +1051,7 @@ function App() {
   </>;
   if (scenario === 'scripted') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><BoardView api={harness.api} renderConversation={id => <div data-native={id} />} /></>;
   if (scenario === 'handoff') return <><style>{themeFixture}</style><ThemeSync /><div className="dsh-kanban" style={{ padding: 24 }}><ScriptedHandoffNodeView node={{ data: { seq: 1, time: 1, content: [{ type: 'text', text: 'Scripted result from CI · Execution synthetic-run · Exit passed\nCI passed. [REDACTED]' }], source: { kind: 'scripted-handoff', form: 'notice', summary: 'CI → Manual review' }, producer: { role: 'inject', label: 'scripted-handoff' }, form: 'notice' } } as never} slots={{ entriesOfSlot: () => [], subscribe: () => () => {} }} t={((key: string) => key) as never} /></div></>;
-  if (scenario === 'coordination' || scenario === 'coordination-draft' || scenario === 'coordination-stopped' || scenario === 'coordination-cross-board' || scenario === 'coordination-auto-start') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><CoordinationScenario /></>;
+  if (scenario === 'coordination' || scenario === 'coordination-draft' || scenario === 'coordination-stopped' || scenario === 'coordination-cross-board' || scenario === 'coordination-wake') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><CoordinationScenario /></>;
   if (scenario === 'coordination-workflow' || scenario === 'coordination-board' || scenario === 'coordination-holds' || scenario === 'coordination-pending') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><div className="dsh-kanban" style={{ height: '100%' }}><BoardView api={harness.api} renderConversation={id => <div data-native={id} />} /></div></>;
   if (scenario === 'history' || scenario === 'history-long') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><div className="dsh-kanban" style={{ height: '100%' }}><BoardView api={harness.api} renderConversation={id => <div data-native={id} />} /></div></>;
   if (scenario === 'hubs') return <><style>{themeFixture}</style><style>{styles}</style><ThemeSync /><div className="dsh-kanban" style={{ height: '100%' }}><BoardView api={harness.api} renderConversation={id => <div data-native={id} />} /></div></>;

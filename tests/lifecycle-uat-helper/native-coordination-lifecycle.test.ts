@@ -5,7 +5,7 @@ import {BoardStateSchema,initialState} from '../../src/domain/schema.js';
 // @ts-expect-error The source-only .mjs preparation has no generated declaration file.
 import {PLAN,INTEGRATION_CONTRACT,PINNED_API_PROOF,createRunnerKanbanGate,installNativeLifecycleTransaction} from '../../scripts/native-coordination-lifecycle.mjs';
 import {KanbanApp} from '../../src/host/app.js';
-import {fixture as hostFixture,taskWithConversation} from '../host/helpers.js';
+import {fixture as hostFixture,planWith,startPlan,taskWithConversation} from '../host/helpers.js';
 
 type NativeStatus='running'|'stopping'|'completed'|'failed'|'killed';
 type View={id:string;owner:string;kind:string;label:string;startedAt:number;status:NativeStatus;output:{total:number;earliest:number}};
@@ -266,33 +266,36 @@ describe('one-server-function lifecycle preparation (in-memory only)',()=>{
     const f=fixture();const controller=f.make();controller.requestCancel();controller.start();const result=await controller.result();expect(result.errors).toContain('LIFECYCLE_CANCELLED');expect(f.manager.setBundleEnabled).not.toHaveBeenCalled();expect(f.jobs.get).not.toHaveBeenCalled();expect(f.records.get(f.config.jobs[0]!.id)!.status).toBe('running');
   });
 });
-describe('auto-start restart lifecycle',()=>{
+describe('wake restart lifecycle',()=>{
   const active: Array<Awaited<ReturnType<typeof hostFixture>>> = [];
   afterEach(async()=>{ for(const f of active.splice(0)) await f.close(); });
-  it('releases exactly one entry and sentence after an auto-start transition survives a restart',async()=>{
+  it('resumes a committed wake once after a restart without moving the card',async()=>{
     const f=await hostFixture();
     active.push(f);
     await f.store.setWorkflow(['name: Flow','initial_column: backlog','columns:','  - id: backlog','    label: Backlog','    allowed_transitions: [done]','  - id: done','    label: Done','    allowed_transitions: []',''].join(String.fromCharCode(10)));
     const planner=await f.app.createTask({projectId:f.project.id,title:'Planner',description:''});
     const member=await taskWithConversation(f.app,{projectId:f.project.id,title:'Member',description:''});
-    const plan=await f.store.createCoordinationPlan({ownerTaskId:planner.id,gates:[{taskId:member.id,columnId:'done',prerequisites:[],unlockContext:'Restart lifecycle.',autoStart:true}]});
+    const plan=await planWith(f.store, {ownerTaskId:planner.id,gates:[{taskId:member.id,columnId:'done',prerequisites:[],unlockContext:'Restart lifecycle.'}]});
     await f.app.close();
-    await f.store.startCoordinationPlan(plan.id,plan.revision);
-    await f.store.transact(draft=>{
-      const task=draft.tasks.find(value=>value.id===member.id)!;
-      task.pendingTransition={id:'lifecycle-auto-pending',fromColumnId:'backlog',columnId:'done',mode:'move',status:'waiting',coordinationAutoStart:true,reason:'Coordination Plan: gate satisfied (revision '+plan.revision+')',...(task.stageEntry===undefined?{}:{sourceEntryId:task.stageEntry.id})};
-    });
-    const restarted=new KanbanApp(f.hubs,f.sessions,f.git,{probe:f.probe},f.workspaces);
+    await startPlan(f.store, plan.id,plan.revision,{message:'Resume after restart.'});
+    const wake=f.store.coordinationPlan(plan.id)!.plan.lastActive?.wakes?.[0];
+    expect(wake).toMatchObject({taskId:member.id,confirmed:false});
+    const delivered: Array<{sessionId:string;text:string;requestId:string}> = [];
+    const restarted=new KanbanApp(f.hubs,f.sessions,f.git,{probe:f.probe,taskMessageDelivery:{async deliver(sessionId,delivery){ delivered.push({sessionId,text:delivery.text,requestId:delivery.requestId}); }}},f.workspaces);
     try{
       await restarted.initialize();
-      await expect.poll(()=>f.store.requireTask(member.id).columnId).toBe('done');
-      await new Promise(resolve=>setTimeout(resolve,60));
+      await expect.poll(()=>delivered.length).toBe(1);
+      expect(delivered[0]!.text).toContain('Resume after restart.');
+      expect(delivered[0]!.text).toContain('Restart lifecycle.');
+      expect(delivered[0]!.requestId).toBe('coordination-wake:'+plan.id+':'+f.store.coordinationPlan(plan.id)!.plan.lastActive!.activation!.id+':'+member.id);
+      expect(f.store.requireTask(member.id).columnId).toBe('backlog');
+      await expect.poll(()=>f.store.coordinationPlan(plan.id)!.plan.lastActive?.wakes?.[0]?.confirmed).toBe(true);
       const hub=f.hubs.requireHub(f.hubs.defaultHubId());
-      const entries=(hub.coordination?.entries??[]).filter(entry=>entry.taskId===member.id).map(entry=>entry.columnId);
-      const releases=(hub.coordination?.releases??[]).filter(release=>release.taskId===member.id);
-      expect(entries).toEqual(['backlog','done']);
-      expect(releases).toHaveLength(1);
-      expect(releases[0]).toMatchObject({origin:'auto-start',outcome:'no-turn',paragraph:'Restart lifecycle.'});
+      expect((hub.coordination?.entries??[]).filter(entry=>entry.taskId===member.id).map(entry=>entry.columnId)).toEqual(['backlog']);
+      expect((hub.coordination?.releases??[]).filter(release=>release.taskId===member.id)).toHaveLength(0);
+      await f.store.transact(()=>{});
+      await new Promise(resolve=>setTimeout(resolve,40));
+      expect(delivered).toHaveLength(1);
       expect(f.sessions.sent).toHaveLength(0);
     }finally{await restarted.close();}
   });

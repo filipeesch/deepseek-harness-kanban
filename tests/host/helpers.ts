@@ -13,6 +13,7 @@ import type { BoardRevisionPort } from '../../src/host/board-administration.js';
 import type { TurnBoundaryPort } from '../../src/host/turn-identity.js';
 import { KanbanError } from '../../src/shared/errors.js';
 import { isGitProject } from '../../src/shared/project.js';
+import { hasOnwardRoute } from '../../src/domain/transitions.js';
 import { createScriptedLease } from '../../src/host/scripted/index.js';
 import type { HubSharingService } from '../../src/host/sharing/service.js';
 import type { TeamFiles } from '../../src/host/team-files/service.js';
@@ -152,4 +153,60 @@ export function fakeLocatedTask(input: { hubId?: string; hubName?: string; board
     project: { id: 'p', name: 'Project', projectKey: 'p', projectPath: '/repo' },
     task,
   } as unknown as LocatedTask;
+}
+
+/** Create an empty plan and, when a test needs one, patch its members and gates in. */
+export async function planWith(store: any, input: {
+  ownerTaskId: string;
+  members?: readonly string[];
+  gates?: readonly any[];
+}): Promise<any> {
+  const plan = await store.createCoordinationPlan({ ownerTaskId: input.ownerTaskId });
+  if ((input.members ?? []).length === 0 && (input.gates ?? []).length === 0) return plan;
+  const patched = await store.patchCoordinationPlan(plan.id, {
+    expectedRevision: plan.revision,
+    ...(input.members === undefined ? {} : { addMembers: input.members }),
+    ...(input.gates === undefined ? {} : { upsertGates: input.gates }),
+  });
+  return patched.plan;
+}
+
+/** Apply a patch and return the new plan record. */
+export async function patchPlan(store: any, planId: string, patch: any): Promise<any> {
+  const result = await store.patchCoordinationPlan(planId, patch);
+  return result.plan;
+}
+
+/** Start a plan with a default message for tests that do not assert the message. */
+export async function startPlan<T = any>(store: any, planId: string, expectedRevision: number, options: { message?: string; maxParallel?: number; nativeBusy?: (taskId: string) => boolean } = {}): Promise<T> {
+  const start = () => store.startCoordinationPlan(planId, {
+    expectedRevision,
+    message: options.message ?? 'Start your work.',
+    ...(options.maxParallel === undefined ? {} : { maxParallel: options.maxParallel }),
+    ...(options.nativeBusy === undefined ? {} : { nativeBusy: options.nativeBusy }),
+  });
+  try {
+    return await start();
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.includes('No member of this plan can be woken')) throw error;
+    // Guard-focused tests start plans whose only gated member is intentionally blocked.
+    // Add an ungated wakeable member so Start can activate the guard under the new rule.
+    const record = store.coordinationPlan(planId)!.plan;
+    const owner = store.requireTask(record.ownerTaskId);
+    const driver = await store.createTask({ projectId: owner.projectId, boardId: owner.boardId, title: 'Wake driver ' + planId, description: '' });
+    await store.transact((draft: any) => {
+      const plan = draft.coordination.plans.find((value: any) => value.id === planId);
+      if (plan === undefined) return;
+      if (!plan.members.includes(driver.id)) plan.members.push(driver.id);
+      const board = draft.boards.find((value: any) => value.id === owner.boardId);
+      const task = draft.tasks.find((value: any) => value.id === driver.id);
+      if (board === undefined || task === undefined) return;
+      const initial = board.workflow.columns.find((column: any) => column.id === board.workflow.initialColumnId);
+      const canWake = (column: any) => column !== undefined && column.scripted === undefined && hasOnwardRoute(board.workflow, column.id);
+      if (canWake(initial)) return;
+      const target = board.workflow.columns.find((column: any) => column.id !== board.workflow.initialColumnId && canWake(column));
+      if (target !== undefined) task.columnId = target.id;
+    });
+    return start();
+  }
 }

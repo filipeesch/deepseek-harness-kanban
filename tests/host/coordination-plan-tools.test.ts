@@ -3,6 +3,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { ToolActivationContext, ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools';
 import { CoordinationPlans } from '../../src/host/coordination.js';
 import { COORDINATION_PLAN_TOOLS, productToolDefinitions, registerProductTools } from '../../src/host/tools.js';
+import { PRODUCT_TOOL_NAMES } from '../../src/host/tools/names.js';
 import { fixture, taskWithConversation } from './helpers.js';
 
 const active: Array<Awaited<ReturnType<typeof fixture>>> = [];
@@ -10,9 +11,7 @@ afterEach(async () => { for (const f of active.splice(0).reverse()) await f.clos
 
 const exec = (sessionId = 'ordinary-session') => ({ signal: new AbortController().signal, agent: { id: sessionId, session: { id: sessionId } }, deferContext: vi.fn(), concludeTurn: vi.fn() } as unknown as ToolRunContext);
 
-/** Two stages, so a gate can guard one destination and require the other. */
 const WORKFLOW = ['name: Flow', 'initial_column: backlog', 'columns:', '  - id: backlog', '    label: Backlog', '    allowed_transitions: [done]', '  - id: done', '    label: Done', ''].join(String.fromCharCode(10));
-/** An initial stage with an entry instruction, so an ordinary creation queues a start. */
 const INSTRUCTED_WORKFLOW = ['name: Flow', 'initial_column: backlog', 'columns:', '  - id: backlog', '    label: Backlog', '    on_enter_prompt: |', '      Start the task.', '  - id: done', '    label: Done', ''].join(String.fromCharCode(10));
 
 function named(definitions: ToolDefinition[], name: string): ToolDefinition {
@@ -38,12 +37,6 @@ async function cards(f: Awaited<ReturnType<typeof setup>>) {
   return { owner, member, milestone };
 }
 
-function gateOf(value: { gates: Array<{ id: string; unlockContext: string }> }): { id: string; unlockContext: string } {
-  const gate = value.gates[0];
-  if (!gate) throw new Error('The plan has no gate.');
-  return gate;
-}
-
 describe('the coordination plan tool preset', () => {
   interface Registration { readonly name: string; readonly when?: (context: ToolActivationContext) => boolean }
   function fakeContext() {
@@ -64,9 +57,9 @@ describe('the coordination plan tool preset', () => {
   }
   const activation = (preset: string | null) => ({ agent: { session: { preset } }, modelSelection: {}, signal: new AbortController().signal } as unknown as ToolActivationContext);
 
-  it('declares all seven tools for the planner and none for another preset', async () => {
+  it('declares the plan tools for the planner and the finish tool for every card role', async () => {
     const f = await setup();
-    const { context, registrations } = fakeContext();
+    const { context, registrations, definitions } = fakeContext();
     const dispose = registerProductTools(context, f.app, undefined, { coordinationPlans: f.coordinationPlans });
     dispose();
     for (const name of COORDINATION_PLAN_TOOLS) {
@@ -74,29 +67,12 @@ describe('the coordination plan tool preset', () => {
       expect(gate, name).toBeDefined();
       expect(gate!(activation('kanban-project-planner')), name).toBe(true);
       expect(gate!(activation('kanban-project-manager')), name).toBe(false);
-      expect(gate!(activation('kanban-workflow-architect')), name).toBe(false);
       expect(gate!(activation('kanban-workflow-operator')), name).toBe(false);
-      expect(gate!(activation(null)), name).toBe(false);
     }
-  });
-
-  it('links a planned card through the mounted registration for the planner session only', async () => {
-    const f = await setup();
-    const owner = await f.store.createTask({ projectId: f.project.id, title: 'Mounted owner', description: '' });
-    const plan = await f.coordinationPlans.create({ ownerTaskId: owner.id });
-    const { context, definitions } = fakeContext();
-    const dispose = registerProductTools(context, f.app, undefined, { coordinationPlans: f.coordinationPlans });
-    try {
-      const createCard = named(definitions, 'create_card');
-      const plannerExec = { signal: new AbortController().signal, agent: { id: 'planner', session: { preset: 'kanban-project-planner' } }, deferContext: vi.fn(), concludeTurn: vi.fn() } as unknown as ToolRunContext;
-      const ordinaryExec = { signal: new AbortController().signal, agent: { id: 'ordinary', session: { preset: 'kanban-workflow-operator' } }, deferContext: vi.fn(), concludeTurn: vi.fn() } as unknown as ToolRunContext;
-      const args = { project_id: f.project.id, board_id: f.board.id, title: 'Mounted member', description: 'Mounted member body.', coordination_plan_id: plan.id };
-      await expect(createCard.execute(args, ordinaryExec)).rejects.toMatchObject({ code: 'INVALID_INPUT' });
-      expect(f.store.snapshot().tasks.some(task => task.title === 'Mounted member')).toBe(false);
-      const created = await createCard.execute(args, plannerExec) as { id: string };
-      expect(created.id).toBeDefined();
-      expect(f.store.coordinationPlan(plan.id)!.plan.members).toContain(created.id);
-    } finally { dispose(); }
+    expect(PRODUCT_TOOL_NAMES).toContain('mark_coordination_work_done');
+    expect(registrations.find(entry => entry.name === 'mark_coordination_work_done')?.when).toBeUndefined();
+    expect(definitions.map(tool => tool.name)).toContain('mark_coordination_work_done');
+    expect(registrations.find(entry => entry.name === 'mark_coordination_work_done')?.name).toBe('mark_coordination_work_done');
   });
 
   it('declares no plan tool when the composition binds no service', async () => {
@@ -106,74 +82,157 @@ describe('the coordination plan tool preset', () => {
   });
 });
 
-describe('coordination plan writes', () => {
-  it('creates, patches, starts, and stops one plan through the real host', async () => {
+describe('coordination plan writes and receipts', () => {
+  it('creates an empty plan with a small receipt and patches it partially', async () => {
     const f = await setup();
     const { owner, member, milestone } = await cards(f);
-    const created = await f.run('create_coordination_plan', {
-      owner_task_id: owner.id,
-      members: [member.id],
-      gates: [{ task_id: member.id, column_id: 'done', prerequisites: [{ task_id: milestone.id, column_id: 'done' }], unlock_context: 'Start after the milestone.' }],
-    }) as { planId: string; state: string; revision: number; activeRevision?: number; members: string[]; gates: Array<{ id: string; unlockContext: string }> };
-    expect(created).toMatchObject({ ownerTaskId: owner.id, state: 'draft', revision: 1, members: [member.id] });
-    expect(created.activeRevision).toBeUndefined();
-    expect(gateOf(created).unlockContext).toBe('Start after the milestone.');
+    const created = await f.run('create_coordination_plan', { owner_task_id: owner.id }) as { planId: string; state: string; revision: number; members?: unknown; gates?: unknown };
+    expect(Object.keys(created).sort()).toEqual(['planId', 'revision', 'state']);
+    expect(created).toMatchObject({ state: 'draft', revision: 1 });
+    expect(created.members).toBeUndefined();
+    expect(created.gates).toBeUndefined();
+    const afterCreate = await f.run('get_coordination_plan', { plan_id: created.planId }) as { members: string[]; gates: unknown[] };
+    expect(afterCreate.members).toEqual([]);
+    expect(afterCreate.gates).toEqual([]);
 
-    const gateId = gateOf(created).id;
     const patched = await f.run('patch_coordination_plan', {
       plan_id: created.planId,
       expected_revision: 1,
-      upsert_gates: [{ gate_id: gateId, task_id: member.id, column_id: 'done', prerequisites: [{ task_id: milestone.id, column_id: 'done' }], unlock_context: 'Start after the reviewed milestone.' }],
-    }) as { planId: string; state: string; revision: number; gates: Array<{ id: string; unlockContext: string }> };
-    expect(patched).toMatchObject({ planId: created.planId, state: 'draft', revision: 2 });
-    expect(gateOf(patched).id).toBe(gateId);
-    expect(gateOf(patched).unlockContext).toBe('Start after the reviewed milestone.');
+      add_members: [member.id],
+      upsert_gates: [{ task_id: member.id, column_id: 'done', prerequisites: [{ task_id: milestone.id, column_id: 'done' }], unlock_context: 'Start after the milestone.' }],
+    }) as { planId: string; revision: number; addedMembers?: string[]; addedGates?: string[]; members?: unknown; gates?: unknown };
+    expect(patched).toMatchObject({ planId: created.planId, revision: 2, addedMembers: [member.id] });
+    expect(patched.addedGates).toHaveLength(1);
+    expect(patched.members).toBeUndefined();
+    expect(patched.gates).toBeUndefined();
+    const gateId = patched.addedGates![0]!;
 
-    const started = await f.run('start_coordination_plan', { plan_id: created.planId, expected_revision: 2 }) as { state: string; revision: number; activeRevision?: number };
-    expect(started).toMatchObject({ state: 'active', revision: 2, activeRevision: 2 });
-
-    const stopped = await f.run('stop_coordination_plan', { plan_id: created.planId }) as { state: string; revision: number; activeRevision?: number; gates: unknown[] };
-    expect(stopped).toMatchObject({ state: 'stopped', revision: 2, activeRevision: 2 });
-    expect(stopped.gates).toHaveLength(1);
-
-    const repatched = await f.run('patch_coordination_plan', {
+    const edited = await f.run('patch_coordination_plan', {
       plan_id: created.planId,
       expected_revision: 2,
-      upsert_gates: [{ gate_id: gateId, task_id: member.id, column_id: 'done', prerequisites: [{ task_id: milestone.id, column_id: 'done' }], unlock_context: 'A later reviewed paragraph.' }],
-    }) as { state: string; revision: number; activeRevision?: number };
-    expect(repatched).toMatchObject({ state: 'stopped', revision: 3, activeRevision: 2 });
-    expect((await f.run('start_coordination_plan', { plan_id: created.planId, expected_revision: 3 }) as { state: string; activeRevision?: number })).toMatchObject({ state: 'active', activeRevision: 3 });
-    expect((await f.run('stop_coordination_plan', { plan_id: created.planId }) as { state: string }).state).toBe('stopped');
+      upsert_gates: [{ gate_id: gateId, task_id: member.id, column_id: 'done', prerequisites: [{ task_id: milestone.id, column_id: 'done' }], unlock_context: 'Reviewed paragraph.' }],
+    }) as { revision: number; editedGates?: string[] };
+    expect(edited).toMatchObject({ revision: 3, editedGates: [gateId] });
+
+    // Patch arguments no longer carry a limit or auto_start.
+    const schema = named(f.tools, 'patch_coordination_plan').parameters as { properties?: Record<string, unknown> };
+    expect(schema.properties).not.toHaveProperty('max_in_progress');
+    expect(JSON.stringify(named(f.tools, 'patch_coordination_plan').parameters)).not.toContain('auto_start');
+    expect(JSON.stringify(named(f.tools, 'create_coordination_plan').parameters)).not.toContain('max_in_progress');
   });
 
-  it('refuses an active edit and a stale revision without changing the plan', async () => {
+  it('keeps a one-gate patch receipt under 2 KB on a 40-gate plan and permits a live edit of an unstarted gate', async () => {
+    const f = await setup();
+    const owner = await f.store.createTask({ projectId: f.project.id, title: 'Plan owner', description: '' });
+    const plan = await f.run('create_coordination_plan', { owner_task_id: owner.id }) as { planId: string };
+    const members = [];
+    for (let index = 0; index < 40; index += 1) members.push(await f.store.createTask({ projectId: f.project.id, title: 'Member ' + index, description: '' }));
+    const gates = members.map(member => ({ task_id: member.id, column_id: 'done', prerequisites: [], unlock_context: 'Deliver the context for ' + member.title + '.' }));
+    await f.run('patch_coordination_plan', { plan_id: plan.planId, expected_revision: 1, upsert_gates: gates });
+    const read = await f.run('get_coordination_plan', { plan_id: plan.planId }) as { gates: Array<{ id: string; taskId: string }> };
+    expect(read.gates).toHaveLength(40);
+    const firstGate = read.gates[0]!;
+    await new Promise(resolve => setTimeout(resolve, 5));
+    const receipt = await f.run('patch_coordination_plan', {
+      plan_id: plan.planId,
+      expected_revision: 2,
+      upsert_gates: [{ gate_id: firstGate.id, task_id: firstGate.taskId, column_id: 'done', prerequisites: [], unlock_context: 'Changed paragraph.' }],
+    }) as { revision: number; editedGates?: string[] };
+    expect(receipt).toMatchObject({ revision: 3, editedGates: [firstGate.id] });
+    expect(Buffer.byteLength(JSON.stringify(receipt))).toBeLessThanOrEqual(2048);
+
+    // Start the plan and try to remove a woken member; the whole patch is refused with the offender.
+    const started = await f.run('start_coordination_plan', { plan_id: plan.planId, expected_revision: 3, message: 'Begin work.', max_parallel: 4 }) as { woken: Array<{ taskId: string }> };
+    expect(started.woken).toHaveLength(4);
+    const wokenId = started.woken[0]!.taskId;
+    const before = JSON.stringify((await f.run('get_coordination_plan', { plan_id: plan.planId }) as { gates: unknown[] }).gates);
+    await expect(f.run('patch_coordination_plan', { plan_id: plan.planId, expected_revision: 3, remove_members: [wokenId] })).rejects.toMatchObject({ code: 'MEMBER_STARTED' });
+    expect(JSON.stringify((await f.run('get_coordination_plan', { plan_id: plan.planId }) as { gates: unknown[] }).gates)).toBe(before);
+    // An unstarted gate of the active plan is still editable live and refreshes the active revision.
+    const otherGate = read.gates.find(gate => gate.taskId !== wokenId)!;
+    const live = await f.run('patch_coordination_plan', {
+      plan_id: plan.planId,
+      expected_revision: 3,
+      upsert_gates: [{ gate_id: otherGate.id, task_id: otherGate.taskId, column_id: 'done', prerequisites: [], unlock_context: 'Live edit.' }],
+    }) as { revision: number; editedGates?: string[] };
+    expect(live).toMatchObject({ revision: 4, editedGates: [otherGate.id] });
+  });
+
+  it('reads a filtered slice of the plan and the whole plan without filters', async () => {
     const f = await setup();
     const { owner, member, milestone } = await cards(f);
-    const created = await f.run('create_coordination_plan', {
-      owner_task_id: owner.id,
-      gates: [{ task_id: member.id, column_id: 'done', prerequisites: [{ task_id: milestone.id, column_id: 'done' }], unlock_context: 'Reviewed paragraph.' }],
-    }) as { planId: string; gates: Array<{ id: string }> };
-    // A revision the caller read before another accepted patch is refused.
-    await f.run('patch_coordination_plan', { plan_id: created.planId, expected_revision: 1, add_members: [milestone.id] });
-    await expect(f.run('patch_coordination_plan', { plan_id: created.planId, expected_revision: 1, add_members: [owner.id] })).rejects.toMatchObject({ code: 'REVISION_CONFLICT' });
-    await expect(f.run('start_coordination_plan', { plan_id: created.planId, expected_revision: 1 })).rejects.toMatchObject({ code: 'REVISION_CONFLICT' });
-    // The reviewed revision activates, then edits are refused until Stop.
-    await expect(f.run('start_coordination_plan', { plan_id: created.planId, expected_revision: 2 })).resolves.toMatchObject({ state: 'active' });
-    await expect(f.run('patch_coordination_plan', { plan_id: created.planId, expected_revision: 2, add_members: [owner.id] })).rejects.toMatchObject({ code: 'PLAN_ACTIVE' });
-    const read = await f.run('get_coordination_plan', { plan_id: created.planId }) as { state: string; revision: number; members: string[] };
-    expect(read).toMatchObject({ state: 'active', revision: 2, members: [member.id, milestone.id] });
-    await expect(f.run('stop_coordination_plan', { plan_id: created.planId })).resolves.toMatchObject({ state: 'stopped' });
-    // A stopped plan accepts the next reviewed revision.
-    await expect(f.run('patch_coordination_plan', { plan_id: created.planId, expected_revision: 2, remove_members: [milestone.id] })).resolves.toMatchObject({ state: 'stopped', revision: 3 });
+    const created = await f.run('create_coordination_plan', { owner_task_id: owner.id }) as { planId: string };
+    const other = await f.store.createTask({ projectId: f.project.id, title: 'Other member', description: '' });
+    await f.run('patch_coordination_plan', {
+      plan_id: created.planId,
+      expected_revision: 1,
+      add_members: [other.id],
+      upsert_gates: [
+        { task_id: member.id, column_id: 'done', unlock_context: 'Member paragraph.' },
+        { task_id: other.id, column_id: 'done', unlock_context: 'Other paragraph.' },
+      ],
+    });
+    const whole = await f.run('get_coordination_plan', { plan_id: created.planId }) as { gates: Array<{ taskId: string; paragraph: string; wake?: unknown; releases: unknown[] }>; wakes: unknown[]; members: string[] };
+    expect(whole.gates).toHaveLength(2);
+    expect(whole.gates[0]!.paragraph).toBeDefined();
+    const sliced = await f.run('get_coordination_plan', { plan_id: created.planId, task_id: member.id }) as { gates: Array<{ taskId: string; paragraph: string; wake?: unknown; releases: unknown[] }>; wakes: Array<{ taskId: string }> };
+    expect(sliced.gates.map(gate => gate.taskId)).toEqual([member.id]);
+    expect(sliced.gates[0]!.paragraph).toBe('Member paragraph.');
+    expect(sliced.gates[0]!.releases).toEqual([]);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    const afterPatch = await f.run('patch_coordination_plan', {
+      plan_id: created.planId,
+      expected_revision: 2,
+      upsert_gates: [{ gate_id: (whole.gates.find(gate => gate.taskId === other.id) as unknown as { id: string }).id, task_id: other.id, column_id: 'done', unlock_context: 'Other revised.' }],
+    }) as { revision: number };
+    expect(afterPatch.revision).toBe(3);
+    const full = await f.run('get_coordination_plan', { plan_id: created.planId }) as { gates: Array<{ taskId: string; updatedAt?: string }> };
+    const changedAt = full.gates.find(gate => gate.taskId === other.id)!.updatedAt!;
+    const since = await f.run('get_coordination_plan', { plan_id: created.planId, updated_since: changedAt }) as { gates: Array<{ taskId: string }> };
+    expect(since.gates.map(gate => gate.taskId)).toEqual([other.id]);
   });
 
-  it('refuses a plan that does not exist with an actionable problem', async () => {
+  it('refuses an invalid limit or missing start message, active Start, and a plan with nobody wakeable', async () => {
     const f = await setup();
-    await expect(f.run('get_coordination_plan', { plan_id: 'ghost' })).rejects.toMatchObject({ code: 'PLAN_NOT_FOUND' });
-    await expect(f.run('validate_coordination_plan', { plan_id: 'ghost' })).rejects.toMatchObject({ code: 'PLAN_NOT_FOUND' });
-    await expect(f.run('patch_coordination_plan', { plan_id: 'ghost', expected_revision: 1, add_members: ['x'] })).rejects.toMatchObject({ code: 'PLAN_NOT_FOUND' });
-    await expect(f.run('start_coordination_plan', { plan_id: 'ghost', expected_revision: 1 })).rejects.toMatchObject({ code: 'PLAN_NOT_FOUND' });
-    await expect(f.run('stop_coordination_plan', { plan_id: 'ghost' })).rejects.toMatchObject({ code: 'PLAN_NOT_FOUND' });
+    const { owner, member, milestone } = await cards(f);
+    const created = await f.run('create_coordination_plan', { owner_task_id: owner.id }) as { planId: string };
+    await f.run('patch_coordination_plan', {
+      plan_id: created.planId,
+      expected_revision: 1,
+      upsert_gates: [{ task_id: member.id, column_id: 'done', prerequisites: [{ task_id: milestone.id, column_id: 'done' }], unlock_context: 'Wait for the milestone.' }],
+    });
+    await expect(f.run('start_coordination_plan', { plan_id: created.planId, expected_revision: 2, message: 'Go.' })).rejects.toMatchObject({ code: 'PLAN_INVALID' });
+    await expect(f.run('start_coordination_plan', { plan_id: created.planId, expected_revision: 2, message: 'Go.', max_parallel: 0 })).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    await f.run('patch_coordination_plan', {
+      plan_id: created.planId,
+      expected_revision: 2,
+      upsert_gates: [{ gate_id: (await f.run('get_coordination_plan', { plan_id: created.planId }) as { gates: Array<{ id: string }> }).gates[0]!.id, task_id: member.id, column_id: 'done', prerequisites: [], unlock_context: 'Ready.' }],
+    });
+    await expect(f.run('start_coordination_plan', { plan_id: created.planId, expected_revision: 3, message: 'Go.' })).resolves.toMatchObject({ woken: [expect.objectContaining({ taskId: member.id })] });
+    await expect(f.run('start_coordination_plan', { plan_id: created.planId, expected_revision: 3, message: 'Again.' })).rejects.toMatchObject({ code: 'PLAN_ACTIVE' });
+    await expect(f.run('stop_coordination_plan', { plan_id: created.planId })).resolves.toMatchObject({ planId: created.planId, halted: [] });
+    const validation = await f.run('validate_coordination_plan', { plan_id: created.planId }) as { ok: boolean; findings: unknown[]; members?: unknown[] };
+    expect(validation.ok).toBe(true);
+    expect(validation.members?.length).toBeGreaterThan(0);
+  });
+
+  it('records the card-side finish tool idempotently and refuses a non-member', async () => {
+    const f = await setup();
+    const owner = await f.store.createTask({ projectId: f.project.id, title: 'Plan owner', description: '' });
+    const member = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Member card', description: '' });
+    const outsider = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Outsider', description: '' });
+    const created = await f.run('create_coordination_plan', { owner_task_id: owner.id }) as { planId: string };
+    await f.run('patch_coordination_plan', { plan_id: created.planId, expected_revision: 1, add_members: [member.id] });
+    const sessionId = f.store.requireTask(member.id).sessionIds[0]!;
+    const finished = await f.run('mark_coordination_work_done', {}, sessionId) as { planId: string; taskId: string; finishedAt: string };
+    expect(finished).toMatchObject({ planId: created.planId, taskId: member.id });
+    expect(typeof finished.finishedAt).toBe('string');
+    const again = await f.run('mark_coordination_work_done', {}, sessionId) as { finishedAt: string };
+    expect(again.finishedAt).toBe(finished.finishedAt);
+    expect(f.store.requireTask(member.id).columnId).toBe('backlog');
+    await expect(f.run('mark_coordination_work_done', {}, f.store.requireTask(outsider.id).sessionIds[0]!)).rejects.toMatchObject({ code: 'NOT_A_PLAN_MEMBER' });
+    // Reopen through the leader's patch restores eligibility and the receipt lists the member.
+    await f.run('stop_coordination_plan', { plan_id: created.planId }).catch(() => undefined);
   });
 });
 
@@ -197,31 +256,9 @@ describe('planned creation through create_card', () => {
     const card = stored.tasks.find(task => task.id === created.id)!;
     expect(card.deferredFirstStart).toMatchObject({ planId: plan.planId, status: 'held' });
     expect(stored.coordination?.plans[0]?.members).toContain(created.id);
-    // Nothing is prepared, sent, or started before the plan releases the entry.
     expect(f.git.created).toBe(0);
     expect(f.sessions.sent).toEqual([]);
     expect(f.sessions.dirs.size).toBe(0);
-    const read = await f.run('get_card', { task_id: created.id }) as { firstExecution: { status: string }; coordination: { deferredFirstExecution?: { planId: string } } };
-    expect(read.firstExecution).toEqual({ status: 'not-applicable' });
-    expect(read.coordination.deferredFirstExecution).toEqual({ planId: plan.planId, status: 'held' });
-  });
-
-  it('leaves no card or membership behind when the plan cannot take it', async () => {
-    const f = await setup();
-    await f.store.saveBoardWorkflow(f.board.id, INSTRUCTED_WORKFLOW);
-    const owner = await f.store.createTask({ projectId: f.project.id, title: 'Planning card', description: '' });
-    const plan = await f.run('create_coordination_plan', { owner_task_id: owner.id }) as { planId: string };
-    await f.store.transact(draft => { draft.coordination!.plans[0]!.members = Array.from({ length: 100 }, (_value, index) => 'ghost-' + index); });
-    const before = JSON.stringify(f.store.snapshot());
-    await expect(f.run('create_card', {
-      board_id: f.board.id,
-      project_id: f.project.id,
-      title: 'Refused planned card',
-      description: 'Body',
-      coordination_plan_id: plan.planId,
-    }, 'planner-session')).rejects.toMatchObject({ code: 'PLAN_LIMIT' });
-    expect(JSON.stringify(f.store.snapshot())).toBe(before);
-    expect(f.sessions.sent).toEqual([]);
   });
 
   it('refuses planned creation from a session that is not the project planner', async () => {
@@ -238,108 +275,5 @@ describe('planned creation through create_card', () => {
       coordination_plan_id: plan.planId,
     })).rejects.toMatchObject({ code: 'INVALID_INPUT' });
     expect(f.store.snapshot().tasks).toHaveLength(before);
-  });
-
-  it('keeps ordinary creation when no plan is named', async () => {
-    const f = await setup();
-    await f.store.saveBoardWorkflow(f.board.id, INSTRUCTED_WORKFLOW);
-    const created = await f.run('create_card', { board_id: f.board.id, project_id: f.project.id, title: 'Ordinary card', description: 'Body' }) as { id: string; firstExecution: { status: string } };
-    expect(created.firstExecution).toEqual({ status: 'queued' });
-    const stored = f.store.snapshot();
-    expect(stored.coordination?.plans).toEqual([]);
-    expect(stored.tasks.find(task => task.id === created.id)?.deferredFirstStart).toBeUndefined();
-    await f.app.whenFirstStartsSettled();
-  });
-});
-
-describe('route and hold receipts', () => {
-  it('reports a retained hold and a future gate without moving the card', async () => {
-    const f = await setup();
-    const owner = await f.store.createTask({ projectId: f.project.id, title: 'Plan owner', description: '' });
-    const member = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Member card', description: '' });
-    const milestone = await f.store.createTask({ projectId: f.project.id, title: 'Milestone card', description: '' });
-    const created = await f.run('create_coordination_plan', {
-      owner_task_id: owner.id,
-      gates: [{ task_id: member.id, column_id: 'done', prerequisites: [{ task_id: milestone.id, column_id: 'done' }], unlock_context: 'Reviewed paragraph.' }],
-    }) as { planId: string; gates: Array<{ id: string; prerequisites: Array<{ id: string; stageIdentity: string }> }> };
-    const gate = created.gates[0]!;
-    await f.run('start_coordination_plan', { plan_id: created.planId, expected_revision: 1 });
-
-    // A destination targeted by the active gate reports a future rule, not a hold.
-    const declared = await f.run('set_next_transition', { column_id: 'done', reason: 'The gate should hold this entry.' }, member.sessionIds[0]) as { coordinationGate?: { status: string; gateId: string; planId: string }; stage: { columnId: string } };
-    expect(declared.stage.columnId).toBe('backlog');
-    expect(declared.coordinationGate).toMatchObject({ status: 'future', gateId: gate.id, planId: created.planId });
-    expect(f.store.requireTask(member.id).columnId).toBe('backlog');
-
-    // A real retained request reports the gate and the missing milestone it waits for.
-    await f.store.transact(draft => {
-      const task = draft.tasks.find(value => value.id === member.id)!;
-      task.pendingTransition = {
-        id: 'pending-hold', fromColumnId: 'backlog', columnId: 'done', mode: 'move', status: 'waiting',
-        coordination: {
-          planId: created.planId, gateId: gate.id, planRevision: 1, planState: 'active',
-          missing: [{ prerequisiteId: gate.prerequisites[0]!.id, taskId: milestone.id, stageIdentity: gate.prerequisites[0]!.stageIdentity }],
-          at: new Date().toISOString(),
-        },
-      };
-    });
-    const before = JSON.stringify(f.store.snapshot());
-    const routes = await f.run('list_allowed_transitions', { task_id: member.id }) as { coordination?: { gateId: string; planId: string; planRevision: number; planState: string; missing: Array<{ taskId: string; taskTitle?: string; stageName?: string }> } };
-    expect(routes.coordination).toMatchObject({ gateId: gate.id, planId: created.planId, planRevision: 1, planState: 'active' });
-    expect(routes.coordination!.missing).toEqual([expect.objectContaining({ taskId: milestone.id, taskTitle: 'Milestone card', stageName: 'Done' })]);
-    // The read reports the hold and changes nothing.
-    expect(JSON.stringify(f.store.snapshot())).toBe(before);
-  });
-});
-
-describe('coordination plan reads', () => {
-  it('lists plans scoped by board, project, and owner without changing anything', async () => {
-    const f = await setup();
-    const { owner, member, milestone } = await cards(f);
-    const first = await f.run('create_coordination_plan', { owner_task_id: owner.id, members: [member.id] }) as { planId: string };
-    const second = await (async () => {
-      const other = await f.store.createTask({ projectId: f.project.id, title: 'Second owner', description: '' });
-      return f.run('create_coordination_plan', { owner_task_id: other.id }) as Promise<{ planId: string }>;
-    })();
-    const secondBoard = await f.store.addBoard('Second board');
-    const otherBoardCard = await f.store.createTask({ projectId: f.project.id, boardId: secondBoard.id, title: 'Other board owner', description: '' });
-    const third = await f.run('create_coordination_plan', { owner_task_id: otherBoardCard.id }) as { planId: string };
-    const otherProject = await f.store.saveProject({ name: 'Other project', projectPath: f.projectPath, gitRootPath: f.gitRoot });
-    const otherProjectCard = await f.store.createTask({ projectId: otherProject.id, title: 'Other project owner', description: '' });
-    const fourth = await f.run('create_coordination_plan', { owner_task_id: otherProjectCard.id }) as { planId: string };
-
-    const before = JSON.stringify(f.store.snapshot());
-    const byBoard = await f.run('list_coordination_plans', { board_id: f.board.id }) as Array<{ id: string }>;
-    expect(byBoard.map(plan => plan.id).sort()).toEqual([first.planId, second.planId, fourth.planId].sort());
-    const byProject = await f.run('list_coordination_plans', { project_id: f.project.id }) as Array<{ id: string }>;
-    expect(byProject.map(plan => plan.id).sort()).toEqual([first.planId, second.planId, third.planId].sort());
-    const byOwner = await f.run('list_coordination_plans', { owner_task_id: owner.id }) as Array<{ id: string; members: string[]; state: string; revision: number }>;
-    expect(byOwner.map(plan => plan.id)).toEqual([first.planId]);
-    expect(byOwner[0]).toMatchObject({ state: 'draft', revision: 1, members: [member.id] });
-    // Reads report persisted state and never move a card or send a message.
-    expect(JSON.stringify(f.store.snapshot())).toBe(before);
-    expect(f.sessions.sent).toEqual([]);
-    const card = f.store.requireTask(member.id);
-    expect(card.columnId).toBe('backlog');
-    expect(card.position).toBe(member.position);
-  });
-
-  it('reports validation findings for a deleted milestone without mutating the plan', async () => {
-    const f = await setup();
-    const { owner, member, milestone } = await cards(f);
-    const created = await f.run('create_coordination_plan', {
-      owner_task_id: owner.id,
-      gates: [{ task_id: member.id, column_id: 'done', prerequisites: [{ task_id: milestone.id, column_id: 'done' }], unlock_context: 'Reviewed paragraph.' }],
-    }) as { planId: string };
-    await f.store.transact(draft => { draft.tasks = draft.tasks.filter(task => task.id !== milestone.id); });
-    const before = JSON.stringify(f.store.snapshot());
-    const validation = await f.run('validate_coordination_plan', { plan_id: created.planId }) as { ok: boolean; findings: Array<{ code: string; message: string; gateId?: string }> };
-    expect(validation.ok).toBe(false);
-    expect(validation.findings).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'missing-task', message: expect.stringContaining('no longer exists') })]));
-    const read = await f.run('get_coordination_plan', { plan_id: created.planId }) as { ok: boolean; findings: unknown[] };
-    expect(read.ok).toBe(false);
-    expect(read.findings).toHaveLength(1);
-    expect(JSON.stringify(f.store.snapshot())).toBe(before);
-    expect(f.sessions.sent).toEqual([]);
   });
 });

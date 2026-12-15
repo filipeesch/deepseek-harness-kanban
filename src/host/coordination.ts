@@ -1,14 +1,20 @@
+import { KanbanError } from '../shared/errors.js';
 import type { HubState } from '../shared/types.js';
-import type { CoordinationPlan, CoordinationPlanPatch } from '../shared/coordination.js';
+import type { CoordinationPlan, CoordinationPlanPatch, CoordinationRelease } from '../shared/coordination.js';
 import type { CoordinationPlanView } from '../domain/coordination-types.js';
 import {
   coordinationPlanView,
   createCoordinationPlan,
+  finishCoordinationWork,
   patchCoordinationPlan,
   startCoordinationPlan,
   stopCoordinationPlan,
   validateCoordinationPlan,
+  type CoordinationFinishResult,
+  type CoordinationPatchResult,
   type CoordinationPlanInput,
+  type CoordinationStartInput,
+  type CoordinationStopInput,
 } from '../domain/coordination-plan.js';
 import { planCoordinationDetail } from '../domain/coordination-view.js';
 import type { HubRepository } from './hub-repository.js';
@@ -18,6 +24,32 @@ export interface CoordinationPlanRead {
   readonly plan: CoordinationPlan;
   readonly validation: ReturnType<typeof validateCoordinationPlan>;
   readonly detail?: ReturnType<typeof planCoordinationDetail>;
+  readonly releases: readonly CoordinationRelease[];
+}
+
+/** One member named in a small Start, Stop, or finish receipt. */
+export interface CoordinationStageReceipt {
+  readonly id: string;
+  readonly name?: string;
+}
+
+/** One member named in a small Start or Stop receipt: identifier, title, and stage. */
+export interface CoordinationMemberReceipt {
+  readonly taskId: string;
+  readonly title: string;
+  readonly stage: CoordinationStageReceipt;
+}
+
+/** What Start did: the plan record and only the woken members. */
+export interface CoordinationStartResult {
+  readonly plan: CoordinationPlan;
+  readonly woken: readonly CoordinationMemberReceipt[];
+}
+
+/** What Stop did: the plan record and only the members it halted. */
+export interface CoordinationStopResult {
+  readonly plan: CoordinationPlan;
+  readonly halted: readonly CoordinationMemberReceipt[];
 }
 
 /** The plan filter one list read accepts; every field narrows the result. */
@@ -28,12 +60,24 @@ export interface CoordinationPlanQuery {
   readonly ownerTaskId?: string;
 }
 
+/** The host services the plan tools may consult beside the Hub repository. */
+export interface CoordinationPlansOptions {
+  /** Whether a card currently has pending user work; absent reports none. */
+  readonly nativeBusy?: (taskId: string) => Promise<boolean>;
+}
+
+/** The filters the get tool accepts: a card and/or a changed-since time. */
+export interface CoordinationGetFilters {
+  readonly taskId?: string;
+  readonly updatedSince?: string;
+}
+
 /**
  * The host surface the coordination plan tools use. It owns no scheduling: writes
  * go through the repository transaction, and reads report persisted state only.
  */
 export class CoordinationPlans {
-  constructor(private readonly hubs: HubRepository) {}
+  constructor(private readonly hubs: HubRepository, private readonly options: CoordinationPlansOptions = {}) {}
 
   private hubOfPlan(planId: string): HubState | undefined {
     const hubId = this.hubs.planOwnerHub(planId);
@@ -41,27 +85,59 @@ export class CoordinationPlans {
     return this.hubs.get(hubId);
   }
 
+  private async busyPredicate(plan: CoordinationPlan): Promise<(taskId: string) => boolean> {
+    const busy = new Set<string>();
+    if (this.options.nativeBusy === undefined) return () => false;
+    for (const member of plan.members) {
+      try { if (await this.options.nativeBusy(member)) busy.add(member); } catch { busy.add(member); }
+    }
+    return taskId => busy.has(taskId);
+  }
+
+  private requiredPlan(planId: string): { hub: HubState; plan: CoordinationPlan; hubId: string } {
+    const hubId = this.hubs.planOwnerHub(planId);
+    if (hubId === undefined) throw new KanbanError('PLAN_NOT_FOUND', 'Coordination plan does not exist.');
+    const hub = this.hubs.get(hubId);
+    const plan = hub?.coordination?.plans.find(value => value.id === planId);
+    if (hub === undefined || plan === undefined) throw new KanbanError('PLAN_NOT_FOUND', 'Coordination plan does not exist.');
+    return { hub, plan, hubId };
+  }
+
+  private memberReceipt(hub: HubState, taskId: string): CoordinationMemberReceipt {
+    const task = hub.tasks.find(value => value.id === taskId);
+    const board = task === undefined ? undefined : hub.boards.find(value => value.id === task.boardId);
+    const stage = task === undefined || board === undefined ? undefined : board.workflow.columns.find(column => column.id === task.columnId);
+    return {
+      taskId,
+      title: task?.title ?? taskId,
+      stage: { id: task?.columnId ?? '', ...(stage === undefined ? {} : { name: stage.name }) },
+    };
+  }
+
   async create(input: CoordinationPlanInput): Promise<CoordinationPlan> {
     const located = this.hubs.requireTask(input.ownerTaskId);
     return this.hubs.hub(located.hubId).createCoordinationPlan(input);
   }
 
-  async patch(planId: string, patch: CoordinationPlanPatch): Promise<CoordinationPlan> {
-    const hubId = this.hubs.planOwnerHub(planId);
-    if (hubId === undefined) throw new Error('Coordination plan does not exist.');
+  async patch(planId: string, patch: CoordinationPlanPatch): Promise<CoordinationPatchResult> {
+    const { hubId } = this.requiredPlan(planId);
     return this.hubs.hub(hubId).patchCoordinationPlan(planId, patch);
   }
 
-  async start(planId: string, expectedRevision: number): Promise<CoordinationPlan> {
-    const hubId = this.hubs.planOwnerHub(planId);
-    if (hubId === undefined) throw new Error('Coordination plan does not exist.');
-    return this.hubs.hub(hubId).startCoordinationPlan(planId, expectedRevision);
+  async start(planId: string, input: CoordinationStartInput): Promise<CoordinationStartResult> {
+    const { plan, hubId } = this.requiredPlan(planId);
+    const nativeBusy = await this.busyPredicate(plan);
+    const started = await this.hubs.hub(hubId).startCoordinationPlan(planId, { ...input, nativeBusy });
+    const hub = this.hubs.requireHub(hubId);
+    const wakes = started.lastActive?.wakes ?? [];
+    return { plan: started, woken: wakes.map(wake => this.memberReceipt(hub, wake.taskId)) };
   }
 
-  async stop(planId: string): Promise<CoordinationPlan> {
-    const hubId = this.hubs.planOwnerHub(planId);
-    if (hubId === undefined) throw new Error('Coordination plan does not exist.');
-    return this.hubs.hub(hubId).stopCoordinationPlan(planId);
+  async stop(planId: string, input: CoordinationStopInput = {}): Promise<CoordinationStopResult> {
+    const { hubId } = this.requiredPlan(planId);
+    const stopped = await this.hubs.hub(hubId).stopCoordinationPlan(planId, input);
+    const hub = this.hubs.requireHub(hubId);
+    return { plan: stopped.plan, halted: stopped.affected.map(taskId => this.memberReceipt(hub, taskId)) };
   }
 
   list(query: CoordinationPlanQuery = {}): CoordinationPlanView[] {
@@ -87,13 +163,48 @@ export class CoordinationPlans {
     if (hub === undefined) return undefined;
     const plan = (hub.coordination?.plans ?? []).find(value => value.id === planId);
     if (plan === undefined) return undefined;
-    return { plan, validation: validateCoordinationPlan(hub, plan), detail: planCoordinationDetail(hub, plan) };
+    return {
+      plan,
+      validation: validateCoordinationPlan(hub, plan, { activationAt: this.hubs.operationDeps().now() }),
+      detail: planCoordinationDetail(hub, plan),
+      releases: hub.coordination?.releases ?? [],
+    };
   }
 
-  validate(planId: string): ReturnType<typeof validateCoordinationPlan> | undefined {
+  /** The tool read: the same plan with validation that knows pending user work. */
+  async read(planId: string): Promise<CoordinationPlanRead | undefined> {
     const hub = this.hubOfPlan(planId);
     if (hub === undefined) return undefined;
     const plan = (hub.coordination?.plans ?? []).find(value => value.id === planId);
-    return plan === undefined ? undefined : validateCoordinationPlan(hub, plan);
+    if (plan === undefined) return undefined;
+    const nativeBusy = await this.busyPredicate(plan);
+    return {
+      plan,
+      validation: validateCoordinationPlan(hub, plan, { nativeBusy, activationAt: this.hubs.operationDeps().now() }),
+      detail: planCoordinationDetail(hub, plan),
+      releases: hub.coordination?.releases ?? [],
+    };
+  }
+
+  async validate(planId: string): Promise<ReturnType<typeof validateCoordinationPlan> | undefined> {
+    const hub = this.hubOfPlan(planId);
+    if (hub === undefined) return undefined;
+    const plan = (hub.coordination?.plans ?? []).find(value => value.id === planId);
+    if (plan === undefined) return undefined;
+    const nativeBusy = await this.busyPredicate(plan);
+    return validateCoordinationPlan(hub, plan, { nativeBusy, activationAt: this.hubs.operationDeps().now() });
+  }
+
+  async finish(taskId: string): Promise<CoordinationFinishResult> {
+    const located = this.hubs.requireTask(taskId);
+    const hub = this.hubs.get(located.hubId);
+    const plans = (hub?.coordination?.plans ?? []).filter(plan => plan.members.includes(taskId));
+    if (plans.length === 0) throw new KanbanError('NOT_A_PLAN_MEMBER', 'Card ' + taskId + ' is not a member of any coordination plan.');
+    const entries = plans.map(plan => ({ planId: plan.id, finishedAt: plan.finished?.[taskId] ?? '' }));
+    if (plans.every(plan => plan.finished?.[taskId] !== undefined)) {
+      const first = entries[0]!;
+      return { taskId, planId: first.planId, finishedAt: first.finishedAt, plans: entries };
+    }
+    return this.hubs.hub(located.hubId).finishCoordinationWork(taskId);
   }
 }

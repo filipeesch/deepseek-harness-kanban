@@ -1,6 +1,7 @@
 /**
  * The local Coordination Plan aggregate: reviewed revisions, stage-entry gates,
- * frozen releases, and the entry facts a milestone is proven by.
+ * frozen releases, wake records, finished members, and the entry facts a
+ * milestone is proven by.
  *
  * Every value here is local to one Hub. Nothing in this module is published,
  * exported with a workflow, or shared with a team.
@@ -21,24 +22,67 @@ export const COORDINATION_LIMITS = {
   gatesPerPlan: 200,
   prerequisitesPerGate: 20,
   paragraphLength: 4000,
+  messageLength: 2000,
   gateReasonLength: 200,
   releasesPerPlan: 100,
   entryFactsPerHub: 20_000,
-  minInProgress: 1,
-  maxInProgress: 20,
-  defaultMaxInProgress: 6,
+  minParallel: 1,
+  maxParallel: 20,
+  defaultMaxParallel: 6,
 } as const;
 
-/** Why a satisfied automatic-start gate is not starting right now. */
-export type CoordinationAutoStartSkipReason = 'not-startable' | 'busy' | 'no-slot' | 'invalid';
+/** Why one member cannot be woken right now. */
+export type CoordinationWakeSkipReason =
+  | 'finished'
+  | 'terminal'
+  | 'scripted'
+  | 'busy'
+  | 'paused'
+  | 'pending-user'
+  | 'relocating'
+  | 'gate-pending'
+  | 'no-slot'
+  | 'no-route';
 
-/** One read-only automatic-start state a gate reports. */
-export type CoordinationAutoStartGateState = 'ready-waiting' | 'auto-started';
-
-/** The in-progress members a plan counts against its automatic-start limit. */
-export interface CoordinationAutoStartSlots {
+/** The slots one plan has in use out of its activation limit. */
+export interface CoordinationSlots {
   readonly used: number;
   readonly limit: number;
+  /** Initial-stage members woken in this activation that still hold a slot. */
+  readonly reserved?: number;
+}
+
+/** One Start: the frozen message and parallelism limit of one activation. */
+export interface CoordinationActivation {
+  readonly id: string;
+  readonly at: string;
+  readonly message: string;
+  readonly maxParallel: number;
+}
+
+/** One committed start message to one member, with the gate context it carried. */
+export interface CoordinationWake {
+  readonly taskId: string;
+  readonly at: string;
+  /** Gate identifiers whose paragraphs were delivered with this wake, once. */
+  readonly gateIdsDelivered: readonly string[];
+  /** The stage the member occupied when the wake was committed. */
+  readonly stageAtWake: string;
+  /** Whether the inter-card delivery was confirmed; an unconfirmed wake is retried. */
+  confirmed: boolean;
+  deliveredAt?: string;
+  sessionId?: string;
+}
+
+/** One committed halt message to an in-progress member. */
+export interface CoordinationHalt {
+  readonly stopId: string;
+  readonly at: string;
+  readonly taskId: string;
+  readonly message: string;
+  confirmed: boolean;
+  deliveredAt?: string;
+  sessionId?: string;
 }
 
 /**
@@ -68,10 +112,10 @@ export interface CoordinationGate {
   /** The destination stage this gate applies to. */
   readonly stage: CoordinationStageRef;
   readonly prerequisites: readonly CoordinationPrerequisite[];
-  /** The paragraph injected into the destination entry; never executed, only delivered. */
+  /** The paragraph delivered once, either with the wake or with the entry. */
   readonly unlockContext: string;
-  /** Opt-in host automatic start when the plan is active and every milestone is proven. */
-  readonly autoStart?: boolean;
+  /** When this gate was last authored; the changed-since read filters on it. */
+  readonly updatedAt?: string;
 }
 
 /** The immutable rules of one activated revision. */
@@ -80,8 +124,10 @@ export interface CoordinationPlanSnapshot {
   readonly activatedAt: string;
   readonly members: readonly string[];
   readonly gates: readonly CoordinationGate[];
-  /** The frozen maximum members in progress; absent means the effective default. */
-  readonly maxInProgress?: number;
+  /** The current wake-on-Start activation; absent on a legacy snapshot. */
+  readonly activation?: CoordinationActivation;
+  /** The wake records committed in this activation. */
+  readonly wakes?: readonly CoordinationWake[];
 }
 
 /**
@@ -100,10 +146,14 @@ export interface CoordinationPlan {
   state: CoordinationPlanState;
   /** The authored revision, increasing with every accepted patch and activation. */
   revision: number;
-  /** Maximum members in progress for automatic starts; absent means the effective default. */
-  maxInProgress?: number;
   members: string[];
   gates: CoordinationGate[];
+  /** Members that declared their plan work finished, mapped to the recorded time. */
+  finished?: Record<string, string>;
+  /** The once-only delivery ledger: member id -> gate id -> where its paragraph was delivered. */
+  delivered?: Record<string, Record<string, 'wake' | 'entry'>>;
+  /** Committed Stop halt messages, kept until delivered. */
+  halts?: CoordinationHalt[];
   /** The immutable rules of the last activation; absent until the first Start. */
   lastActive?: CoordinationPlanSnapshot;
   createdAt: string;
@@ -139,9 +189,9 @@ export interface CoordinationRelease {
   /** The exact native delivery identity this release was admitted with. */
   readonly requestId?: string;
   readonly paragraph: string;
+  /** Where the paragraph was delivered: with the wake, with this entry, or earlier. */
+  readonly paragraphDelivered?: 'wake' | 'entry' | 'earlier';
   outcome: CoordinationReleaseOutcome;
-  /** Present when the entry was admitted by an automatic start. */
-  readonly origin?: 'auto-start';
   readonly at: string;
   deliveredAt?: string;
   /** The conversation whose first step carried the paragraph, once known. */
@@ -165,14 +215,17 @@ export interface CoordinationState {
   legacyLinks?: LegacyCoordinationLink[];
 }
 
-/** Why one gated entry waits: a milestone is missing, or the plan must be started. */
+/** Why one gated entry waits: a milestone is missing, the plan must be started, or no slot is free. */
 export interface CoordinationHold {
   readonly planId: string;
-  readonly gateId: string;
+  /** Absent when the hold is only the parallelism slot queue, with no gate. */
+  readonly gateId?: string;
   readonly planRevision: number;
   /** The gate state the hold was evaluated against. */
   readonly planState: Exclude<CoordinationPlanState, 'draft'>;
   readonly missing: ReadonlyArray<{ readonly prerequisiteId: string; readonly taskId: string; readonly stageIdentity: string }>;
+  /** Present when the transition is held only by the parallelism limit. */
+  readonly reason?: 'waiting-for-slot';
   readonly at: string;
 }
 
@@ -183,18 +236,18 @@ export interface CoordinationGateInput {
   readonly columnId: string;
   readonly prerequisites?: ReadonlyArray<{ readonly taskId: string; readonly columnId: string }>;
   readonly unlockContext: string;
-  readonly autoStart?: boolean;
 }
 
-/** The members and gates one patch changes atomically. */
+/** The members, gates, and reopen operations one patch changes atomically. */
 export interface CoordinationPlanPatch {
   readonly expectedRevision: number;
-  readonly maxInProgress?: number;
   readonly addMembers?: readonly string[];
   readonly removeMembers?: readonly string[];
   readonly upsertGates?: readonly CoordinationGateInput[];
   readonly removeGates?: readonly string[];
+  readonly reopenMembers?: readonly string[];
 }
+
 /**
  * One milestone card as a board refresh reports it: the card, the board it lives on,
  * and whether the verified entry is reached. The board identity is what lets a client
@@ -239,12 +292,9 @@ export interface CoordinationBoardGateView {
   readonly held: boolean;
   /** Why the retained request waits, for a held gate; absent on a future rule. */
   readonly holdReason?: string;
-  /** The gate opted into automatic start. */
-  readonly autoStart?: boolean;
-  /** The read-only automatic-start state, when the effective plan is active and has the opt-in. */
-  readonly autoStartState?: CoordinationAutoStartGateState;
-  /** Why an automatic-start gate is not starting now. */
-  readonly autoStartReason?: CoordinationAutoStartSkipReason;
+  /** Whether the retained request waits for a slot rather than a milestone. */
+  readonly waitingForSlot?: boolean;
+  readonly updatedAt?: string;
   readonly milestones: readonly CoordinationBoardMilestoneView[];
   readonly issues: readonly string[];
   /** The full paragraph; the overview index never renders it, the member detail does. */
@@ -296,6 +346,14 @@ export interface CoordinationBoardMemberView {
   readonly gated?: boolean;
   /** The member actually retains a request right now. */
   readonly held?: boolean;
+  /** Woken in the current activation and still in its initial stage. */
+  readonly woken?: boolean;
+  readonly wokenAt?: string;
+  /** Finished in its plan. */
+  readonly finished?: boolean;
+  readonly finishedAt?: string;
+  /** An initial-stage member queued for the next free slot. */
+  readonly waitingForSlot?: boolean;
 }
 
 /** One plan summary for the planning drawer's overview. */
@@ -314,8 +372,13 @@ export interface CoordinationBoardPlanView {
   readonly held: number;
   readonly issues: number;
   readonly holds: readonly CoordinationBoardHeldView[];
-  /** The plan's in-progress slots: members in progress out of the effective limit. */
-  readonly slots?: CoordinationAutoStartSlots;
+  /** The plan's slots in use out of its effective limit. */
+  readonly slots?: CoordinationSlots;
+  /** Woken members of the current activation, waiting for a slot, finished, and held counts. */
+  readonly woken?: number;
+  readonly waiting?: number;
+  readonly finished?: number;
+  readonly activation?: { readonly id: string; readonly at: string; readonly maxParallel: number };
   readonly findings: ReadonlyArray<{ readonly code: string; readonly message: string; readonly gateId?: string }>;
 }
 
@@ -333,8 +396,8 @@ export interface CoordinationReleaseView {
   readonly id: string;
   readonly planRevision: number;
   readonly paragraph: string;
+  readonly paragraphDelivered?: 'wake' | 'entry' | 'earlier';
   readonly outcome: CoordinationReleaseOutcome;
-  readonly origin?: 'auto-start';
   readonly at: string;
   readonly deliveredAt?: string;
   readonly sessionId?: string;
@@ -358,9 +421,8 @@ export interface CoordinationTaskGateDetail {
   readonly destinationStageName?: string;
   readonly paragraph: string;
   readonly held: boolean;
-  readonly autoStart?: boolean;
-  readonly autoStartState?: CoordinationAutoStartGateState;
-  readonly autoStartReason?: CoordinationAutoStartSkipReason;
+  readonly waitingForSlot?: boolean;
+  readonly updatedAt?: string;
   readonly issues: readonly string[];
   readonly milestones: readonly CoordinationBoardMilestoneView[];
   readonly releases: readonly CoordinationReleaseView[];
@@ -374,6 +436,8 @@ export interface CoordinationTaskDetailView {
   readonly gates: readonly CoordinationTaskGateDetail[];
   /** Every committed release of the card, so a removed gate keeps its frozen history. */
   readonly releases: readonly CoordinationReleaseView[];
+  /** Whether the card is finished in its plan. */
+  readonly finished?: boolean;
 }
 
 /** One member row of the planning overview. */
@@ -382,6 +446,9 @@ export interface CoordinationPlanMemberView {
   readonly title?: string;
   readonly boardName?: string;
   readonly stageName?: string;
+  readonly woken?: boolean;
+  readonly finished?: boolean;
+  readonly waitingForSlot?: boolean;
   readonly gates: readonly CoordinationBoardGateView[];
 }
 

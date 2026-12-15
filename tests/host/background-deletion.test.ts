@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fixture, taskWithConversation } from './helpers.js';
+import { fixture, taskWithConversation, planWith } from './helpers.js';
 import { KanbanApp } from '../../src/host/app.js';
 import { HubRepository } from '../../src/host/hub-repository.js';
 import { HubStateSchema } from '../../src/domain/hub-schema.js';
@@ -190,7 +190,7 @@ describe('background destructive commands', () => {
     const planner = await f.app.createTask({ projectId: f.project.id, title: 'Plan owner', description: '' });
     const prerequisite = await f.app.createTask({ projectId: f.project.id, title: 'Prerequisite', description: '' });
     const member = await f.app.createTask({ projectId: f.project.id, title: 'Member', description: '' });
-    const plan = await f.store.createCoordinationPlan({ ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'backlog', prerequisites: [{ taskId: prerequisite.id, columnId: 'backlog' }], unlockContext: 'Read the prerequisite.' }] });
+    const plan = await planWith(f.store, { ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'backlog', prerequisites: [{ taskId: prerequisite.id, columnId: 'backlog' }], unlockContext: 'Read the prerequisite.' }] });
     await f.app.command({ type: 'task.delete', taskId: prerequisite.id, confirmed: true, expectedWorktreePath: null });
     await expect.poll(() => f.store.snapshot().tasks.some(value => value.id === prerequisite.id)).toBe(false);
     const stored = f.store.snapshot();

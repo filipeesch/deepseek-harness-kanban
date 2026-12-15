@@ -67,15 +67,25 @@ export const coordinationStageRef = z.strictObject({ columnId: id, stageIdentity
 /** One card-and-stage milestone a gate requires. */
 export const coordinationPrerequisite = z.strictObject({ id, taskId: id, stage: coordinationStageRef });
 /** One gate: the guarded card, its destination stage, its milestones, and its paragraph. */
-export const coordinationGate = z.strictObject({ id, taskId: id, stage: coordinationStageRef, prerequisites: z.array(coordinationPrerequisite), unlockContext: nonempty, autoStart: z.boolean().optional() });
+const legacyCoordinationGate = z.strictObject({ id, taskId: id, stage: coordinationStageRef, prerequisites: z.array(coordinationPrerequisite), unlockContext: nonempty, updatedAt: timestamp.optional(), /** Tolerated legacy opt-in; dropped on the next write. */ autoStart: z.boolean().optional() });
+export const coordinationGate = legacyCoordinationGate.transform(({ autoStart: _autoStart, ...gate }) => gate);
+/** One activation frozen at Start: the start message and the parallelism limit. */
+export const coordinationActivation = z.strictObject({ id, at: timestamp, message: nonempty, maxParallel: z.number().int().min(COORDINATION_LIMITS.minParallel).max(COORDINATION_LIMITS.maxParallel) });
+/** One committed wake record, kept until its delivery is confirmed. */
+export const coordinationWake = z.strictObject({ taskId: id, at: timestamp, gateIdsDelivered: z.array(id), stageAtWake: id, confirmed: z.boolean(), deliveredAt: timestamp.optional(), sessionId: id.optional() });
+/** One committed Stop halt message, kept until its delivery is confirmed. */
+export const coordinationHalt = z.strictObject({ stopId: id, at: timestamp, taskId: id, message: nonempty, confirmed: z.boolean(), deliveredAt: timestamp.optional(), sessionId: id.optional() });
 /** The immutable rules of one activated revision. */
-export const coordinationPlanSnapshot = z.strictObject({ revision, activatedAt: timestamp, members: z.array(id), gates: z.array(coordinationGate), maxInProgress: z.number().int().min(COORDINATION_LIMITS.minInProgress).max(COORDINATION_LIMITS.maxInProgress).optional() });
+const legacyCoordinationPlanSnapshot = z.strictObject({ revision, activatedAt: timestamp, members: z.array(id), gates: z.array(coordinationGate), /** Tolerated legacy limit; dropped on the next write. */ maxInProgress: z.number().int().min(COORDINATION_LIMITS.minParallel).max(COORDINATION_LIMITS.maxParallel).optional(), activation: coordinationActivation.optional(), wakes: z.array(coordinationWake).optional() });
+export const coordinationPlanSnapshot = legacyCoordinationPlanSnapshot.transform(({ maxInProgress: _maxInProgress, ...snapshot }) => snapshot);
 /** One authored Coordination Plan. */
-export const coordinationPlan = z.strictObject({ id, ownerTaskId: id, boardId: id, projectId: id, state: z.enum(COORDINATION_PLAN_STATES), revision, maxInProgress: z.number().int().min(COORDINATION_LIMITS.minInProgress).max(COORDINATION_LIMITS.maxInProgress).optional(), members: z.array(id), gates: z.array(coordinationGate), lastActive: coordinationPlanSnapshot.optional(), createdAt: timestamp, updatedAt: timestamp });
+const legacyCoordinationPlan = z.strictObject({ id, ownerTaskId: id, boardId: id, projectId: id, state: z.enum(COORDINATION_PLAN_STATES), revision, /** Tolerated legacy limit; dropped on the next write. */ maxInProgress: z.number().int().min(COORDINATION_LIMITS.minParallel).max(COORDINATION_LIMITS.maxParallel).optional(), members: z.array(id), gates: z.array(coordinationGate), finished: z.record(id, timestamp).optional(), delivered: z.record(id, z.record(id, z.enum(['wake', 'entry']))).optional(), halts: z.array(coordinationHalt).optional(), lastActive: coordinationPlanSnapshot.optional(), createdAt: timestamp, updatedAt: timestamp });
+export const coordinationPlan = legacyCoordinationPlan.transform(({ maxInProgress: _maxInProgress, ...plan }) => plan);
 /** One proven stage entry. */
 export const coordinationEntry = z.strictObject({ entryId: id, taskId: id, columnId: id, stageIdentity: id, enteredAt: timestamp, at: timestamp });
 /** One committed release and its separately readable delivery outcome. */
-export const coordinationRelease = z.strictObject({ id, planId: id, gateId: id, planRevision: revision, taskId: id, columnId: id, stageIdentity: id, entryId: id.optional(), requestId: nonempty.optional(), paragraph: nonempty, outcome: z.enum(COORDINATION_RELEASE_OUTCOMES), origin: z.enum(['auto-start']).optional(), at: timestamp, deliveredAt: timestamp.optional(), sessionId: id.optional() });
+const legacyCoordinationRelease = z.strictObject({ id, planId: id, gateId: id, planRevision: revision, taskId: id, columnId: id, stageIdentity: id, entryId: id.optional(), requestId: nonempty.optional(), paragraph: nonempty, paragraphDelivered: z.enum(['wake', 'entry', 'earlier']).optional(), outcome: z.enum(COORDINATION_RELEASE_OUTCOMES), /** Tolerated legacy origin; dropped on the next write. */ origin: z.enum(['auto-start']).optional(), at: timestamp, deliveredAt: timestamp.optional(), sessionId: id.optional() });
+export const coordinationRelease = legacyCoordinationRelease.transform(({ origin: _origin, ...release }) => release);
 /** One retired link kept inertly; its type is free text because older releases wrote it. */
 export const legacyCoordinationLink = z.strictObject({ id, type: nonempty, from: id, to: id });
 /** The Hub-local coordination aggregate; absent on a Hub stored before the capability existed. */
@@ -95,7 +105,7 @@ export const pendingTransition = z.strictObject({
   if (value.exceptionUnfinalized && (value.origin !== 'agent' || value.transitionOverride !== true || value.status !== 'waiting')) context.addIssue({ code: 'custom', path: ['exceptionUnfinalized'], message: 'An unfinalized exception must be a waiting agent override.' });
   // A decision choice is the person's route, not a host advance: it carries its own payload.
   if (value.decision !== undefined && value.origin !== undefined) context.addIssue({ code: 'custom', path: ['decision'], message: 'A decision route does not carry an advance origin.' });
-});
+}).transform(({ coordinationAutoStart: _coordinationAutoStart, ...transition }) => transition);
 export const autoModePause = z.strictObject({
   reason: z.enum(AUTO_MODE_PAUSE_REASONS),
   at: timestamp,

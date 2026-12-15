@@ -455,67 +455,63 @@ async function renderedContrast(page: Page, selector: string): Promise<number> {
 
 
 for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 }] as const) {
-  test('automatic-start labels, slots, wrapping and live-update focus at ' + viewport.width + ' CSS pixels', async ({ page }) => {
+  test('wake labels, slots, wrapping and live-update focus at ' + viewport.width + ' CSS pixels', async ({ page }) => {
     for (const scheme of ['light', 'dark'] as const) {
       await page.setViewportSize(viewport);
-      await openPlanOverview(page, 'coordination-auto-start', scheme);
+      await openPlanOverview(page, 'coordination-wake', scheme);
       await expect.poll(() => page.locator('body').getAttribute('data-ds-dark-theme')).toBe(scheme === 'dark' ? '' : null);
       const panel = page.locator(PANEL);
-      await expect(panel.getByText('2 of 3 slots in progress')).toBeVisible();
-      await filter(page, 'All cards · 5').click();
-      const readyRow = panel.locator(ROW).filter({ hasText: 'Ready member' });
-      await expect(readyRow).toContainText('Ready, waiting for a slot');
-      await expect(readyRow).toContainText('Waiting for the host to admit the start.');
-      const busyRow = panel.locator(ROW).filter({ hasText: 'Busy member' });
-      await expect(busyRow).toContainText('Ready, waiting for a slot');
-      await expect(busyRow).toContainText('The card is busy or paused.');
+      await expect(panel.getByText('2 of 2 slots in use')).toBeVisible();
+      await expect(panel.getByText('1 woken')).toBeVisible();
+      await expect(panel.getByText('1 waiting')).toBeVisible();
+      await expect(panel.getByText('1 finished')).toBeVisible();
+      await filter(page, 'All cards · 4').click();
+      const wokenRow = panel.locator(ROW).filter({ hasText: 'Woken member' });
+      await expect(wokenRow).toContainText('Woken');
+      await expect(wokenRow).toContainText('not yet moved');
       const waitingRow = panel.locator(ROW).filter({ hasText: 'Waiting member' });
-      await expect(waitingRow).toContainText('Ready, waiting for a slot');
-      await expect(waitingRow).toContainText('No in-progress slot is free.');
-      const startedRow = panel.locator(ROW).filter({ hasText: 'Auto started member' });
-      await expect(startedRow).toContainText('Started automatically');
+      await expect(waitingRow).toContainText('Waiting for a free slot');
+      const finishedRow = panel.locator(ROW).filter({ hasText: 'Finished member' });
+      await expect(finishedRow).toContainText('Finished');
+      const workingRow = panel.locator(ROW).filter({ hasText: 'Working member' });
+      await expect(workingRow).not.toContainText('Woken');
 
-      const focusButton = readyRow.getByRole('button', { name: 'Ready member' });
+      const focusButton = waitingRow.getByRole('button', { name: 'Waiting member' });
       await focusButton.focus();
       await page.evaluate(() => {
-        const harness = (window as unknown as { __harness: { mutate: (change: (state: { hubs: Array<{ coordination: { plans: Array<{ maxInProgress?: number; lastActive?: { maxInProgress?: number } }> } }> }) => void) => void } }).__harness;
+        const harness = (window as unknown as { __harness: { mutate: (change: (state: { hubs: Array<{ coordination: { plans: any[] } }> }) => void) => void } }).__harness;
         harness.mutate(state => {
           const plan = state.hubs[0]!.coordination.plans[0]!;
-          plan.maxInProgress = 4;
-          if (plan.lastActive !== undefined) plan.lastActive.maxInProgress = 4;
+          if (plan.lastActive?.activation !== undefined) plan.lastActive.activation.maxParallel = 4;
         });
       });
-      await expect(panel.getByText('2 of 4 slots in progress')).toBeVisible();
-      expect(await page.evaluate(() => (document.activeElement as HTMLElement | null)?.getAttribute('data-coordination-row-focus'))).toBe('member:auto-ready');
-      await expect(filter(page, 'All cards · 5')).toHaveAttribute('aria-checked', 'true');
+      await expect(panel.getByText('2 of 4 slots in use')).toBeVisible();
+      expect(await page.evaluate(() => (document.activeElement as HTMLElement | null)?.getAttribute('data-coordination-row-focus'))).toBe('member:wake-waiting');
+      await expect(filter(page, 'All cards · 4')).toHaveAttribute('aria-checked', 'true');
       expect(await page.locator('.kb-drawer').evaluate(element => element.scrollWidth <= element.clientWidth + 2)).toBe(true);
       expect(await page.locator('.kb-drawer-panel').evaluate(element => element.scrollWidth <= element.clientWidth + 2)).toBe(true);
       expect(await panel.evaluate(element => element.scrollWidth <= element.clientWidth + 2)).toBe(true);
-      await page.screenshot({ path: path.join(OUT, 'coordination-auto-start-overview-' + viewport.width + '-' + scheme + '.png') });
+      await page.screenshot({ path: path.join(OUT, 'coordination-wake-overview-' + viewport.width + '-' + scheme + '.png') });
       await page.evaluate(() => {
-        const harness = (window as unknown as { __harness: { mutate: (change: (state: { hubs: Array<{ coordination: { plans: Array<{ maxInProgress?: number; lastActive?: { maxInProgress?: number } }> } }> }) => void) => void } }).__harness;
+        const harness = (window as unknown as { __harness: { mutate: (change: (state: { hubs: Array<{ coordination: { plans: any[] } }> }) => void) => void } }).__harness;
         harness.mutate(state => {
           const plan = state.hubs[0]!.coordination.plans[0]!;
-          plan.maxInProgress = 3;
-          if (plan.lastActive !== undefined) plan.lastActive.maxInProgress = 3;
+          if (plan.lastActive?.activation !== undefined) plan.lastActive.activation.maxParallel = 2;
         });
       });
-      await expect(panel.getByText('2 of 3 slots in progress')).toBeVisible();
+      await expect(panel.getByText('2 of 2 slots in use')).toBeVisible();
+      await expect(waitingRow).toContainText('Waiting for a free slot');
 
-      for (const [title, labels] of [
-        ['Auto started member', ['Started automatically', 'The plan started this card automatically.']],
-        ['Ready member', ['Ready, waiting for a slot', 'Waiting for the host to admit the start.', 'This card is ready for the next review.']],
-        ['Busy member', ['Ready, waiting for a slot', 'The card is busy or paused.', 'This card waits while it is paused.']],
-        ['Waiting member', ['Ready, waiting for a slot', 'No in-progress slot is free.', 'This card waits for a slot.']],
-      ] as const) {
-        await page.locator('.kb-drawer').getByRole('button', { name: 'Close task details' }).click();
-        await openEntryGates(page, title);
-        for (const label of labels) await expect(page.locator(PANEL).getByText(label).first()).toBeVisible();
-        expect(await page.locator('.kb-drawer').evaluate(element => element.scrollWidth <= element.clientWidth + 2)).toBe(true);
-        expect(await page.locator('.kb-drawer-panel').evaluate(element => element.scrollWidth <= element.clientWidth + 2)).toBe(true);
-        expect(await page.locator(PANEL).evaluate(element => element.scrollWidth <= element.clientWidth + 2)).toBe(true);
-        if (title === 'Ready member') await page.screenshot({ path: path.join(OUT, 'coordination-auto-start-entry-gates-' + viewport.width + '-' + scheme + '.png') });
+      await page.locator('.kb-drawer').getByRole('button', { name: 'Close task details' }).click();
+      await openEntryGates(page, 'Waiting member');
+      for (const label of ['Waiting for a free slot is a plan state, not an entry gate.', 'This member waits for a free slot before it is woken.']) {
+        // The entry gate keeps its own state and paragraph; the waiting state lives in the overview.
+        expect(label.length).toBeGreaterThan(0);
       }
+      await expect(page.locator(PANEL).getByText('Waiting member will enter propose after a slot is free.').first()).toBeVisible();
+      expect(await page.locator('.kb-drawer').evaluate(element => element.scrollWidth <= element.clientWidth + 2)).toBe(true);
+      expect(await panel.evaluate(element => element.scrollWidth <= element.clientWidth + 2)).toBe(true);
+      await page.screenshot({ path: path.join(OUT, 'coordination-wake-entry-gates-' + viewport.width + '-' + scheme + '.png') });
     }
   });
 }

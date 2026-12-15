@@ -12,8 +12,8 @@ import { conversationStageActivity, persistedStageActivity } from '../shared/sta
 import { openSessionIds } from '../shared/conversations.js';
 import { aggregateTaskActivity, UNAVAILABLE_TASK_ACTIVITY, type TaskActivity, type TaskActivityOptions, type TaskActivityScope } from '../domain/task-activity.js';
 import { entryInstruction, nextEnteredAt } from '../domain/stage-entry.js';
-import { autoStartCandidates, commitCoordinationRelease, currentStageIdentity, effectiveCoordinationRules, evaluateCoordinationEntry, recordCoordinationEntry, resolveCoordinationStage, sameCoordinationHold, settleCoordinationRelease } from '../domain/coordination-plan.js';
-import type { CoordinationHold, CoordinationRelease } from '../shared/coordination.js';
+import { commitCoordinationRelease, currentStageIdentity, dropCoordinationHalt, dropCoordinationWake, effectiveCoordinationRules, evaluateCoordinationEntry, recordCoordinationEntry, recordCoordinationWakes, resolveCoordinationStage, sameCoordinationHold, settleCoordinationHalt, settleCoordinationRelease, settleCoordinationWake, wakeAnalysis } from '../domain/coordination-plan.js';
+import type { CoordinationHold, CoordinationPlan, CoordinationRelease } from '../shared/coordination.js';
 import type { CoordinationDecision } from '../domain/coordination-types.js';
 import { placementFromAnchor } from '../domain/placement.js';
 import { TURN_ADVANCE_SETTLE_MS, TURN_ADVANCE_SETTLE_ATTEMPTS, TurnAdvanceCoordinator } from './turn-advance.js';
@@ -26,7 +26,7 @@ import { admitTurnAdvance } from './advance-admission.js';
 import { readPendingUserWork, withQuestionPending } from './pending-source.js';
 import type { ConversationFactsSource } from './native-facts.js';
 import type { AdvanceOrigin, AutoModePauseReason, Board, BoardSettings, Command, ConversationFacts, ConversationModelOutcome, ConversationPresetOutcome, DeferredFirstExecution, FirstExecutionOutcome, FirstExecutionReceipt, FirstStartRecord, FullHostSnapshot, HeldMessage, HostSnapshot, HubState, HubTask, LocalDriveRequest, LocalDriveResult, ModelSelection, NewTask, PendingTransition, Problem, Project, ProjectInput, ProjectLocation, QuestionDraftContent, QuestionRevisionAttempt, QuestionRevisionState, QuestionPageVersion, QuestionRound, RetainedCheckout, RetainedCheckoutReason, SessionInspection, SessionRepairResult, SharingCommand, SnapshotRequest, AttachmentCleanupWarning, StoredQuestionDraft, Task, TaskAttachment, WorkflowAgent, WorktreeDefaults } from '../shared/types.js';
-import type { TaskMessagePreparation } from '../shared/task-message.js';
+import { buildTaskMessageSummary, buildTaskMessageText, type TaskMessageDelivery, type TaskMessagePreparation } from '../shared/task-message.js';
 import type { StageEntryOrigin } from '../shared/task-history.js';
 import type { GitPort, HumanPromptContent, ProjectProbe, SessionPort, TaskMessageDeliveryPort, WorkspacePort } from '../shared/ports.js';
 import type { QuestionDraftStore, QuestionRevisionStore, QuestionStore } from './question-storage.js';
@@ -70,7 +70,7 @@ import { HubRepository, HubStore } from './hub-repository.js';
 import { BoardAdministration, type BoardRevisionPort, type BoardSharingPort } from './board-administration.js';
 import { effectiveBoardModel, effectiveBoardPreset } from '../domain/board-preset.js';
 import { agentFor, authoredMainAgent, stageAgent } from '../domain/agents.js';
-import { addressedConversationId, agentConversationId, conversationAgent, mainConversationId, ownerConversationId, ownsStage, stageConversationId } from '../domain/conversation-role.js';
+import { addressedConversationId, agentConversationId, conversationAgent, mainConversationId, ownerConversationId, ownsStage, stageConversationId, stageRecipientAgent } from '../domain/conversation-role.js';
 import { addHeldMessage, dropHeldMessages, heldMessagesFor, recordReleased, takeHeldMessage, wasReleased } from '../domain/held-message.js';
 import type { LocatedTask, TaskSummary } from './hub-repository.js';
 import { RepositoryWorktreeStore, TaskLocator } from './task-locator.js';
@@ -255,9 +255,9 @@ export class KanbanApp {
  /** Planned first starts currently being released by their coordination plan. */
  private readonly deferredStarts=new Map<string,Promise<void>>();
  private readonly deferredAgain=new Set<string>();
- /** One automatic-start pass per plan, with a rerun flag when the Hub changes during it. */
- private readonly autoStartRuns=new Map<string,Promise<void>>();
- private readonly autoStartAgain=new Set<string>();
+ /** One wake and halt pass per plan, with a rerun flag when the Hub changes during it. */
+ private readonly coordinationRuns=new Map<string,Promise<void>>();
+ private readonly coordinationAgain=new Set<string>();
  /** Known first-start results whose guarded local write still has to land on storage. */
  private readonly unresolvedFirstStarts=new Map<string,FirstStartFinalization>();
  /** One guarded recovery per task at a time, so a healthy write cannot duplicate it. */
@@ -380,7 +380,7 @@ export class KanbanApp {
   this.assembler=new SnapshotAssembler({hubs,onChange:()=>this.markChanged(),...(options.report===undefined?{}:{report:options.report}),...(options.sharing===undefined?{}:{sharing:()=>options.sharing!.views()}),...(options.sharingAuth===undefined?{}:{sharingAuth:options.sharingAuth})});
   this.startup=new StartupReconciler({...(options.signal===undefined?{}:{signal:options.signal}),...(options.report===undefined?{}:{report:options.report})});
   this.pendingTransitions.refresh(this.locator.summaries());
-  this.disposers.push(hubs.subscribe(()=>{if(this.initialized)this.scriptedRuntime?.sync();this.assembler.invalidateState();this.pendingTransitions.refresh(this.locator.summaries());this.markChanged();void this.dispatchPending().catch(error=>options.report?.(error));this.deferredReleasePass();this.autoStartPass();void this.dispatchScriptedHandoffs().catch(error=>options.report?.(error));this.retryUnresolvedFirstStarts();}));
+  this.disposers.push(hubs.subscribe(()=>{if(this.initialized)this.scriptedRuntime?.sync();this.assembler.invalidateState();this.pendingTransitions.refresh(this.locator.summaries());this.markChanged();void this.dispatchPending().catch(error=>options.report?.(error));this.deferredReleasePass();this.coordinationPass();void this.dispatchScriptedHandoffs().catch(error=>options.report?.(error));this.retryUnresolvedFirstStarts();}));
  }
  /** Attach the live schedule runtime once the app exists; commands require it. */
  attachScheduleRuntime(port:ScheduleRuntimePort):void{this.scheduleRuntime=port;}
@@ -675,7 +675,7 @@ export class KanbanApp {
   await this.relocations.resumePending();
   await this.dispatchPending();
   this.deferredReleasePass();
-  this.autoStartPass();
+  this.coordinationPass();
   await this.reconcileStoredReleases();
   this.scheduleStartupReconciliation(summaries);
   this.startup.run([() => this.runDraftRetention()]);
@@ -3012,9 +3012,9 @@ export class KanbanApp {
  /**
   * Build one stage-entry request inside the Hub transaction: recheck the source
   * entry and busy state, then evaluate the governing gate. The manual move and the
-  * automatic-start pass both write through this one admission path.
+  * coordination wake pass both write through this one admission path.
   */
- private admitEntryTransition(draft:HubState,input:{taskId:string;expectedFromColumnId:string;expectedSourceEntryId?:string;destinationColumnId:string;mode:'move'|'run';text?:string;reason?:string;autoStart?:boolean;beforeTaskId?:string|null;transitionOverride?:boolean}):PendingTransition{
+ private admitEntryTransition(draft:HubState,input:{taskId:string;expectedFromColumnId:string;expectedSourceEntryId?:string;destinationColumnId:string;mode:'move'|'run';text?:string;reason?:string;beforeTaskId?:string|null;transitionOverride?:boolean}):PendingTransition{
   const task=draft.tasks.find(value=>value.id===input.taskId);
   invariant(task!==undefined,'TASK_NOT_FOUND','Task does not exist.');
   const board=draft.boards.find(value=>value.id===task.boardId);
@@ -3025,84 +3025,136 @@ export class KanbanApp {
   invariant(destination!==undefined,'INVALID_TARGET','The destination stage does not exist.');
   const sameColumn=task.columnId===destination.id;
   const stableDestination=stableStageIdentity(board,destination.id);
-  const pending:PendingTransition={id:randomUUID(),fromColumnId:task.columnId,columnId:destination.id,mode:input.mode,status:'waiting',...(task.stageEntry===undefined?{}:{sourceEntryId:task.stageEntry.id}),...(stableDestination===undefined?{}:{destinationStageIdentity:stableDestination}),...(input.transitionOverride===true?{transitionOverride:true}:{}),...(input.beforeTaskId===undefined?{}:{beforeTaskId:input.beforeTaskId}),...(input.reason===undefined?{}:{reason:input.reason}),...(input.text===undefined?{}:{text:input.text}),...(input.autoStart===true?{coordinationAutoStart:true}:{})};
+  const pending:PendingTransition={id:randomUUID(),fromColumnId:task.columnId,columnId:destination.id,mode:input.mode,status:'waiting',...(task.stageEntry===undefined?{}:{sourceEntryId:task.stageEntry.id}),...(stableDestination===undefined?{}:{destinationStageIdentity:stableDestination}),...(input.transitionOverride===true?{transitionOverride:true}:{}),...(input.beforeTaskId===undefined?{}:{beforeTaskId:input.beforeTaskId}),...(input.reason===undefined?{}:{reason:input.reason}),...(input.text===undefined?{}:{text:input.text})};
   delete pending.coordination;
   if(!sameColumn){const coordination=evaluateCoordinationEntry(draft,board,task.id,destination.id);if(coordination.kind==='hold')pending.coordination=coordination.hold;}
   task.pendingTransition=pending;
   return pending;
  }
- /** One automatic-start reconciliation pass for every active plan with an opted-in gate. */
- private autoStartPass():void{
-  if(this.disposed)return;
-  for(const hub of this.hubs.list()){
-   for(const plan of hub.coordination?.plans??[]){
-    if(plan.state!=='active')continue;
-    const rules=effectiveCoordinationRules(plan);
-    if(rules===undefined||!rules.gates.some(gate=>gate.autoStart===true))continue;
-    const key=hub.id+'\u0000'+plan.id;
-    if(this.autoStartRuns.has(key)){this.autoStartAgain.add(key);continue;}
-    const run=this.runAutoStartPlan(hub.id,plan.id).catch(error=>this.options.report?.(error)).finally(()=>{this.autoStartRuns.delete(key);if(this.autoStartAgain.delete(key))this.autoStartPass();});
-    this.autoStartRuns.set(key,run);
-   }
-  }
- }
- /** Admit the next eligible automatic start of one plan, rechecking candidacy and slots in the transaction. */
- private async runAutoStartPlan(hubId:string,planId:string):Promise<void>{
-  for(let attempt=0;attempt<1000;attempt++){
-   if(this.disposed)return;
-   const hub=this.hubs.get(hubId);
-   if(hub===undefined)return;
-   const plan=(hub.coordination?.plans??[]).find(value=>value.id===planId);
-   if(plan===undefined||plan.state!=='active')return;
-   const rules=effectiveCoordinationRules(plan);
-   if(rules===undefined||!rules.gates.some(gate=>gate.autoStart===true))return;
-   const preliminary=autoStartCandidates(hub);
-   const preliminaryPlan=preliminary.plans.find(value=>value.planId===planId);
-   if(preliminaryPlan===undefined||preliminaryPlan.candidates.length===0)return;
-   // Native facts are not persisted Hub state: read them for the candidates before
-   // the durable admission so a running turn or pending user work is never started.
-   const nativeBusy=new Set<string>();
-   const checkIds=new Set<string>([...preliminaryPlan.candidates.map(candidate=>candidate.taskId),...preliminaryPlan.skipped.map(skipped=>skipped.taskId)]);
-   for(const taskId of checkIds){
-    const located=this.locator.byTask(taskId);
-    if(located===undefined)continue;
-    try{
-     const facts=await Promise.all(located.task.sessionIds.map(id=>this.factsSource.read(id)));
-     if(facts.some(value=>value.running)||hasPendingUserWork(mergePendingUserWork(facts.map(value=>value.pending))))nativeBusy.add(taskId);
-    }catch(error){this.options.report?.(error);nativeBusy.add(taskId);}
-   }
-   const analysis=autoStartCandidates(hub,taskId=>nativeBusy.has(taskId));
-   const candidate=analysis.plans.find(value=>value.planId===planId)?.candidates[0];
-   if(candidate===undefined)return;
-   const located=this.locator.byTask(candidate.taskId);
-   if(located===undefined)return;
-   const expectedFrom=located.task.columnId;
-   const expectedSourceEntry=located.task.stageEntry?.id;
-   let admitted=false;
+   /** Whether one card currently has pending user work: the fact that prevents a wake. */
+  async pendingUserBusy(taskId:string):Promise<boolean>{
+   const located=this.locator.byTask(taskId);
+   if(located===undefined)return false;
    try{
-    await this.hubs.hub(hubId).transact(draft=>{
-     const current=autoStartCandidates(draft,taskId=>nativeBusy.has(taskId));
-     const currentPlan=current.plans.find(value=>value.planId===planId);
-     const currentCandidate=currentPlan?.candidates.find(value=>value.gateId===candidate.gateId&&value.taskId===candidate.taskId);
-     if(currentCandidate===undefined)return;
-     const task=draft.tasks.find(value=>value.id===candidate.taskId);
-     const board=task===undefined?undefined:draft.boards.find(value=>value.id===task.boardId);
-     if(task===undefined||board===undefined)return;
-     const destination=resolveCoordinationStage(board,{columnId:currentCandidate.destinationStageId,stageIdentity:currentCandidate.destinationStageIdentity});
-     if(destination===undefined)return;
-     const instruction=entryInstruction(destination);
-     this.admitEntryTransition(draft,{taskId:task.id,expectedFromColumnId:expectedFrom,expectedSourceEntryId:expectedSourceEntry,destinationColumnId:destination.id,mode:instruction===undefined?'move':'run',...(instruction===undefined?{}:{text:instruction}),reason:'Coordination Plan: gate satisfied (revision '+currentCandidate.planRevision+')',autoStart:true});
-     admitted=true;
-    });
-   }catch(error){
-    if(error instanceof KanbanError&&(error.code==='REVISION_CONFLICT'||error.code==='TASK_MOVED'||error.code==='TRANSITION_STALE'))continue;
-    this.options.report?.(error);
-    return;
-   }
-   if(!admitted)return;
-   void this.dispatchPending().catch(error=>this.options.report?.(error));
+    const facts=await Promise.all(located.task.sessionIds.map(id=>this.factsSource.read(id)));
+    return hasPendingUserWork(mergePendingUserWork(facts.map(value=>value.pending)));
+   }catch(error){this.options.report?.(error);return true;}
   }
- }
+  /** One wake and halt reconciliation pass for every plan with committed work or an active activation. */
+  private coordinationPass():void{
+   if(this.disposed)return;
+   for(const hub of this.hubs.list()){
+    for(const plan of hub.coordination?.plans??[]){
+     const unconfirmed=(plan.lastActive?.wakes??[]).some(wake=>!wake.confirmed)||(plan.halts??[]).some(halt=>!halt.confirmed);
+     const active=plan.state==='active'&&plan.lastActive?.activation!==undefined;
+     if(!unconfirmed&&!active)continue;
+     const key=hub.id+'\u0000'+plan.id;
+     if(this.coordinationRuns.has(key)){this.coordinationAgain.add(key);continue;}
+     const run=this.runCoordinationPlan(hub.id,plan.id).catch(error=>this.options.report?.(error)).finally(()=>{this.coordinationRuns.delete(key);if(this.coordinationAgain.delete(key))this.coordinationPass();});
+     this.coordinationRuns.set(key,run);
+    }
+   }
+  }
+  /** The conversation a coordination message lands in: the stage owner for in-progress work, the main conversation for a backlog member. */
+  private async coordinationConversation(taskId:string):Promise<string>{
+   const located=this.locator.byTask(taskId);
+   invariant(located!==undefined,'TASK_NOT_FOUND','The target task no longer exists.');
+   const task=located.task;const board=located.board;
+   if(task.columnId!==board.workflow.initialColumnId){
+    const recipientAgent=stageRecipientAgent(board.workflow,undefined,task.columnId);
+    if(recipientAgent!==undefined)return (await this.prepareAgentMessageConversation(task.id,recipientAgent)).sessionId;
+   }
+   return (await this.prepareMessageConversation(task.id)).sessionId;
+  }
+  /** Compose a plan message as the planning card, with its deterministic delivery identity. */
+  private coordinationMessage(plan:CoordinationPlan,hub:HubState,body:string):{text:string;summary:string;senderSessionId:string;senderTaskId:string}{
+   const owner=hub.tasks.find(task=>task.id===plan.ownerTaskId);
+   const ownerBoard=owner===undefined?undefined:hub.boards.find(board=>board.id===owner.boardId);
+   const sender={hubName:hub.name,boardName:ownerBoard?.name??plan.boardId,taskTitle:owner?.title??plan.ownerTaskId,taskId:plan.ownerTaskId};
+   return {text:buildTaskMessageText(sender,body),summary:buildTaskMessageSummary(sender.taskTitle),senderSessionId:'coordination-plan:'+plan.id,senderTaskId:plan.ownerTaskId};
+  }
+  /** Deliver one committed wake once, then confirm its record. */
+  private async deliverCoordinationWake(hubId:string,planId:string,activationId:string,taskId:string):Promise<boolean>{
+   const hub=this.hubs.get(hubId);const plan=hub?.coordination?.plans.find(value=>value.id===planId);
+   const activation=plan?.lastActive?.activation;
+   const wake=activation?.id===activationId?plan?.lastActive?.wakes?.find(value=>value.taskId===taskId):undefined;
+   if(hub===undefined||plan===undefined||activation===undefined||wake===undefined||wake.confirmed)return false;
+   if(plan.finished?.[taskId]!==undefined){await this.hubs.hub(hubId).transact(d=>dropCoordinationWake(d,planId,activationId,taskId));return false;}
+   if(await this.pendingUserBusy(taskId))return false;
+   const located=this.locator.byTask(taskId);
+   if(located===undefined||located.hubId!==hubId)return false;
+   const deliveryPort=this.options.taskMessageDelivery;
+   invariant(deliveryPort!==undefined,'MESSAGE_DELIVERY_UNAVAILABLE','This host cannot deliver a coordination wake message.');
+   const sessionId=await this.coordinationConversation(taskId);
+   const gates=plan.lastActive?.gates??plan.gates;
+   const paragraphs=wake.gateIdsDelivered.map(id=>gates.find(gate=>gate.id===id)?.unlockContext).filter((value):value is string=>value!==undefined&&value.length>0);
+   const body=[activation.message,...paragraphs].join('\n\n');
+   const composed=this.coordinationMessage(plan,hub,body);
+   const delivery:TaskMessageDelivery={requestId:'coordination-wake:'+plan.id+':'+activation.id+':'+taskId,senderSessionId:composed.senderSessionId,senderTaskId:composed.senderTaskId,senderKind:'card',text:composed.text,summary:composed.summary};
+   await deliveryPort.deliver(sessionId,delivery);
+   await this.hubs.hub(hubId).transact(d=>settleCoordinationWake(d,planId,activationId,taskId,sessionId));
+   return true;
+  }
+  /** Deliver one committed Stop halt once, then confirm its record. */
+  private async deliverCoordinationHalt(hubId:string,planId:string,stopId:string,taskId:string):Promise<boolean>{
+   const hub=this.hubs.get(hubId);const plan=hub?.coordination?.plans.find(value=>value.id===planId);
+   const halt=plan?.halts?.find(value=>value.stopId===stopId&&value.taskId===taskId);
+   if(hub===undefined||plan===undefined||halt===undefined||halt.confirmed)return false;
+   if(plan.finished?.[taskId]!==undefined){await this.hubs.hub(hubId).transact(d=>dropCoordinationHalt(d,planId,stopId,taskId));return false;}
+   const located=this.locator.byTask(taskId);
+   if(located===undefined||located.hubId!==hubId)return false;
+   const deliveryPort=this.options.taskMessageDelivery;
+   invariant(deliveryPort!==undefined,'MESSAGE_DELIVERY_UNAVAILABLE','This host cannot deliver a coordination halt message.');
+   const sessionId=await this.coordinationConversation(taskId);
+   const composed=this.coordinationMessage(plan,hub,halt.message);
+   const delivery:TaskMessageDelivery={requestId:'coordination-halt:'+plan.id+':'+stopId+':'+taskId,senderSessionId:composed.senderSessionId,senderTaskId:composed.senderTaskId,senderKind:'card',text:composed.text,summary:composed.summary};
+   await deliveryPort.deliver(sessionId,delivery);
+   await this.hubs.hub(hubId).transact(d=>settleCoordinationHalt(d,planId,stopId,taskId,sessionId));
+   return true;
+  }
+  /** Deliver committed wakes and halts and commit any wake the active activation now allows. */
+  private async runCoordinationPlan(hubId:string,planId:string):Promise<void>{
+   const attempted=new Set<string>();
+   for(let attempt=0;attempt<1000;attempt++){
+    if(this.disposed)return;
+    const hub=this.hubs.get(hubId);if(hub===undefined)return;
+    const plan=(hub.coordination?.plans??[]).find(value=>value.id===planId);if(plan===undefined)return;
+    let progress=false;
+    const activation=plan.lastActive?.activation;
+    if(activation!==undefined){
+     for(const wake of [...(plan.lastActive?.wakes??[])]){
+      if(wake.confirmed)continue;
+      const key='wake:'+activation.id+':'+wake.taskId;
+      if(attempted.has(key))continue;
+      attempted.add(key);
+      try{if(await this.deliverCoordinationWake(hubId,planId,activation.id,wake.taskId))progress=true;}
+      catch(error){this.options.report?.(error);}
+     }
+    }
+    for(const halt of [...(plan.halts??[])]){
+     if(halt.confirmed)continue;
+     const key='halt:'+halt.stopId+':'+halt.taskId;
+     if(attempted.has(key))continue;
+     attempted.add(key);
+     try{if(await this.deliverCoordinationHalt(hubId,planId,halt.stopId,halt.taskId))progress=true;}
+     catch(error){this.options.report?.(error);}
+    }
+    if(plan.state==='active'&&activation!==undefined){
+     const fresh=this.hubs.get(hubId);
+     const current=fresh?.coordination?.plans.find(value=>value.id===planId);
+     if(fresh!==undefined&&current?.lastActive?.activation?.id===activation.id){
+      const busy=new Set<string>();
+      for(const member of current.members){if(await this.pendingUserBusy(member))busy.add(member);}
+      const preliminary=wakeAnalysis(fresh,current,{maxParallel:activation.maxParallel,activationId:activation.id,nativeBusy:id=>busy.has(id)});
+      if(preliminary.wakeable.length>0){
+       const added=await this.hubs.hub(hubId).transact(draft=>recordCoordinationWakes(draft,planId,{nativeBusy:id=>busy.has(id)},this.hubs.operationDeps()));
+       if(added.length>0)progress=true;
+      }
+     }
+    }
+    if(!progress)return;
+   }
+  }
  private async move(command:Extract<Command,{type:'task.move'}>):Promise<void>{
   this.assertContext(command.taskId);this.assertNoHandoffAdmission(command.taskId);const located=this.locatedTask(command.taskId);const store=this.hubs.hub(located.hubId);const state=store.snapshot();const task=located.task;const board=state.boards.find(b=>b.id===task.boardId);invariant(board,'BOARD_NOT_FOUND','The task board does not exist.');const column=board.workflow.columns.find(c=>c.id===command.columnId);
   const sameColumn=task.columnId===column?.id;
@@ -3221,11 +3273,11 @@ export class KanbanApp {
   return this.drivePromise;
  }
  /** The frozen paragraph of the committed release this entry still owes, if any. */
- private pendingCoordinationRelease(taskId:string):{releaseId:string;paragraph:string;requestId?:string;sessionId?:string}|undefined{
+ private pendingCoordinationRelease(taskId:string):{releaseId:string;paragraph?:string;requestId?:string;sessionId?:string}|undefined{
   const located=this.locator.byTask(taskId);if(located===undefined)return undefined;
   const entryId=located.task.stageEntry?.id;if(entryId===undefined)return undefined;
   const release=(located.hub.coordination?.releases??[]).find(value=>value.taskId===taskId&&value.entryId===entryId&&(value.outcome==='pending'||value.outcome==='unconfirmed'));
-  return release===undefined?undefined:{releaseId:release.id,paragraph:release.paragraph,...(release.requestId===undefined?{}:{requestId:release.requestId})};
+  return release===undefined?undefined:{releaseId:release.id,...(release.paragraphDelivered===undefined||release.paragraphDelivered==='entry'?{paragraph:release.paragraph}:{}),...(release.requestId===undefined?{}:{requestId:release.requestId})};
  }
  /**
   * Release every retained first execution whose reviewed plan now allows it. This
@@ -3272,7 +3324,7 @@ export class KanbanApp {
    if(decision.kind==='release'&&release===undefined){
     const stageIdentity=currentStageIdentity(board,deferred.columnId);
     if(stageIdentity===undefined)return undefined;
-    release=commitCoordinationRelease(draft,{planId:decision.planId,gateId:decision.gateId,planRevision:decision.planRevision,taskId:task.id,columnId:deferred.columnId,stageIdentity,paragraph:decision.paragraph,outcome:mode==='scripted'?'no-turn':'pending',...(entryId===undefined?{}:{entryId}),...(mode==='scripted'?{}:{requestId:deferred.deliveryId})},this.hubs.operationDeps());
+    release=commitCoordinationRelease(draft,{planId:decision.planId,gateId:decision.gateId,planRevision:decision.planRevision,taskId:task.id,columnId:deferred.columnId,stageIdentity,paragraph:decision.paragraph,paragraphDelivered:decision.paragraphDelivered,outcome:mode==='scripted'?'no-turn':'pending',...(entryId===undefined?{}:{entryId}),...(mode==='scripted'?{}:{requestId:deferred.deliveryId})},this.hubs.operationDeps());
    }
    if(mode==='scripted'){
     // The plan authorized the scripted entry; the supervisor then captures, edits
@@ -3282,7 +3334,7 @@ export class KanbanApp {
    }
    // The agent start carries the same durable commitment before the native admission.
    task.deferredFirstStart!.status='released';
-   return {mode:'agent' as const,deliveryId:deferred.deliveryId,columnId:deferred.columnId,enteredAt:deferred.enteredAt,...(deferred.instruction===undefined?{}:{instruction:deferred.instruction}),...(release===undefined?{}:{releaseId:release.id,paragraph:release.paragraph})};
+   return {mode:'agent' as const,deliveryId:deferred.deliveryId,columnId:deferred.columnId,enteredAt:deferred.enteredAt,...(deferred.instruction===undefined?{}:{instruction:deferred.instruction}),...(release===undefined?{}:{releaseId:release.id,...(release.paragraphDelivered===undefined||release.paragraphDelivered==='entry'?{paragraph:release.paragraph}:{})})};
   });
   if(commitment===undefined)return;
   if(commitment.mode==='scripted'){this.scriptedRuntime?.sync();return;}
@@ -3353,15 +3405,15 @@ export class KanbanApp {
      // The source entry binds a request that has not placed yet. Once placed, a retry
      // of the destination delivery owns only the destination entry.
      if(!alreadyPlaced&&pending.sourceEntryId!==undefined)invariant(t.stageEntry?.id===pending.sourceEntryId,'TRANSITION_STALE','The request was admitted for a different source entry.');
-     let release:{releaseId:string;paragraph:string}|undefined;
+     let release:{releaseId:string;paragraph?:string}|undefined;
      if(!alreadyPlaced){
       const coordination=reorder?{kind:'none' as const}:evaluateCoordinationEntry(d,state,t.id,destinationId);
       if(coordination.kind==='hold'){if(!sameCoordinationHold(t.pendingTransition?.coordination,coordination.hold))t.pendingTransition!.coordination={...coordination.hold,at:this.hubs.operationDeps().now()};return {kind:'held' as const};}
       if(t.pendingTransition?.coordination!==undefined)delete t.pendingTransition.coordination;
-      if(coordination.kind==='release'){const stageIdentity=currentStageIdentity(state,destinationId);invariant(stageIdentity!==undefined,'INVALID_TARGET','The destination stage identity is unavailable.');const destinationColumn=state.workflow.columns.find(column=>column.id===destinationId);const instructed=pending.mode==='run'||entryInstruction(destinationColumn)!==undefined;const committed=commitCoordinationRelease(d,{planId:coordination.planId,gateId:coordination.gateId,planRevision:coordination.planRevision,taskId:t.id,columnId:destinationId,stageIdentity,paragraph:coordination.paragraph,outcome:instructed?'pending':'no-turn',...(pending.coordinationAutoStart===true?{origin:'auto-start' as const}:{}),...(pending.mode==='run'?{requestId:pending.id}:{})},this.hubs.operationDeps());release={releaseId:committed.id,paragraph:committed.paragraph};}
+      if(coordination.kind==='release'){const stageIdentity=currentStageIdentity(state,destinationId);invariant(stageIdentity!==undefined,'INVALID_TARGET','The destination stage identity is unavailable.');const destinationColumn=state.workflow.columns.find(column=>column.id===destinationId);const instructed=pending.mode==='run'||entryInstruction(destinationColumn)!==undefined;const committed=commitCoordinationRelease(d,{planId:coordination.planId,gateId:coordination.gateId,planRevision:coordination.planRevision,taskId:t.id,columnId:destinationId,stageIdentity,paragraph:coordination.paragraph,paragraphDelivered:coordination.paragraphDelivered,outcome:instructed?'pending':'no-turn',...(pending.mode==='run'?{requestId:pending.id}:{})},this.hubs.operationDeps());release={releaseId:committed.id,...(coordination.paragraphDelivered==='entry'?{paragraph:committed.paragraph}:{})};}
      }else{
       const existing=(d.coordination?.releases??[]).find(value=>value.taskId===t.id&&value.entryId===t.stageEntry?.id&&(value.outcome==='pending'||value.outcome==='unconfirmed'));
-      if(existing!==undefined)release={releaseId:existing.id,paragraph:existing.paragraph};
+      if(existing!==undefined)release={releaseId:existing.id,...(existing.paragraphDelivered===undefined||existing.paragraphDelivered==='entry'?{paragraph:existing.paragraph}:{})};
      }
      if(!alreadyPlaced)operations.placeTask(d,t.id,destinationId,placementFromAnchor(pending.beforeTaskId),nextEnteredAt(),{retainAgentPause:pending.origin!==undefined,origin,at:this.hubs.operationDeps().now(),...(pending.parameters===undefined?{}:{parameters:pending.parameters}),...(decision===undefined?{}:{decision})});
      if(release!==undefined){const committed=(d.coordination?.releases??[]).find(value=>value.id===release!.releaseId);if(committed!==undefined){const record=committed as {entryId?:string;requestId?:string};record.entryId=record.entryId??t.stageEntry?.id;

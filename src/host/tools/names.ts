@@ -37,6 +37,7 @@ export const PRODUCT_TOOL_NAMES: readonly string[] = [
   'list_hubs',
   'list_notes',
   'list_projects',
+  'mark_coordination_work_done',
   'patch_coordination_plan',
   'patch_plan',
   'pause_task',
