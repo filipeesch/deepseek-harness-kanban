@@ -28,6 +28,8 @@ It can design handoffs, request and result exchanges, and parent-child coordinat
 
 Its progressive skill ships with the plugin and directs the agent to current installed tools and relevant references before designing changes: [workflow design skill](<../../presets/skills/kanban-workflow-design/SKILL.md>).
 
+It also carries a skill for improving a workflow from evidence of how its cards ran. The cycle covers scope, card evidence, diagnosis, design, and application, ends with a question about whether you want a report and where to keep it, and writes none unless you ask: [workflow improvement skill](<../../presets/skills/kanban-workflow-improvement/SKILL.md>).
+
 Updating source alone does not update an installation: build and update or reconcile the bundle through the normal install flow. New agents use the updated preset definition; running agents retain their existing composition. A profile override of the declaration replaces its complete configuration and can mask later shipped changes. [Preset maintenance](../development/presets.md) keeps guidance aligned with product changes.
 
 ## Kanban Project Planner
