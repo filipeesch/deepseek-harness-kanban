@@ -48,15 +48,16 @@ async function setupWithFolder() {
 }
 
 describe('team file tool surface', () => {
-  it('exposes the five team file tools and no other file operation', async () => {
+  it('exposes search, read, create, edit, move, and delete and no other file operation', async () => {
     const f = await setupWithStore(new DirectoryTeamFileStore(new TeamFileDirectory('/tmp/never-created')));
     const names = f.tools.map(tool => tool.name);
     expect(names).toContain('search_team_files');
     expect(names).toContain('read_team_file');
     expect(names).toContain('create_team_file');
     expect(names).toContain('edit_team_file');
+    expect(names).toContain('move_team_file');
     expect(names).toContain('delete_team_file');
-    expect(names.some(name => /move_team_file|restore_team_file|list_team_storage/.test(name))).toBe(false);
+    expect(names.some(name => /restore_team_file|list_team_storage/.test(name))).toBe(false);
   });
 
   it('marks reads concurrency-safe and writes not', async () => {
@@ -67,13 +68,15 @@ describe('team file tool surface', () => {
     expect(safe('create_team_file', { path: 'docs/a.md', content: 'x' })).toBe(false);
     expect(safe('edit_team_file', { path: 'docs/a.md', edits: [{ old: 'a', new: 'b' }] })).toBe(false);
     expect(safe('delete_team_file', { path: 'docs/a.md', confirmed: true })).toBe(false);
+    expect(safe('move_team_file', { moves: [{ from: 'docs/a.md', to: 'docs/b.md' }] })).toBe(false);
   });
 
-  it('states the explicit-request rule in every write description', async () => {
+  it('states the explicit-request rule in every write description and best effort for moves', async () => {
     const f = await setupWithStore(new DirectoryTeamFileStore(new TeamFileDirectory('/tmp/never-created')));
-    for (const name of ['create_team_file', 'edit_team_file', 'delete_team_file']) {
+    for (const name of ['create_team_file', 'edit_team_file', 'delete_team_file', 'move_team_file']) {
       expect(named(f.tools, name).description).toMatch(/explicitly/);
     }
+    expect(named(f.tools, 'move_team_file').description).toMatch(/best effort/i);
   });
 });
 
@@ -129,6 +132,43 @@ describe('team file tools end to end', () => {
     expect(f.seen).toEqual([f.hub.id]);
     const located = f.app.locator.byTask(task.id);
     expect(located?.hubId).toBe(f.hub.id);
+  });
+});
+
+describe('team file batch tools end to end', () => {
+  it('moves files in one call and deletes a batch with one confirmation', async () => {
+    const f = await setupWithFolder();
+    const run = exec();
+    await mkdir(path.join(f.base, 'team-files', 'docs'), { recursive: true });
+    for (const name of ['a.md', 'b.md', 'c.md']) await writeFile(path.join(f.base, 'team-files', 'docs', name), name, 'utf8');
+    const moved = await named(f.tools, 'move_team_file').execute({
+      moves: [
+        { from: 'docs/a.md', to: 'archive/a.md' },
+        { from: 'docs/b.md', to: 'archive/deep/b.md' },
+      ],
+    }, run) as { moved: Array<{ from: string; to: string }> };
+    expect(moved.moved).toEqual([
+      { from: 'docs/a.md', to: 'archive/a.md' },
+      { from: 'docs/b.md', to: 'archive/deep/b.md' },
+    ]);
+    await expect(named(f.tools, 'read_team_file').execute({ path: 'archive/deep/b.md' }, run)).resolves.toMatchObject({ path: 'archive/deep/b.md' });
+    await expect(named(f.tools, 'read_team_file').execute({ path: 'docs/a.md' }, run)).rejects.toMatchObject({ code: 'TEAM_FILE_NOT_FOUND' });
+    const removed = await named(f.tools, 'delete_team_file').execute({ paths: ['archive/a.md', 'archive/deep/b.md', 'docs/c.md'], confirmed: true }, run) as { deleted: Array<{ path: string; trashPath: string }> };
+    expect(removed.deleted.map(entry => entry.path)).toEqual(['archive/a.md', 'archive/deep/b.md', 'docs/c.md']);
+    expect(removed.deleted.every(entry => entry.trashPath.startsWith('.trash/'))).toBe(true);
+  });
+
+  it('refuses both delete forms, a missing confirmation, and a move with a trash or existing destination', async () => {
+    const f = await setupWithFolder();
+    const run = exec();
+    await mkdir(path.join(f.base, 'team-files', 'docs'), { recursive: true });
+    await writeFile(path.join(f.base, 'team-files', 'docs', 'a.md'), 'alpha', 'utf8');
+    await writeFile(path.join(f.base, 'team-files', 'docs', 'b.md'), 'beta', 'utf8');
+    await expect(named(f.tools, 'delete_team_file').execute({ path: 'docs/a.md', paths: ['docs/a.md'], confirmed: true }, run)).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    await expect(named(f.tools, 'delete_team_file').execute({ paths: ['docs/a.md'] }, run)).rejects.toMatchObject({ code: 'INVALID_ARGS' });
+    await expect(named(f.tools, 'move_team_file').execute({ moves: [{ from: 'docs/a.md', to: 'docs/b.md' }] }, run)).rejects.toMatchObject({ code: 'TEAM_FILE_EXISTS' });
+    await expect(named(f.tools, 'move_team_file').execute({ moves: [{ from: 'docs/a.md', to: '.trash/a.md' }] }, run)).rejects.toMatchObject({ code: 'TEAM_FILE_TRASH_RESERVED' });
+    await expect(named(f.tools, 'read_team_file').execute({ path: 'docs/a.md' }, run)).resolves.toMatchObject({ path: 'docs/a.md' });
   });
 });
 

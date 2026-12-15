@@ -115,8 +115,9 @@ async function setup(options: { revokeOnRead?: boolean; revalidate?: 'kind' | 'h
   };
   const tools = productToolDefinitions(f.app, f.app.boards, undefined, { conversations: ports });
   const read = (args: Record<string, unknown>, caller = 'manager-session') => named(tools, 'read_conversation').execute(args, exec(caller));
+  const digest = (args: Record<string, unknown>, caller = 'manager-session') => named(tools, 'get_conversation_digest').execute(args, exec(caller));
   const forget = (sessionId: string): void => { for (const listener of [...forgetListeners]) listener(sessionId); };
-  return { f, events, history, read, target, foreignTask, forget };
+  return { f, events, history, read, digest, target, foreignTask, forget };
 }
 
 function named(definitions: ToolDefinition[], name: string): ToolDefinition {
@@ -488,4 +489,92 @@ describe('read_conversation', () => {
     expect(continued.messages.map(message => message.text)).toEqual(expect.arrayContaining(['first', 'second']));
   });
 
+});
+
+describe('get_conversation_digest', () => {
+  it('summarizes an authorized card conversation without leaking results or command text', async () => {
+    const { f, events, digest } = await setup();
+    events.set('target-main', [
+      { type: 'turn/start', seq: 1, time: 1000, data: { turn: 1 } },
+      { ...user(2, 'h1', { kind: 'user' }, 'visible human'), time: 1050 },
+      { type: 'tool/call', seq: 3, time: 1100, data: { turn: 1, step: 1, callId: 'c1', name: 'bash', arguments: JSON.stringify({ command: 'echo COMMAND_SECRET' }) } },
+      { type: 'tool/result', seq: 4, time: 1200, data: { turn: 1, step: 1, message: { role: 'tool', content: [{ type: 'text', text: 'RESULT_SECRET' }] } } },
+      { type: 'turn/end', seq: 5, time: 2000, data: { turn: 1, reason: { kind: 'completed' } } },
+    ]);
+    const value = await digest({ session_id: 'target-main', matches: ['echo'] }) as Record<string, any>;
+    expect(value.sessionId).toBe('target-main');
+    expect(value.conversation).toMatchObject({ kind: 'card' });
+    expect(value.turns).toEqual([{ turn: 1, start: 1000, end: 2000, durationMs: 1000, outcome: 'completed' }]);
+    expect(value.humanMessages.map((message: any) => message.excerpt)).toEqual(['visible human']);
+    expect(value.calls).toEqual({ bash: 1 });
+    expect(value.matches).toEqual([{ match: 'echo', count: 1 }]);
+    const serialized = JSON.stringify(value);
+    expect(serialized).not.toContain('RESULT_SECRET');
+    expect(serialized).not.toContain('COMMAND_SECRET');
+    expect(f.app.hostMetrics().work.work['digest-project'].count).toBeGreaterThanOrEqual(1);
+    expect(JSON.stringify(value, null, 2).length).toBeLessThanOrEqual(7600);
+  });
+
+  it('refuses an unauthorized, cross-Hub, standalone, delegated, or unknown target before reading history', async () => {
+    const { history, digest } = await setup();
+    for (const [target, caller] of [
+      ['foreign-session', 'manager-session'],
+      ['standalone-target', 'manager-session'],
+      ['target-card-delegate', 'standalone'],
+      ['target-standalone-delegate', 'standalone'],
+      ['unreadable-target', 'standalone'],
+      ['ghost-session', 'manager-session'],
+      ['target-main', 'stranger'],
+    ] as const) {
+      await expect(digest({ session_id: target }, caller)).rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+    }
+    expect(history).not.toHaveBeenCalled();
+  });
+
+  it('lets a standalone chat digest card conversations of every Hub and a root standalone conversation', async () => {
+    const { digest, target, foreignTask } = await setup();
+    const own = await digest({ session_id: 'target-main' }, 'standalone') as { conversation: Record<string, unknown> };
+    expect(own.conversation).toMatchObject({ kind: 'card', taskId: target.id });
+    const foreign = await digest({ session_id: 'foreign-session' }, 'standalone') as { conversation: Record<string, unknown> };
+    expect(foreign.conversation).toMatchObject({ kind: 'card', taskId: foreignTask.id });
+    const standalone = await digest({ session_id: 'standalone-target' }, 'standalone') as { conversation: Record<string, unknown> };
+    expect(standalone.conversation).toEqual({ kind: 'standalone' });
+  });
+
+  it('rechecks authorization after the awaited history read and drops the result when it changed', async () => {
+    for (const options of [{ revokeOnRead: true }, { revalidate: 'kind' as const }, { revalidate: 'hub' as const }, { revalidate: 'standalone-to-card' as const }]) {
+      const { history, digest } = await setup(options);
+      const caller = options.revalidate === 'standalone-to-card' ? 'standalone' : 'manager-session';
+      const target = options.revalidate === 'standalone-to-card' ? 'standalone-target' : 'target-main';
+      await expect(digest({ session_id: target }, caller)).rejects.toMatchObject({ code: 'CONVERSATION_ACCESS_DENIED' });
+      expect(history).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('shares the read allowance with read_conversation and reads no history when capped', async () => {
+    const { events, history, read, digest } = await setup();
+    events.set('target-main', [user(1, 'h1', { kind: 'user' }, 'one')]);
+    for (let index = 0; index < 60; index += 1) await read({ session_id: 'target-main', limit: 1 });
+    expect(history).toHaveBeenCalledTimes(60);
+    await expect(digest({ session_id: 'target-main' })).rejects.toMatchObject({ code: 'READ_RATE_LIMITED' });
+    expect(history).toHaveBeenCalledTimes(60);
+    await expect(digest({ session_id: 'target-main' }, 'standalone')).resolves.toBeDefined();
+    expect(history).toHaveBeenCalledTimes(61);
+  });
+
+  it('keeps the newest turns under max_turns and reports the omission', async () => {
+    const { events, digest } = await setup();
+    events.set('target-main', [
+      { type: 'turn/start', seq: 1, time: 1000, data: { turn: 1 } },
+      { type: 'turn/end', seq: 2, time: 1500, data: { turn: 1, reason: { kind: 'completed' } } },
+      { type: 'turn/start', seq: 3, time: 2000, data: { turn: 2 } },
+      { type: 'turn/end', seq: 4, time: 2500, data: { turn: 2, reason: { kind: 'aborted', reason: { kind: 'user' } } } },
+      { type: 'turn/start', seq: 5, time: 3000, data: { turn: 3 } },
+      { type: 'turn/end', seq: 6, time: 3500, data: { turn: 3, reason: { kind: 'error', error: { message: 'boom' } } } },
+    ]);
+    const value = await digest({ session_id: 'target-main', max_turns: 2 }) as { turns: Array<{ turn: number; outcome: string }>; turnsTotal: number; turnsOmitted: number };
+    expect(value.turns.map(turn => [turn.turn, turn.outcome])).toEqual([[2, 'aborted'], [3, 'error']]);
+    expect(value.turnsTotal).toBe(3);
+    expect(value.turnsOmitted).toBe(1);
+  });
 });

@@ -157,13 +157,17 @@ function exactChanges(previous: string, changes: readonly BoardChange[], text: s
 export function describeChange(previous: string, next: string): string {
   try {
     const difference = diffWorkflow(parseWorkflow(previous), parseWorkflow(next));
-    const counts = { added: 0, removed: 0, changed: 0 };
-    for (const stage of difference.stages) counts[stage.change] += 1;
     const parts: string[] = [];
-    const stages = (count: number, verb: string) => { if (count > 0) parts.push(verb + ' ' + count + ' stage' + (count === 1 ? '' : 's')); };
-    stages(counts.added, 'added');
-    stages(counts.removed, 'removed');
-    stages(counts.changed, 'changed');
+    const stages = (change: 'added' | 'removed' | 'changed', verb: string) => {
+      const names = difference.stages.filter(stage => stage.change === change).map(stage => stage.stage);
+      if (names.length === 0) return;
+      const shown = names.slice(0, 5);
+      const rest = names.length - shown.length;
+      parts.push(verb + ' ' + names.length + ' stage' + (names.length === 1 ? '' : 's') + ': ' + shown.join(', ') + (rest > 0 ? ' (+' + rest + ' more)' : ''));
+    };
+    stages('added', 'added');
+    stages('removed', 'removed');
+    stages('changed', 'changed');
     const layout = difference.stages.some(stage => stage.fields?.some(field => field.field === 'position' || field.field === 'size')) || difference.connections.length > 0;
     const decision = difference.stages.filter(stage => stage.fields?.some(field => field.field.startsWith('decision')));
     if (decision.length > 0) {

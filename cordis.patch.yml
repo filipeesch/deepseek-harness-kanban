@@ -241,6 +241,7 @@
                 - get_cards
                 - get_card
                 - read_conversation
+                - get_conversation_digest
                 - create_card
                 - edit_card
                 - delete_card
@@ -265,6 +266,7 @@
                 - create_team_file
                 - edit_team_file
                 - delete_team_file
+                - move_team_file
                 - write_plan
                 - patch_plan
     - id: preset-kanban-project-manager
@@ -332,6 +334,7 @@
                 - get_cards
                 - get_card
                 - read_conversation
+                - get_conversation_digest
                 - list_notes
                 - create_note
                 - update_note

@@ -62,10 +62,31 @@ describe('revision log', () => {
   });
 
   it('describes what a revision changed', () => {
-    expect(describeChange(BASE, EDITED)).toBe('changed 1 stage');
-    expect(describeChange(BASE, BASE.replace('allowed_transitions: [done]', 'allowed_transitions: []'))).toBe('changed 1 stage');
+    expect(describeChange(BASE, EDITED)).toBe('changed 1 stage: todo');
+    expect(describeChange(BASE, BASE.replace('allowed_transitions: [done]', 'allowed_transitions: []'))).toBe('changed 1 stage: todo');
     expect(describeChange(BASE, BASE.replace('initial_column: todo', 'initial_column: done'))).toBe('workflow settings changed');
-    expect(describeChange(BASE, BASE.replace('label: Todo', 'label: Todo\n    position: {x: 1, y: 2}'))).toBe('changed 1 stage, layout changed');
+    expect(describeChange(BASE, BASE.replace('label: Todo', 'label: Todo\n    position: {x: 1, y: 2}'))).toBe('changed 1 stage: todo, layout changed');
+  });
+
+  it('names changed stages in workflow order and counts the rest', () => {
+    const many = 'name: Flow\ninitial_column: a\ncolumns:\n' + ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map(id => '  - id: ' + id + '\n    label: ' + id.toUpperCase() + '\n').join('');
+    const changedSeven = many.replace('label: A', 'label: A1').replace('label: B', 'label: B1').replace('label: C', 'label: C1').replace('label: D', 'label: D1').replace('label: E', 'label: E1').replace('label: F', 'label: F1').replace('label: G', 'label: G1');
+    expect(describeChange(many, changedSeven)).toBe('changed 7 stages: a, b, c, d, e (+2 more)');
+    const two = many.replace('label: B', 'label: B1').replace('label: F', 'label: F1');
+    expect(describeChange(many, two)).toBe('changed 2 stages: b, f');
+    const addedRemoved = many + '  - id: extra\n    label: Extra\n';
+    expect(describeChange(addedRemoved, two + '  - id: extra\n    label: Extra\n')).toBe('changed 2 stages: b, f');
+    // An unchanged-semantics write keeps its existing wording.
+    expect(describeChange(BASE, '# note\n' + BASE)).toBe('The authored text changed without a semantic difference.');
+  });
+
+  it('keeps a stored legacy revision summary unchanged when the log is read', () => {
+    const current = logWith(BASE, EDITED);
+    const encoded = encodeRevisionLog(current);
+    const legacy = { ...encoded, commits: encoded.commits.map(commit => ({ ...commit, summary: 'changed 1 stage' })) };
+    const decoded = decodeRevisionLog(legacy)!;
+    expect(decoded.commits[0]!.summary).toBe('changed 1 stage');
+    expect(encoded.commits[0]!.summary).toBe('changed 1 stage: todo');
   });
 
   it('retains metadata-only revisions, including legacy absence and exact bytes', () => {

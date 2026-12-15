@@ -10,8 +10,11 @@ function teamFiles(app: KanbanApp): TeamFiles {
   return app.teamFiles;
 }
 
+const deletePaths = { type: 'array' as const, description: 'Up to 100 paths relative to the Hub team files directory, each moved into the trash; never both path and paths.', items: { type: 'string' as const } };
+
 const integer = (description: string) => ({ type: 'integer' as const, description });
 const pathArgument = text('Path relative to the Hub team files directory, using "/" separators.', true);
+const optionalPathArgument = text('Path relative to the Hub team files directory, using "/" separators.');
 
 /**
  * The team file surface. Reads are concurrency-safe; the three writes are the
@@ -74,13 +77,38 @@ export function teamFileTools(app: KanbanApp): ToolDefinition[] {
       const { hubId } = resolveHub(app, args as ToolArgs, exec);
       return teamFiles(app).edit(hubId, { path: args.path, edits: args.edits });
     }),
-    normal('delete_team_file', 'Delete a text file from the Hub team files only when the user explicitly requests the deletion. The file moves into the trash rather than disappearing, and the call requires confirmed: true.', {
+    normal('delete_team_file', 'Delete one or several text files from the Hub team files only when the user explicitly requests the deletion. Each file moves into the trash rather than disappearing, and the call requires confirmed: true. Name one path or up to 100 paths, never both; for several paths every path is validated before the first move, a repeated path is refused, and a failure reports the files already moved without claiming they were restored.', {
       hub_id: text('Hub ID. Optional in a task conversation.'),
-      path: pathArgument,
+      path: optionalPathArgument,
+      paths: deletePaths,
       confirmed: { type: 'boolean' as const, description: 'Confirmation of the deletion; the call is refused without it.', required: true as const },
     }, async (args, exec) => {
       const { hubId } = resolveHub(app, args as ToolArgs, exec);
+      if (args.path !== undefined && args.paths !== undefined) {
+        throw new KanbanError('INVALID_INPUT', 'Deleting names either path or paths, never both.');
+      }
+      if (args.paths !== undefined) return teamFiles(app).remove(hubId, { paths: args.paths, confirmed: args.confirmed });
+      if (args.path === undefined) throw new KanbanError('INVALID_INPUT', 'Name a path, or paths for several files.');
       return teamFiles(app).remove(hubId, { path: args.path, confirmed: args.confirmed });
+    }),
+    normal('move_team_file', 'Move one or several Hub team files only when the user explicitly requests the change. Each move names a source and a destination; up to 100 are applied in order under one serialization, the whole batch is validated before the first change (every source exists, every destination is free, no path repeats, the trash is refused, and a non-trash move applies creation\'s reserved skills containment to both ends), and a destination that exists is never replaced. A destination already present at the start of the batch is refused even when an earlier move in the same batch would vacate it. A failure undoes the moves already applied in reverse order; that undo is best effort and the result names what could not be restored.', {
+      hub_id: text('Hub ID. Optional in a task conversation.'),
+      moves: {
+        type: 'array' as const,
+        required: true as const,
+        description: 'Ordered moves; each names a source and a destination relative to the Hub team files directory, up to 100.',
+        items: {
+          type: 'object' as const,
+          additionalProperties: false,
+          properties: {
+            from: text('Existing source path relative to the team files directory, using "/" separators.', true),
+            to: text('Destination path relative to the team files directory, using "/" separators; it must not exist.', true),
+          },
+        },
+      },
+    }, async (args, exec) => {
+      const { hubId } = resolveHub(app, args as ToolArgs, exec);
+      return teamFiles(app).move(hubId, { moves: args.moves });
     }),
   ];
 }

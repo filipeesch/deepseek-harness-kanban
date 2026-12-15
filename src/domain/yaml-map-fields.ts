@@ -23,20 +23,47 @@ export function authoredScalar(value: string): string {
   return "'" + value.replace(/'/g, "''") + "'";
 }
 
+/** Characters a literal block cannot carry without changing the value. */
+const BLOCK_UNSAFE = /[\u0000-\u0008\u000b-\u001f\u007f\u0085\u2028\u2029]/;
+
+/** The block scalar for one multiline value, or undefined when it must stay quoted. */
+function literalBlock(value: string, indent: string): string | undefined {
+  // YAML's clip chomping keeps only one trailing newline. Quote values with
+  // two or more trailing line breaks so the value round-trips exactly.
+  if (value.endsWith('\n\n')) return undefined;
+  if (BLOCK_UNSAFE.test(value) || value.includes('\t')) return undefined;
+  const lines = value.split('\n');
+  const trailingNewline = value.endsWith('\n');
+  const body = trailingNewline ? lines.slice(0, -1) : lines;
+  if (body.some(line => line.length > 0 && /^ +$/.test(line))) return undefined;
+  const firstNonblank = body.find(line => line.length > 0);
+  const indented = firstNonblank !== undefined && firstNonblank.startsWith(' ');
+  const header = '|' + (indented ? '2' : '') + (trailingNewline ? '' : '-');
+  return header + '\n' + body.map(line => indent + '  ' + line).join('\n');
+}
+
+/** True when the composed field parses back to exactly the supplied value. */
+function fieldRoundTrips(key: string, block: string, indent: string, value: string): boolean {
+  try {
+    const candidate = indent.length === 0
+      ? key + ': ' + block
+      : 'field:\n' + indent + key + ': ' + block;
+    const document = parseDocument(candidate, { prettyErrors: false, version: '1.2' });
+    if (document.errors.length > 0) return false;
+    return (indent.length === 0 ? document.get(key) : document.getIn(['field', key])) === value;
+  } catch {
+    return false;
+  }
+}
+
 /** Render one authored text field, using a block scalar when the value spans lines. */
 export function textField(key: string, value: string, indent: string, flow: boolean): string {
   // A flow mapping cannot hold a block scalar, so a multiline value is quoted there.
   if (flow) return key + ': ' + authoredScalar(value);
   if (!value.includes('\n')) return key + ': ' + authoredScalar(value);
-  // YAML's clip chomping keeps only one trailing newline. Quote values with
-  // multiple trailing newlines so an authored description round-trips exactly.
-  if (value.endsWith('\n\n')) return key + ': ' + JSON.stringify(value);
-  const lines = value.split('\n');
-  const trailingNewline = value.endsWith('\n');
-  const body = trailingNewline ? lines.slice(0, -1) : lines;
-  const blockSafe = body.every(line => !line.startsWith(' ') && !line.endsWith(' ') && !line.includes(String.fromCharCode(9)) && !/[\u0000-\u0008\u000b-\u001f]/.test(line));
-  if (!blockSafe) return key + ': ' + JSON.stringify(value);
-  return key + ': ' + (trailingNewline ? '|' : '|-') + '\n' + body.map(line => indent + '  ' + line).join('\n');
+  const block = literalBlock(value, indent);
+  if (block !== undefined && fieldRoundTrips(key, block, indent, value)) return key + ': ' + block;
+  return key + ': ' + JSON.stringify(value);
 }
 
 /**

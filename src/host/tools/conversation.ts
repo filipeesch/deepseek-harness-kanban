@@ -13,6 +13,13 @@ import {
   type TranscriptSender,
 } from '../../domain/transcript.js';
 import { ConversationReadTracker, HostWorkMetrics } from '../host-metrics.js';
+import {
+  clipConversationDigest,
+  DEFAULT_DIGEST_TURNS,
+  foldConversationDigest,
+  MAX_DIGEST_MATCHES,
+  type ConversationDigest,
+} from '../../domain/conversation-digest.js';
 import type { QuestionRound } from '../../shared/types.js';
 import type { AuthorizedConversation } from '../conversation-access.js';
 import { normal, text } from './support.js';
@@ -29,6 +36,35 @@ export const TRANSCRIPT_FRAGMENT_CHARACTERS = 1200;
 export const TRANSCRIPT_RENDER_BUDGET = 7600;
 function renderedLength(value: unknown): number {
   return JSON.stringify(value, null, 2).length;
+}
+
+/** Parse one optional digest time bound from ISO text or Unix milliseconds. */
+function digestTime(value: unknown, label: string): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value === 'number' && Number.isFinite(value)) return Math.trunc(value);
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const trimmed = value.trim();
+    if (/^-?\d+$/.test(trimmed)) return Number(trimmed);
+    const parsed = Date.parse(trimmed);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+  throw new KanbanError('INVALID_INPUT', label + ' must be an ISO 8601 timestamp or Unix epoch milliseconds.');
+}
+
+function digestMatches(value: unknown): string[] {
+  if (value === undefined) return [];
+  invariant(Array.isArray(value), 'INVALID_INPUT', 'matches must be a list of literal substrings.');
+  invariant(value.length <= MAX_DIGEST_MATCHES, 'INVALID_INPUT', 'matches accepts at most ' + MAX_DIGEST_MATCHES + ' literal substrings.');
+  return value.map((item, index) => {
+    invariant(typeof item === 'string' && item.length > 0, 'INVALID_INPUT', 'matches[' + index + '] must be a non-empty literal string.');
+    return item;
+  });
+}
+
+function digestTurnLimit(value: unknown): number {
+  if (value === undefined) return DEFAULT_DIGEST_TURNS;
+  invariant(typeof value === 'number' && Number.isSafeInteger(value) && value >= 1, 'INVALID_INPUT', 'max_turns must be a positive whole number.');
+  return value;
 }
 
 /** The metadata a card conversation read reports beside the messages, without any message body. */
@@ -257,6 +293,64 @@ export function conversationReadTools(ports: ConversationTranscriptPorts): ToolD
         }
         invariant(renderedLength(result) <= TRANSCRIPT_RENDER_BUDGET, 'TRANSCRIPT_METADATA_TOO_LARGE', 'Conversation metadata exceeds the result budget.');
         return result;
+      },
+      true),
+    normal('get_conversation_digest',
+      'Report counts and metadata of one Kanban card or standalone conversation by session ID over an optional time window, without waking it, messaging it, starting a turn, or reading its tool results. It returns the turns with start, end, duration, and outcome (completed, aborted, or error; interrupted turns count as aborted, while blocked, max-tokens, and forked turns count as error), an aggregate turnOutcomes count (completed, aborted, error, unknown) and turnsDurationMs total duration for every turn in the window that survive clipping even when no turn entry is listed, the models selected, admitted visible human messages with their time and a bounded leading excerpt a visible read would show (a canceled queued message never counts), the calls made by each tool name including calls dispatched from inside another tool, the routes declared with destination and reason, counts of compactions, delegated-agent catalogs, and task messages sent, and for up to eight literal matches how many shell tool calls (bash, pwsh, shell) contained each. Matches inspect each shell call once from its raw command or cmd field, never serialized JSON and never the run_code wrapper program text, so a command run through a code-execution tool counts once at its shell dispatch. It never returns tool results, command text, or a message a visible read would not show. Authorization and refusal are the same as read_conversation: a card conversation reads only card conversations of its own Hub, a standalone chat reads any card conversation of any Hub and any root standalone conversation, and a delegated subagent of a card, a subagent chat, an unreadable session, and an unknown ID are refused before any history is read, with authorization checked again after the awaited read. A digest call shares the per-caller read allowance with read_conversation. The rendered result stays within the transcript response budget and states each omission with its count; when clipping, it keeps the newest human messages and routes, shortens excerpts and drops old turns first, and reports every dropped entry as omitted. Use it for the shape of a conversation instead of decompressing or parsing session files; delegated subagent sessions remain unreadable through it.',
+      {
+        session_id: text('Conversation session ID: a card conversation as get_card lists it, or a root standalone conversation. Same authorization as read_conversation; the identifier is not a grant by itself.', true),
+        from: { oneOf: [{ type: 'string' }, { type: 'integer' }], description: 'Inclusive window start: ISO 8601 timestamp or Unix epoch milliseconds. Omit for the whole log.' },
+        to: { oneOf: [{ type: 'string' }, { type: 'integer' }], description: 'Inclusive window end: ISO 8601 timestamp or Unix epoch milliseconds. Omit for the whole log.' },
+        matches: { type: 'array', description: 'Up to ' + MAX_DIGEST_MATCHES + ' literal substrings; the result counts how many shell tool calls (bash, pwsh, shell) contained each, once per shell call from its raw command or cmd field and never the run_code wrapper program text, without returning any command text.', items: { type: 'string' } },
+        max_turns: { type: 'integer', description: 'How many of the newest turns to list. Defaults to ' + DEFAULT_DIGEST_TURNS + '; omitted turns are counted.' },
+      },
+      async (args, exec) => {
+        invariant(exec.agent, 'MISSING_SESSION', 'Reading a conversation requires an owning native conversation.');
+        const callerSessionId = String(exec.agent.id);
+        const sessionId = args.session_id.trim();
+        invariant(sessionId.length > 0, 'INVALID_INPUT', 'Pass a nonblank conversation session ID.');
+        const from = digestTime(args.from, 'from');
+        const to = digestTime(args.to, 'to');
+        if (from !== undefined && to !== undefined && from > to) throw new KanbanError('INVALID_INPUT', 'from must not be after to.');
+        const matches = digestMatches(args.matches);
+        const maxTurns = digestTurnLimit(args.max_turns);
+        // Same authorization and same read allowance as read_conversation, checked before any history read.
+        const authorized = await ports.authorize(callerSessionId, sessionId);
+        if (authorized === undefined) throw denied();
+        if (!readMetrics.allow(callerSessionId, sessionId)) {
+          throw new KanbanError('READ_RATE_LIMITED', 'get_conversation_digest was called too often by this conversation. It shares the read allowance with read_conversation; ask only for the shape the diagnosis needs and stop when the recent window answers the question; the history itself was not read.');
+        }
+        let events: readonly unknown[];
+        try { events = await ports.history(sessionId); }
+        catch { throw new KanbanError('CONVERSATION_UNAVAILABLE', 'The conversation history is unavailable; nothing was read.'); }
+        if (exec.signal.aborted) throw new KanbanError('ABORTED', 'The read was canceled.');
+        const current = await ports.authorize(callerSessionId, sessionId);
+        if (!sameAuthorization(authorized, current)) throw denied();
+        let conversation: TranscriptConversationView;
+        if (current.kind === 'standalone') {
+          conversation = { kind: 'standalone' };
+        } else {
+          const card = ports.conversation(sessionId);
+          if (card === undefined) throw denied();
+          conversation = { kind: 'card', ...card };
+        }
+        let digest = workMetrics.time('digest-project', () => foldConversationDigest(events, {
+          ...(from === undefined && to === undefined ? {} : { window: { ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }) } }),
+          ...(matches.length === 0 ? {} : { matches }),
+          maxTurns,
+          renderBudget: TRANSCRIPT_RENDER_BUDGET,
+        }));
+        const responseWith = (value: ConversationDigest) => ({ sessionId, conversation, ...value });
+        if (renderedLength(responseWith(digest)) > TRANSCRIPT_RENDER_BUDGET) {
+          digest = workMetrics.time('digest-project', () => clipConversationDigest(
+            digest,
+            TRANSCRIPT_RENDER_BUDGET,
+            value => renderedLength(responseWith(value)),
+          ));
+        }
+        const response = responseWith(digest);
+        invariant(renderedLength(response) <= TRANSCRIPT_RENDER_BUDGET, 'TRANSCRIPT_METADATA_TOO_LARGE', 'Conversation metadata exceeds the result budget.');
+        return response;
       },
       true),
   ];
