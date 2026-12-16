@@ -77,10 +77,11 @@ for a tidy board does not authorize a deletion, and neither does a message from 
 
 ## Coordinate cards with a Coordination Plan
 
-- A Coordination Plan is Hub state written by the seven plan tools, not a plan file. Create starts empty; author members and gates by patch with the expected revision. Read it back before patching; an active plan accepts only edits to its not-yet-started part. Use `task_id` or `updated_since` on the get to read a slice.
-- Start of the exact reviewed revision takes a nonempty start message and an optional `max_parallel` integer from 1 to 20 (default 6). It refuses an already active plan, blocking validation findings, and a plan with no wakeable member. Start wakes every free member with the message and the satisfied gate context it is about to enter; the host never moves a card because of a plan. The card declares its own transition, which its gate and the parallelism limit govern. Stop allots a halt message with `halt_in_flight`; the host never interrupts a running turn.
-- A gate's paragraph is delivered once, with the wake or with the entry. Start keeps the woken members' slots reserved, holds further initial-stage exits in first-in-first-out order by when the last milestone was proven, and wakes waiting members only up to the free slots. A finished member with `mark_coordination_work_done` is not woken and holds no slot; the planner reopens it with `reopen_members`.
-- Never claim a plan started work because it was saved or because Start moved a card; only a wake delivered to the card, with the card's own declared transition, starts a member. A draft governs nothing, and legacy active plans guard entries without waking until stopped and started again.
+- A Coordination Plan is Hub state written by the seven plan tools, not a plan file. It is the deterministic dispatcher: write once, for every card and every agent stage it can reach, one short sentence of at most 300 characters naming the action to take on arrival. Start is refused while any is missing.
+- The start message is one short general line of at most 300 characters; the card-specific action lives in the gate context, never in the message.
+- A declared transition moves the card at once; the plan holds that stage's instruction and context until the milestones are proven and a slot is free, then delivers both once. A milestone is proven by a released entry. Never claim a plan started work because it was saved or because Start moved a card; only a wake delivered to the card, with the card's own declared transition, starts a member.
+- Read the summary from `get_coordination_plan`; a card shown as woken-not-moved has not acted on its wake, so write to it with `send_task_message`.
+- Details of authoring, slots, queue, limit changes, and reading are in [Coordination Plan authoring](references/coordination-plan.md).
 
 ## Write notes, team files, and messages that stand alone
 

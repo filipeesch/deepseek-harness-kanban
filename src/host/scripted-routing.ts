@@ -4,7 +4,7 @@ import { resolveStageTarget } from '../domain/stage-identity.js';
 import { bindHandoffParameterValues, declaredParameterNames } from '../domain/scripted-parameters.js';
 import { entryInstruction } from '../domain/stage-entry.js';
 import { placeTask } from '../domain/hub-operations.js';
-import { commitCoordinationRelease, currentStageIdentity, evaluateCoordinationEntry } from '../domain/coordination-plan.js';
+import { commitCoordinationRelease, currentStageIdentity, evaluateCoordinationEntry, withholdEntryFact } from '../domain/coordination-plan.js';
 import type { ScriptedHold } from '../shared/scripted.js';
 import type { PendingUserWork, PendingUserWorkKind, Task } from '../shared/types.js';
 import type { StageEntryOrigin } from '../shared/task-history.js';
@@ -21,6 +21,8 @@ export interface ScriptedRoutingPorts {
   /** Report one accepted placement, so the host can release or discard its held messages. */
   placed?(taskId: string, columnId: string): void;
   now?(): string;
+  /** Whether a card waits for the person, from facts already resolved; absent counts a card as working. */
+  ownerWaiting?(taskId: string): boolean;
 }
 function sameContext(left: LocatedTask, right: LocatedTask): boolean {
   return left.project.projectPath === right.project.projectPath && left.task.effectiveCwd === right.task.effectiveCwd
@@ -119,8 +121,7 @@ export function createScriptedRouter(ports: ScriptedRoutingPorts): (request: Sup
       if (!destination || destination.id === task.columnId) return { status: 'failed', error: { code: 'SCRIPTED_TARGET_REMOVED', message: 'The captured destination no longer exists as the same stage. Repair the workflow and retry delivery explicitly.' } } as const;
       // The saved result is an authorized entry: a matching plan gate is enforced
       // before placement and keeps the result where it is until the milestone lands.
-      const coordination = evaluateCoordinationEntry(hub, board, taskId, destination.id);
-      if (coordination.kind === 'hold') return { status: 'held', hold: { code: 'coordination-gate', at: now(), coordination: coordination.hold } } as const;
+      const coordination = evaluateCoordinationEntry(hub, board, taskId, destination.id, ports.ownerWaiting === undefined ? {} : { nativeBusy: ports.ownerWaiting });
       const fromColumnId = task.columnId;
       const instruction = entryInstruction(destination);
       const declared = destination.scripted === undefined ? [] : declaredParameterNames(destination.scripted.params);
@@ -144,6 +145,12 @@ export function createScriptedRouter(ports: ScriptedRoutingPorts): (request: Sup
         }
       }
       placeTask(hub, taskId, destination.id, 'start', Date.parse(at), { at, origin, ...(Object.keys(bound.values).length === 0 ? {} : { parameters: bound.values }) });
+      // A held entry places the card and waits there: the handoff and the destination script
+      // are delivered by the release, so a saved result never stays stranded at the source.
+      if (coordination.kind === 'hold' && task.stageEntry !== undefined) {
+        withholdEntryFact(hub, task.stageEntry.id);
+        task.heldEntry = { entryId: task.stageEntry.id, columnId: destination.id, hold: { ...coordination.hold, at }, mode: 'move', since: at, fromColumnId };
+      }
       // Bind the committed release to the destination entry the placement established,
       // so the handoff admission and any startup reconciliation find this exact entry.
       if (releaseRecord !== undefined && hub.tasks.find(value => value.id === taskId)?.stageEntry !== undefined) releaseRecord.entryId = hub.tasks.find(value => value.id === taskId)!.stageEntry!.id;
@@ -151,6 +158,7 @@ export function createScriptedRouter(ports: ScriptedRoutingPorts): (request: Sup
       // The result receipt and destination entry/handoff share this one task transaction.
       // The handoff keeps every sent value for context and history; only declared
       // names were written to the entry above.
+      // The handoff text is kept on the held entry and surfaced only once the entry is released.
       task.scriptedHandoff = { id: result.deliveryId ?? result.id, entryId: task.stageEntry!.id,
         executionId: control.executionId, fromColumnId, columnId: destination.id, exit: result.exit, message: result.message, at,
         ...(result.params === undefined ? {} : { params: result.params }),

@@ -12,6 +12,10 @@ export interface CoordinationFinding {
   readonly code: string;
   readonly message: string;
   readonly gateId?: string;
+  /** The member the finding is about, when it names one. */
+  readonly taskId?: string;
+  /** The stage the finding is about, when it names one. */
+  readonly columnId?: string;
 }
 
 /** One wake-eligibility report for one member. */

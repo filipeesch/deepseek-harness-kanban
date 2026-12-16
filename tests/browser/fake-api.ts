@@ -204,8 +204,12 @@ export function coordinationWakeScenario(): CoordinationFixture {
   const revision = 4;
   const gates: CoordinationGate[] = [
     { id: 'gate-waiting', taskId: 'wake-waiting', stage: coordinationStage('propose'), prerequisites: [], unlockContext: 'Waiting member will enter propose after a slot is free.' },
+    // The held card waits for a milestone that its provider has not reached yet.
+    { id: 'gate-held', taskId: 'wake-held-milestone', stage: coordinationStage('apply'), prerequisites: [coordinationPrerequisite('wake-prerequisite', 'wake-woken', 'propose')], unlockContext: 'Apply once the woken member has entered propose.' },
   ];
-  const members = ['wake-woken', 'wake-working', 'wake-waiting', 'wake-finished'];
+  // Two cards already sit in their destination while the plan holds their entry: one waits for a
+  // milestone, one for a free slot. Neither counts a slot, and neither is a woken card.
+  const members = ['wake-woken', 'wake-working', 'wake-waiting', 'wake-finished', 'wake-held-milestone', 'wake-held-slot'];
   const gatesCopy = (): CoordinationGate[] => structuredClone(gates);
   const plan: CoordinationPlan = {
     id: planId,
@@ -243,6 +247,8 @@ export function coordinationWakeScenario(): CoordinationFixture {
       task('wake-working', 'Working member', 'propose', 62),
       task('wake-waiting', 'Waiting member', 'explore', 63),
       task('wake-finished', 'Finished member', 'explore', 64),
+      heldTask('wake-held-milestone', 'Held on a milestone', 'apply', 65, { planId, gateId: 'gate-held', planRevision: revision, planState: 'active', missing: [{ prerequisiteId: 'wake-prerequisite', taskId: 'wake-woken', stageIdentity: COORDINATION_STAGE_IDENTITIES.propose }], at: COORDINATION_AT }),
+      heldTask('wake-held-slot', 'Held for a slot', 'apply', 66, { planId, planRevision: revision, planState: 'active', missing: [], reason: 'waiting-for-slot', at: COORDINATION_AT }),
     ],
     plans: [plan],
     releases: [],
@@ -339,6 +345,14 @@ export function coordinationCrossBoardScenario(): CoordinationFixture {
 }
 
 const now = '2026-10-21T00:00:00Z';
+
+/** A card already placed in its destination, with the plan holding the entry it is owed there. */
+function heldTask(id: string, title: string, columnId: string, position: number, hold: NonNullable<HubTask['heldEntry']>['hold']): HubTask {
+  const value = task(id, title, columnId, position);
+  value.stageEntry = { id: 'entry-' + id, columnId, stageIdentity: columnId, enteredAt: COORDINATION_AT };
+  value.heldEntry = { entryId: 'entry-' + id, columnId, hold, mode: 'move', since: COORDINATION_AT };
+  return value;
+}
 
 function task(id: string, title: string, columnId: string, position: number): HubTask {
   return { id, boardId: 'board', projectId: 'p', title, description: 'Harness task', columnId, position, sessionIds: ['s-' + id], closedSessionIds: [], effectiveCwd: '/repo', worktree: null, operation: null, createdAt: '', updatedAt: '' };

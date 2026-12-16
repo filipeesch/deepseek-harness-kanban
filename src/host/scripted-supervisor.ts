@@ -163,6 +163,9 @@ export class ScriptedSupervisor {
     // plan releases it; activation, trust, and parameters stay exactly as authored.
     const deferred = read?.task.deferredFirstStart;
     if (deferred !== undefined && deferred.status === 'held' && read?.task.columnId === deferred.columnId) { this.clearRecheck(taskId); return; }
+    // An entry a plan holds in its destination runs no script until the plan releases it.
+    const heldEntry = read?.task.heldEntry;
+    if (heldEntry !== undefined && read?.task.columnId === heldEntry.columnId) { this.clearRecheck(taskId); return; }
     if (!control || !current(read, control) || ['stopped', 'failed'].includes(control.phase) || control.result?.deliveryStatus === 'accepted' || control.result?.deliveryStatus === 'failed') { this.clearRecheck(taskId); return; }
     // An owner keeps its own detached task references for the length of the run.
     const detached = view === undefined ? read as LocatedTask : this.ports.locate(taskId);
@@ -270,6 +273,7 @@ export class ScriptedSupervisor {
       if (!definition || !column) throw new KanbanError('SCRIPTED_CONFIGURATION_REQUIRED', 'Configure a script or change stages before pressing Play.');
       const held = task.deferredFirstStart;
       if (held?.status === 'held' && held.columnId === task.columnId) throw new KanbanError('COORDINATION_HELD', 'A Coordination Plan retains this first execution. Start the reviewed plan before running it.');
+      if (task.heldEntry !== undefined && task.heldEntry.columnId === task.columnId) throw new KanbanError('COORDINATION_HELD', 'A Coordination Plan holds this entry. It runs when its milestones are proven and a slot is free.');
       const superseded = task.scripted;
       if (superseded && !superseded.result && !['stopped', 'failed'].includes(superseded.phase)) recordScriptedExecution(task, { at: this.now(), executionId: superseded.executionId, columnId: task.columnId, outcome: 'stopped', ...historyParameters(superseded) });
       task.scripted = { entryId, executionId: this.id(), stageIdentity: task.stageEntry.stageIdentity, definition: structuredClone(definition), targets: captureStageTargets(located.board, column, this.id), ...(superseded?.parameters === undefined ? {} : { parameters: { ...superseded.parameters } }), phase: 'capture-pending', startedAt: this.now(), attempt: 0, restartCount: 0 };

@@ -6,6 +6,7 @@ import { HubRepository } from '../../src/host/hub-repository.js';
 import type { TaskMessageDeliveryPort } from '../../src/shared/ports.js';
 import type { TaskMessageDelivery } from '../../src/shared/task-message.js';
 import { fixture, planWith, startPlan, taskWithConversation } from './helpers.js';
+import { fillMissingContext } from '../support/coordination-context.js';
 
 const SLOT_FLOW = [
   'name: Slot flow',
@@ -80,7 +81,19 @@ async function setup(configure?: (delivery: FakeDelivery) => void) {
   sessions = f.sessions;
   active.push(f);
   await f.store.setWorkflow(FLOW);
-  return { ...f, delivery, plans: new CoordinationPlans(f.app.hubs, { nativeBusy: taskId => f.app.pendingUserBusy(taskId) }) };
+  const real = new CoordinationPlans(f.app.hubs, { nativeBusy: taskId => f.app.pendingUserBusy(taskId) });
+  // Tests in this file are about wake and slots, not the context rule: when Start refuses
+  // for missing context, complete it as an unconditional gate and start again. The
+  // refusal itself is covered in the domain and tool tests.
+  const plans = Object.create(real) as CoordinationPlans;
+  plans.start = async (planId, input) => {
+    try { return await real.start(planId, input); } catch (error) {
+      if (!(error instanceof Error) || !error.message.includes('has no gate context for the stage')) throw error;
+      await f.store.transact(draft => { fillMissingContext(draft, planId); });
+      return real.start(planId, { ...input, expectedRevision: f.store.coordinationPlan(planId)!.plan.revision });
+    }
+  };
+  return { ...f, delivery, plans };
 }
 
 
@@ -166,13 +179,19 @@ describe('coordination wake delivery on the host', () => {
       const reopenedHub = reopened.hubs.requireHub(reopened.hubs.defaultHubId());
       const stored = reopenedHub.coordination!.plans.find(value => value.id === plan.id)!;
       expect(stored.delivered?.[member.id]?.[gateId]).toBe('wake');
+      // The member was woken once: the second Start wakes only a member that was never woken.
+      const newcomer = await taskWithConversation(reopened, { projectId: f.project.id, title: 'Newcomer', description: '' });
+      await reopened.hubs.defaultHub().patchCoordinationPlan(plan.id, { expectedRevision: stored.revision, addMembers: [newcomer.id] });
+      await reopened.hubs.defaultHub().transact(draft => { fillMissingContext(draft, plan.id); });
       const reopenedPlans = new CoordinationPlans(reopened.hubs, { nativeBusy: taskId => reopened.pendingUserBusy(taskId) });
-      await reopenedPlans.start(plan.id, { expectedRevision: stored.revision, message: 'Second start.', maxParallel: 2 });
+      const reviewed = reopened.hubs.requireHub(reopened.hubs.defaultHubId()).coordination!.plans.find(value => value.id === plan.id)!;
+      await reopenedPlans.start(plan.id, { expectedRevision: reviewed.revision, message: 'Second start.', maxParallel: 2 });
       await expect.poll(() => f.delivery.sent.length).toBe(2);
       expect(f.delivery.sent[1]!.delivery.text).toContain('Second start.');
-      expect(f.delivery.sent[1]!.delivery.text).not.toContain('Read this shared context once.');
+      expect(f.delivery.sent.filter(entry => entry.delivery.text.includes('Read this shared context once.'))).toHaveLength(1);
       const afterSecond = reopened.hubs.requireHub(reopened.hubs.defaultHubId()).coordination!.plans.find(value => value.id === plan.id)!;
-      expect(afterSecond.lastActive?.wakes?.[0]?.gateIdsDelivered).toEqual([]);
+      expect(afterSecond.lastActive?.wakes?.some(wake => wake.taskId === member.id)).toBe(false);
+      expect(afterSecond.lastActive?.wakes?.some(wake => wake.taskId === newcomer.id)).toBe(true);
 
       const sessionId = reopenedHub.tasks.find(task => task.id === member.id)!.sessionIds[0]!;
       await reopened.command({ type: 'task.autoMode', taskId: member.id, enabled: true });
@@ -221,7 +240,7 @@ describe('coordination wake delivery on the host', () => {
     expect(stored.delivered?.[member.id]?.[gateId]).toBe('wake');
   });
 
-  it('holds gate-less and later-gated initial exits through the real declared-transition path and releases FIFO', async () => {
+  it('holds unconditional-gate and later-gated initial exits through the real declared-transition path and releases FIFO', async () => {
     const f = await setup();
     await f.store.setWorkflow(SLOT_FLOW);
     const planner = await f.store.createTask({ projectId: f.project.id, title: 'Planner', description: '' });
@@ -240,27 +259,29 @@ describe('coordination wake delivery on the host', () => {
     // Both initial-stage members declare their exit toward apply while the slot is occupied.
     await f.app.command({ type: 'task.autoMode', taskId: gapless.id, enabled: true });
     await endTurn(f.app, f.store.requireTask(gapless.id).sessionIds[0]!, 1);
-    await expect.poll(() => f.store.requireTask(gapless.id).pendingTransition?.coordination?.reason).toBe('waiting-for-slot');
-    expect(f.store.requireTask(gapless.id).columnId).toBe('backlog');
-    expect(f.store.requireTask(gapless.id).pendingTransition?.coordination?.gateId).toBeUndefined();
+    await expect.poll(() => f.store.requireTask(gapless.id).heldEntry?.hold?.reason).toBe('waiting-for-slot');
+    // The card is in its destination; only the entry waits for a slot.
+    expect(f.store.requireTask(gapless.id).columnId).toBe('apply');
+    // Start required a context for the stage this card exits to, so its slot hold names that unconditional gate.
+    expect(f.store.requireTask(gapless.id).heldEntry?.hold?.gateId).toBeDefined();
     await f.app.command({ type: 'task.autoMode', taskId: laterGated.id, enabled: true });
     await endTurn(f.app, f.store.requireTask(laterGated.id).sessionIds[0]!, 1);
-    await expect.poll(() => f.store.requireTask(laterGated.id).pendingTransition?.coordination?.reason).toBe('waiting-for-slot');
-    expect(f.store.requireTask(laterGated.id).columnId).toBe('backlog');
-    expect(f.store.requireTask(laterGated.id).pendingTransition?.coordination?.gateId).toBeUndefined();
+    await expect.poll(() => f.store.requireTask(laterGated.id).heldEntry?.hold?.reason).toBe('waiting-for-slot');
+    expect(f.store.requireTask(laterGated.id).columnId).toBe('apply');
+    expect(f.store.requireTask(laterGated.id).heldEntry?.hold?.gateId).toBeDefined();
     // The held requests are durable Hub state, including across a schema read.
     const hubState = f.store.snapshot();
-    expect(hubState.tasks.find(task => task.id === gapless.id)?.pendingTransition?.coordination).toMatchObject({ reason: 'waiting-for-slot' });
+    expect(hubState.tasks.find(task => task.id === gapless.id)?.heldEntry?.hold).toMatchObject({ reason: 'waiting-for-slot' });
 
-    // Moving an in-progress member from a later stage is never held by the limit, and frees a slot.
+    // The member working in a later stage ends in a terminal stage and frees its slot.
     await f.app.command({ type: 'task.move', taskId: working.id, columnId: 'done' });
     await expect.poll(() => f.store.requireTask(working.id).columnId).toBe('done');
-    await expect.poll(() => f.store.requireTask(gapless.id).columnId).toBe('apply');
-    expect(f.store.requireTask(laterGated.id).columnId).toBe('backlog');
-    await expect.poll(() => f.store.requireTask(laterGated.id).pendingTransition?.coordination?.reason).toBe('waiting-for-slot');
+    // The earlier-queued entry is released first: its marker is gone, the later one still waits.
+    await expect.poll(() => f.store.requireTask(gapless.id).heldEntry).toBeUndefined();
+    expect(f.store.requireTask(laterGated.id).heldEntry?.hold?.reason).toBe('waiting-for-slot');
     // Finishing the released member frees the next slot in queue order.
     await f.plans.finish(gapless.id);
-    await expect.poll(() => f.store.requireTask(laterGated.id).columnId).toBe('apply');
+    await expect.poll(() => f.store.requireTask(laterGated.id).heldEntry).toBeUndefined();
   });
 
   it('holds an initial-stage exit without a slot and releases it when a slot opens', async () => {
@@ -280,10 +301,15 @@ describe('coordination wake delivery on the host', () => {
       const task = draft.tasks.find(value => value.id === queued.id)!;
       task.pendingTransition = { id: 'queued-exit', fromColumnId: 'backlog', columnId: 'apply', mode: 'move', status: 'waiting' };
     });
-    await expect.poll(() => f.store.requireTask(queued.id).pendingTransition?.coordination?.reason).toBe('waiting-for-slot');
-    expect(f.store.requireTask(queued.id).columnId).toBe('backlog');
+    // The card enters its destination at once; the entry is what waits for a slot.
+    await expect.poll(() => f.store.requireTask(queued.id).heldEntry?.hold.reason).toBe('waiting-for-slot');
+    expect(f.store.requireTask(queued.id).columnId).toBe('apply');
+    expect(f.store.requireTask(queued.id).pendingTransition).toBeUndefined();
+    expect(f.delivery.sent.filter(entry => entry.delivery.text.includes('Wait your turn.'))).toHaveLength(0);
     await f.plans.finish(working.id);
-    await expect.poll(() => f.store.requireTask(queued.id).columnId).toBe('apply');
+    // The slot frees: the entry is released, and the marker is gone.
+    await expect.poll(() => f.store.requireTask(queued.id).heldEntry).toBeUndefined();
+    expect(f.store.requireTask(queued.id).columnId).toBe('apply');
   });
 
   it('never wakes a member with a pending question and reports it by validation', async () => {
@@ -341,7 +367,11 @@ describe('coordination wake delivery on the host', () => {
     const reopened = await f.plans.patch(plan.id, { expectedRevision: f.store.coordinationPlan(plan.id)!.plan.revision, reopenMembers: [member.id] });
     expect(reopened.changed.reopenedMembers).toEqual([member.id]);
     await f.plans.start(plan.id, { expectedRevision: reopened.plan.revision, message: 'Wake everyone.', maxParallel: 2 });
-    await expect.poll(() => f.delivery.sent.filter(sent => sent.delivery.text.includes('Wake everyone.')).length).toBe(2);
+    // The reopened member is woken like one never woken; the one already woken keeps its place and gets nothing.
+    await expect.poll(() => f.delivery.sent.filter(sent => sent.delivery.text.includes('Wake everyone.')).length).toBe(1);
+    const second = f.delivery.sent.find(sent => sent.delivery.text.includes('Wake everyone.'))!;
+    expect(second.sessionId).toBe(f.store.requireTask(member.id).sessionIds[0]);
+    expect(f.delivery.sent.filter(sent => sent.sessionId === f.store.requireTask(working.id).sessionIds[0] && sent.delivery.text.includes('Wake everyone.'))).toHaveLength(0);
   });
 
   it('retries an unconfirmed wake with the same identity and resumes on initialize', async () => {
@@ -377,11 +407,18 @@ describe('coordination wake delivery on the host', () => {
     const stopped = await f.plans.stop(plan.id);
     expect(stopped.halted).toEqual([]);
     expect(f.store.coordinationPlan(plan.id)!.plan.halts).toBeUndefined();
-    // Start a fresh activation and stop it with a halt message.
-    await f.plans.start(plan.id, { expectedRevision: f.store.coordinationPlan(plan.id)!.plan.revision, message: 'Go again.', maxParallel: 1 });
+    // Start a fresh activation: members already woken are not woken again, so a member that was
+    // never woken is added and receives it. Then stop that activation with a halt message.
+    const late = await taskWithConversation(f.app, { projectId: f.project.id, title: 'Late member', description: '' });
+    await f.app.command({ type: 'task.move', taskId: late.id, columnId: 'apply' });
+    await expect.poll(() => f.store.requireTask(late.id).columnId).toBe('apply');
+    const patched = await f.plans.patch(plan.id, { expectedRevision: f.store.coordinationPlan(plan.id)!.plan.revision, addMembers: [late.id] });
+    await f.store.transact(draft => { fillMissingContext(draft, plan.id); });
+    await f.plans.start(plan.id, { expectedRevision: f.store.coordinationPlan(plan.id)!.plan.revision, message: 'Go again.', maxParallel: 2 });
+    void patched;
     await expect.poll(() => f.delivery.sent.length).toBe(2);
     const halted = await f.plans.stop(plan.id, { haltInFlight: true, message: 'Wrap up.' });
-    expect(halted.halted.map(member => member.taskId)).toEqual([working.id]);
+    expect(halted.halted.map(member => member.taskId).sort()).toEqual([working.id, late.id].sort());
     await expect.poll(() => f.delivery.sent.some(sent => sent.delivery.text.includes('Wrap up.'))).toBe(true);
     const haltMessage = f.delivery.sent.find(sent => sent.delivery.text.includes('Wrap up.'))!;
     expect(haltMessage.delivery.requestId).toContain('coordination-halt:' + plan.id + ':');

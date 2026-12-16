@@ -210,6 +210,46 @@ test('only an actually held card carries the neutral marker in the column board'
   await page.screenshot({ path: path.join(OUT, 'coordination-board-holds-light.png') });
 });
 
+for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 }] as const) {
+  test('a held entry shows its marker in the destination column at ' + viewport.width + ' CSS pixels', async ({ page }) => {
+    for (const scheme of ['light', 'dark'] as const) {
+      await page.setViewportSize(viewport);
+      await openScenario(page, 'coordination-wake', scheme);
+      await expect.poll(() => page.locator('body').getAttribute('data-ds-dark-theme')).toBe(scheme === 'dark' ? '' : null);
+      const markers = page.locator('.kb-card-status-line.is-hold');
+      await expect(markers).toHaveCount(2);
+      // The cards already sit in the stage the plan holds, not in the stage they came from.
+      const apply = page.locator('.kb-column[aria-label="Apply column"]');
+      const milestone = apply.locator('.kb-card').filter({ hasText: 'Held on a milestone' });
+      await expect(milestone).toHaveCount(1);
+      await expect(milestone.locator('.kb-card-status-line.is-hold')).toContainText('Held for Apply · Waiting for Woken member to enter');
+      const slot = apply.locator('.kb-card').filter({ hasText: 'Held for a slot' });
+      await expect(slot.locator('.kb-card-status-line.is-hold')).toHaveText('Held for Apply · Waiting for a free slot.');
+      // A working card in the same column carries no marker, and the held cards offer no run action.
+      await expect(apply.locator('.kb-card').filter({ hasText: 'Working member' }).locator('.kb-card-status-line.is-hold')).toHaveCount(0);
+      await expect(milestone.getByRole('button', { name: /^Run .* instruction$/ })).toHaveCount(0);
+      await expect(slot.getByRole('button', { name: /^Run .* instruction$/ })).toHaveCount(0);
+      // The reason is text, readable in both themes, and the page does not scroll sideways.
+      const [red, green, blue] = await textChannels(page, '.kb-card-status-line.is-hold');
+      expect(Math.max(red, green, blue) - Math.min(red, green, blue)).toBeLessThanOrEqual(16);
+      expect(await markers.first().evaluate(element => element.scrollWidth <= element.clientWidth + 2 || getComputedStyle(element).whiteSpace !== 'nowrap')).toBe(true);
+      await slot.getByRole('button', { name: 'Open task Held for a slot' }).focus();
+      expect(await page.evaluate(() => (document.activeElement as HTMLElement | null)?.getAttribute('aria-label'))).toBe('Open task Held for a slot');
+      await page.screenshot({ path: path.join(OUT, 'coordination-held-entry-board-' + viewport.width + '-' + scheme + '.png') });
+      // At a narrow width the drawer covers the board, so close it and read the board itself.
+      await page.locator('.kb-drawer').getByRole('button', { name: 'Close task details' }).click();
+      await expect(page.locator('.kb-drawer')).toHaveCount(0);
+      await slot.scrollIntoViewIfNeeded();
+      await expect(slot.locator('.kb-card-status-line.is-hold')).toBeVisible();
+      await expect(milestone.locator('.kb-card-status-line.is-hold')).toBeVisible();
+      await expect(slot.locator('.kb-card-status-line.is-hold')).toHaveText('Held for Apply · Waiting for a free slot.');
+      const box = await slot.locator('.kb-card-status-line.is-hold').boundingBox();
+      expect(box !== null && box.x >= 0 && box.x + box.width <= viewport.width + 1).toBe(true);
+      await page.screenshot({ path: path.join(OUT, 'coordination-held-entry-board-only-' + viewport.width + '-' + scheme + '.png') });
+    }
+  });
+}
+
 test('the workflow diagram marks the same actually held cards only', async ({ page }) => {
   await openScenario(page, 'coordination-workflow');
   await page.waitForSelector('.kb-flow-card-slot .kb-card');
@@ -463,9 +503,12 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
       const panel = page.locator(PANEL);
       await expect(panel.getByText('2 of 2 slots in use')).toBeVisible();
       await expect(panel.getByText('1 woken')).toBeVisible();
-      await expect(panel.getByText('1 waiting')).toBeVisible();
+      // Two entries are held in their destinations (one for a milestone, one for a slot); the card
+      // queued for a wake counts with the one waiting for a slot.
+      await expect(panel.getByText('2 held')).toBeVisible();
+      await expect(panel.getByText('2 waiting')).toBeVisible();
       await expect(panel.getByText('1 finished')).toBeVisible();
-      await filter(page, 'All cards · 4').click();
+      await filter(page, 'All cards · 6').click();
       const wokenRow = panel.locator(ROW).filter({ hasText: 'Woken member' });
       await expect(wokenRow).toContainText('Woken');
       await expect(wokenRow).toContainText('not yet moved');
@@ -473,6 +516,12 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
       await expect(waitingRow).toContainText('Waiting for a free slot');
       const finishedRow = panel.locator(ROW).filter({ hasText: 'Finished member' });
       await expect(finishedRow).toContainText('Finished');
+      // A card already in its destination whose entry the plan holds reads as what it waits for.
+      const milestoneRow = panel.locator(ROW).filter({ hasText: 'Held on a milestone' });
+      await expect(milestoneRow).toContainText('Waiting for a milestone');
+      await expect(milestoneRow).not.toContainText('Woken');
+      const slotRow = panel.locator(ROW).filter({ hasText: 'Held for a slot' });
+      await expect(slotRow).toContainText('Waiting for a free slot');
       const workingRow = panel.locator(ROW).filter({ hasText: 'Working member' });
       await expect(workingRow).not.toContainText('Woken');
 
@@ -487,7 +536,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
       });
       await expect(panel.getByText('2 of 4 slots in use')).toBeVisible();
       expect(await page.evaluate(() => (document.activeElement as HTMLElement | null)?.getAttribute('data-coordination-row-focus'))).toBe('member:wake-waiting');
-      await expect(filter(page, 'All cards · 4')).toHaveAttribute('aria-checked', 'true');
+      await expect(filter(page, 'All cards · 6')).toHaveAttribute('aria-checked', 'true');
       expect(await page.locator('.kb-drawer').evaluate(element => element.scrollWidth <= element.clientWidth + 2)).toBe(true);
       expect(await page.locator('.kb-drawer-panel').evaluate(element => element.scrollWidth <= element.clientWidth + 2)).toBe(true);
       expect(await panel.evaluate(element => element.scrollWidth <= element.clientWidth + 2)).toBe(true);

@@ -16,6 +16,7 @@ import {
 import { parseWorkflow } from '../../src/domain/workflow.js';
 import type { HubState, HubTask } from '../../src/shared/types.js';
 import { operationDeps, sampleHub } from './hub-helpers.js';
+import { fillMissingContext } from '../support/coordination-context.js';
 
 const FLOW = [
   'name: Flow',
@@ -29,6 +30,25 @@ const FLOW = [
   '    allowed_transitions: [review, done]',
   '  - id: review',
   '    label: Review',
+  '    allowed_transitions: [done]',
+  '  - id: done',
+  '    label: Done',
+  '    allowed_transitions: []',
+  '',
+].join('\n');
+
+// The first stage has an instruction: a card sitting in it is woken there and never "enters" it.
+const INSTRUCTED_INITIAL_FLOW = [
+  'name: Instructed first stage',
+  'initial_column: intake',
+  'columns:',
+  '  - id: intake',
+  '    label: Intake',
+  '    on_enter_prompt: Triage the card.',
+  '    allowed_transitions: [apply]',
+  '  - id: apply',
+  '    label: Apply',
+  '    on_enter_prompt: Apply the change.',
   '    allowed_transitions: [done]',
   '  - id: done',
   '    label: Done',
@@ -51,6 +71,62 @@ const SCRIPTED_FLOW = [
   '    allowed_transitions: []',
   '',
 ].join('\n');
+
+describe('the context of the stage a card is woken in', () => {
+  function planFor(hub: HubState, deps: ReturnType<typeof operationDeps>, member: HubTask, gates: Array<{ columnId: string; context: string; prerequisites?: Array<{ taskId: string; columnId: string }> }>) {
+    const planner = addTask(hub, deps, 'Planner');
+    const draft = createCoordinationPlan(hub, { ownerTaskId: planner.id }, deps);
+    patchCoordinationPlan(hub, draft.id, { expectedRevision: draft.revision, addMembers: [member.id], upsertGates: gates.map(value => ({ taskId: member.id, columnId: value.columnId, prerequisites: value.prerequisites ?? [], unlockContext: value.context })) }, deps);
+    return hub.coordination!.plans.find(value => value.id === draft.id)!;
+  }
+
+  it('delivers the current-stage context with the wake of a card still in an instructed first stage', () => {
+    const hub = hubWith(INSTRUCTED_INITIAL_FLOW);
+    const deps = operationDeps();
+    const member = addTask(hub, deps, 'Member');
+    const plan = planFor(hub, deps, member, [{ columnId: 'intake', context: 'Triage this one first.' }, { columnId: 'apply', context: 'Apply after triage.' }]);
+    const intakeGate = plan.gates.find(value => value.stage.columnId === 'intake')!;
+    const analysis = wakeAnalysis(hub, plan, { maxParallel: 2, fresh: true, activationAt: deps.now() });
+    expect(analysis.wakeable.map(value => value.taskId)).toEqual([member.id]);
+    expect(analysis.wakeable[0]!.gateIds).toContain(intakeGate.id);
+    start(hub, plan, deps, { maxParallel: 2, message: 'Start your work.' });
+    expect(plan.lastActive?.wakes?.[0]?.gateIdsDelivered).toContain(intakeGate.id);
+    expect(plan.delivered?.[member.id]?.[intakeGate.id]).toBe('wake');
+  });
+
+  it('leaves the current-stage context to the entry when a planned first execution is still retained', () => {
+    const hub = hubWith(INSTRUCTED_INITIAL_FLOW);
+    const deps = operationDeps();
+    const member = addTask(hub, deps, 'Member');
+    const plan = planFor(hub, deps, member, [{ columnId: 'intake', context: 'Triage this one first.' }, { columnId: 'apply', context: 'Apply after triage.' }]);
+    const intakeGate = plan.gates.find(value => value.stage.columnId === 'intake')!;
+    member.deferredFirstStart = { status: 'held', columnId: 'intake', planId: plan.id } as never;
+    const analysis = wakeAnalysis(hub, plan, { maxParallel: 2, fresh: true, activationAt: deps.now() });
+    expect(analysis.wakeable.map(value => value.taskId)).toEqual([member.id]);
+    expect(analysis.wakeable[0]!.gateIds).not.toContain(intakeGate.id);
+  });
+
+  it('keeps delivering the next-stage context of that card too, and neither twice', () => {
+    const hub = hubWith(INSTRUCTED_INITIAL_FLOW);
+    const deps = operationDeps();
+    const member = addTask(hub, deps, 'Member');
+    const plan = planFor(hub, deps, member, [{ columnId: 'intake', context: 'Triage this one first.' }, { columnId: 'apply', context: 'Apply after triage.' }]);
+    start(hub, plan, deps, { maxParallel: 2, message: 'Start your work.' });
+    const delivered = plan.lastActive?.wakes?.[0]?.gateIdsDelivered ?? [];
+    expect(delivered).toHaveLength(2);
+    expect(new Set(delivered).size).toBe(2);
+  });
+
+  it('does not deliver a first-stage context that has no instruction to act on, and still wakes the card', () => {
+    const hub = hubWith(FLOW);
+    const deps = operationDeps();
+    const member = addTask(hub, deps, 'Member');
+    const plan = planFor(hub, deps, member, [{ columnId: 'apply', context: 'Apply the change.' }]);
+    const analysis = wakeAnalysis(hub, plan, { maxParallel: 2, fresh: true, activationAt: deps.now() });
+    expect(analysis.wakeable.map(value => value.taskId)).toEqual([member.id]);
+    expect(analysis.wakeable[0]!.gateIds).toEqual(plan.gates.map(value => value.id));
+  });
+});
 
 function hubWith(flow: string): HubState {
   const hub = sampleHub();
@@ -83,12 +159,20 @@ function planWith(hub: HubState, deps: ReturnType<typeof operationDeps>, input: 
 }
 
 function start(hub: HubState, plan: { id: string; revision: number }, deps: ReturnType<typeof operationDeps>, options: { message?: string; maxParallel?: number; nativeBusy?: (taskId: string) => boolean } = {}) {
-  return startCoordinationPlan(hub, plan.id, {
+  const begin = () => startCoordinationPlan(hub, plan.id, {
     expectedRevision: plan.revision,
     message: options.message ?? 'Start your work.',
     ...(options.maxParallel === undefined ? {} : { maxParallel: options.maxParallel }),
     ...(options.nativeBusy === undefined ? {} : { nativeBusy: options.nativeBusy }),
   }, deps);
+  try {
+    return begin();
+  } catch (error) {
+    // Tests whose subject is not the context rule complete the context and start again.
+    if (!(error instanceof Error) || !error.message.includes('has no gate context for the stage')) throw error;
+    fillMissingContext(hub, plan.id);
+    return begin();
+  }
 }
 
 describe('wake eligibility', () => {
@@ -407,17 +491,25 @@ describe('wake on start and slots', () => {
     const deps = operationDeps();
     const planner = addTask(hub, deps, 'Planner');
     const member = addTask(hub, deps, 'Member');
+    const other = addTask(hub, deps, 'Other');
     const plan = planWith(hub, deps, {
       ownerTaskId: planner.id,
+      members: [other.id],
       gates: [gate(member.id)],
     });
     const gateId = plan.gates[0]!.id;
     start(hub, plan, deps, { maxParallel: 2, message: 'First start.' });
-    expect(plan.lastActive?.wakes?.[0]?.gateIdsDelivered).toEqual([gateId]);
+    expect(plan.lastActive?.wakes?.find(wake => wake.taskId === member.id)?.gateIdsDelivered).toEqual([gateId]);
     expect(plan.delivered?.[member.id]?.[gateId]).toBe('wake');
     stopCoordinationPlan(hub, plan.id, {}, deps);
-    start(hub, plan, deps, { maxParallel: 2, message: 'Second start.' });
-    expect(plan.lastActive?.wakes?.[0]?.gateIdsDelivered).toEqual([]);
+    // A member woken before is not woken again: only the member that was never woken is.
+    plan.woken = { [member.id]: plan.woken![member.id]! };
+    const fresh = addTask(hub, deps, 'Fresh');
+    plan.members.push(fresh.id);
+    fillMissingContext(hub, plan.id);
+    start(hub, plan, deps, { maxParallel: 4, message: 'Second start.' });
+    expect(plan.lastActive?.wakes?.some(wake => wake.taskId === member.id)).toBe(false);
+    expect(plan.lastActive?.wakes?.some(wake => wake.taskId === fresh.id)).toBe(true);
     expect(plan.delivered?.[member.id]?.[gateId]).toBe('wake');
     const decision = evaluateCoordinationEntry(hub, hub.boards[0]!, member.id, 'apply');
     expect(decision.kind).toBe('release');
@@ -493,9 +585,12 @@ describe('wake on start and slots', () => {
     const started = start(hub, plan, deps, { maxParallel: 2 });
     expect(started.lastActive!.activation!.at > proofAt).toBe(true);
     expect(started.lastActive!.wakes!.map(wake => wake.taskId).sort()).toEqual(validated);
-    // A fresh analysis after Start also ranks by that same activation time instead of plan.updatedAt.
+    // A fresh analysis after Start ranks by that same activation time instead of plan.updatedAt,
+    // and a member already woken is not woken again: only the member that waited is eligible.
     const after = wakeAnalysis(hub, plan, { maxParallel: 2, activationId: 'after', fresh: true });
-    expect(after.wakeable.map(member => member.taskId).sort()).toEqual(validated);
+    expect(after.wakeable.map(member => member.taskId)).not.toContain(working.id);
+    expect(after.wakeable.map(member => member.taskId)).not.toContain(gated.id);
+    expect(after.members.find(member => member.taskId === working.id)?.alreadyWoken).toBe(true);
   });
 
   it('clears the ledger entries of a dropped wake and delivers the paragraph once after reopen', () => {

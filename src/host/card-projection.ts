@@ -31,7 +31,7 @@ export interface CardCoordination {
 }
 
 export function cardCoordination(task: HubTask): CardCoordination {
-  const hold = task.pendingTransition?.coordination;
+  const hold = task.heldEntry?.hold ?? task.pendingTransition?.coordination;
   const deferred = task.deferredFirstStart;
   return {
     held: hold !== undefined,

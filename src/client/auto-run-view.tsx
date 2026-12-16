@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { Column, Task } from '../shared/types.js';
 import { agentConversationId, mainConversationId } from '../domain/conversation-role.js';
-import { entryInstruction, hasUnresolvedEntry } from '../domain/stage-entry.js';
+import { entryHeldByPlan, entryInstruction, hasUnresolvedEntry } from '../domain/stage-entry.js';
 import { AUTO_RUN_DELAY_MS, autoRunEntryForColumn, RUN_FAILURE_FALLBACK, type AutoRunController, type AutoRunEntry, type AutoRunInput } from './auto-run.js';
 import { conversationLabel, type SessionTitleSource } from './conversation-label.js';
 import { PlayIcon } from './icons.js';
@@ -29,7 +29,8 @@ export function useCountdown(deadline: number | null): number {
 export function CardInstructionAction({ task, column, controller, onRun }: { task: Task; column: Column; controller: AutoRunController; onRun?: (input: AutoRunInput) => void }) {
   const entry = useAutoRunEntry(controller, task.id);
   const current = autoRunEntryForColumn(entry, column.id);
-  const unresolved = hasUnresolvedEntry(task, column.id);
+  // A held entry has nothing to run yet: the plan delivers it on release, so no action is offered.
+  const unresolved = hasUnresolvedEntry(task, column.id) && !entryHeldByPlan(task, column.id);
   const instruction = entryInstruction(column);
   const seconds = useCountdown(current?.status === 'counting' ? current.deadline : null);
   if (!unresolved) return null;

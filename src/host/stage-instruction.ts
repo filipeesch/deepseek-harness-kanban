@@ -142,6 +142,9 @@ export async function admitStageInstruction(deps: StageInstructionDeps, request:
     && deferred.enteredAt === request.expectedEnteredAt && request.requestId !== deferred.deliveryId) {
     throw new KanbanError('COORDINATION_HELD', 'A Coordination Plan retains this first execution. Start the reviewed plan before running this entry.');
   }
+  // A held entry owes its instruction to the plan's release, never to a manual run.
+  invariant(!(task.heldEntry !== undefined && task.heldEntry.columnId === request.columnId && request.requestId !== task.heldEntry.requestId && request.coordination === undefined),
+    'COORDINATION_HELD', 'A Coordination Plan holds this entry. Its instruction is delivered when its milestones are proven and a slot is free.');
   let instruction = request.instruction;
   if (request.reviewedInstruction !== undefined) {
     const current = entryInstruction(column);

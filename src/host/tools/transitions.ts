@@ -37,7 +37,9 @@ function described(column: Column) {
  * request, never a future rule, and it is told apart from a missing workflow route.
  */
 function coordinationHoldView(located: LocatedTask) {
-  const hold = located.task.pendingTransition?.coordination;
+  // A held entry is the live form of a hold: the card already sits in the destination.
+  // A request retained at its source before the upgrade is still reported the same way.
+  const hold = located.task.heldEntry?.hold ?? located.task.pendingTransition?.coordination;
   if (hold === undefined) return undefined;
   const plan = (located.hub.coordination?.plans ?? []).find(value => value.id === hold.planId);
   const gate = plan === undefined ? undefined : effectiveCoordinationRules(plan)?.gates.find(value => value.id === hold.gateId);
@@ -74,7 +76,9 @@ function coordinationGateView(located: LocatedTask, destinationId?: string) {
   if (governing === undefined) return undefined;
   const destination = located.board.workflow.columns.find(column => column.id === destinationId);
   return {
-    status: located.task.pendingTransition?.coordination?.gateId === governing.gate.id ? 'held' as const : 'future' as const,
+    status: (located.task.heldEntry?.hold.gateId ?? located.task.pendingTransition?.coordination?.gateId) === governing.gate.id ? 'held' as const : 'future' as const,
+    // The card moves to the destination at once; the plan holds only its instruction and context.
+    entry: 'held-in-destination' as const,
     gateId: governing.gate.id,
     planId: governing.plan.id,
     planRevision: governing.revision,
@@ -139,12 +143,12 @@ function transitionView(located: LocatedTask, destinationId?: string, port?: Tas
 export function transitionTools(port: TaskRoutingPort): ToolDefinition[] {
   return [
     normal('list_allowed_transitions',
-      'List the transitions configured by the current stage of the task, with the condition attached to each destination, the destination used when nothing is declared, and the transition currently declared. Read this before choosing where the task goes next. Accepts a task identifier; a task conversation resolves its own task. Optionally inspect an existing destination by ID, including its declared parameter names and descriptions, without claiming it is configured.',
+      'List the transitions configured by the current stage of the task, with the condition attached to each destination, the destination used when nothing is declared, and the transition currently declared. Read this before choosing where the task goes next. Accepts a task identifier; a task conversation resolves its own task. Optionally inspect an existing destination by ID, including its declared parameter names and descriptions, without claiming it is configured. When a Coordination Plan gate guards the destination, the card still moves there at once: the plan holds only that stage\'s instruction and context until its milestones are proven and a slot is free, and the receipt says so.',
       { task_id: text('Task ID. Optional in a task conversation.'), destination_id: text('Optional existing destination stage ID to inspect, even when not configured as a target.') },
       async (args, exec) => transitionView(requireTask(port, args as ToolArgs, exec), args.destination_id, port),
       true),
     normal('set_next_transition',
-      'Declare the transition the task follows at the end of this turn, and the reason for it. Use it when the user asked for that transition, when this conversation\'s stage instruction asked for it, when a message from another task explicitly asks for it, or when your preset\'s guidance directs it; a preset can set a stricter rule for when to declare. A request from another task does not override this task\'s stage: the destination must be one the current stage configures unless the exception flag applies. The reason is required and at most ' + AGENT_TRANSITION_REASON_LIMIT + ' characters. The conditions listed with each destination guide the choice and the host does not evaluate them; when the task moves, the destination\'s scripted entry, pending work, and the entry and admission guards still apply. Pass column_id from list_allowed_transitions together with reason; omit column_id, reason, parameters, and exception to clear the declaration, which carries none of them. The call never moves the task, sends a message, or changes auto mode. An ordinary declaration arms the next completed turn; an exceptional declaration can be admitted only on the observed completion of its originating turn. Both remain subject to entry and admission guards, regardless of auto mode. A conversation that does not own the current stage keeps answering normally and declares a transition only when the user or the owning conversation explicitly asks: the plugin does not refuse such a declaration, and only the owning conversation\'s completed turn can arm an advance. Only the task owning this conversation can be affected.',
+      'Declare the transition the task follows at the end of this turn, and the reason for it. Use it when the user asked for that transition, when this conversation\'s stage instruction asked for it, when a message from another task explicitly asks for it, or when your preset\'s guidance directs it; a preset can set a stricter rule for when to declare. A request from another task does not override this task\'s stage: the destination must be one the current stage configures unless the exception flag applies. The reason is required and at most ' + AGENT_TRANSITION_REASON_LIMIT + ' characters. The conditions listed with each destination guide the choice and the host does not evaluate them; when the task moves, the destination\'s scripted entry, pending work, and the entry and admission guards still apply. A Coordination Plan gate on the destination does not keep the task in its current stage: the task moves to the destination and the plan withholds that stage\'s instruction and context until its turn. Pass column_id from list_allowed_transitions together with reason; omit column_id, reason, parameters, and exception to clear the declaration, which carries none of them. The call never moves the task, sends a message, or changes auto mode. An ordinary declaration arms the next completed turn; an exceptional declaration can be admitted only on the observed completion of its originating turn. Both remain subject to entry and admission guards, regardless of auto mode. A conversation that does not own the current stage keeps answering normally and declares a transition only when the user or the owning conversation explicitly asks: the plugin does not refuse such a declaration, and only the owning conversation\'s completed turn can arm an advance. Only the task owning this conversation can be affected.',
       {
         column_id: text('Destination stage ID from list_allowed_transitions. Omit it, with no exception, to clear the recorded transition.'),
         reason: text('Why the task belongs in that stage, in your own words. Required with a destination, nonblank, and at most ' + AGENT_TRANSITION_REASON_LIMIT + ' characters; it is shown to the next stage. Omit it when clearing the recorded transition.'),

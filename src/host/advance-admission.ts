@@ -19,6 +19,8 @@ export interface AdvanceAdmissionDeps {
   pending(task: Task): Promise<PendingUserWork>;
   dispatch(): Promise<void>;
   report(error: unknown): void;
+  /** Whether a card waits for the person, from facts already resolved; absent counts a card as working. */
+  ownerWaiting?(taskId: string): boolean;
 }
 
 /**
@@ -127,11 +129,9 @@ export async function admitTurnAdvance(deps: AdvanceAdmissionDeps, taskId: strin
     // that moves it; a role change between settle and admission drops the advance.
     if (ownerSessions !== undefined && !ownerSessions.some(sessionId => ownsStage(value, board.workflow, value.columnId, sessionId))) return;
     requireRoute(destination, board.workflow, value);
-    // A matching gate is enforced before the request is placed: the admission still
-    // records the authorized request, marked with the hold it faces.
-    const coordination = evaluateCoordinationEntry(draft, board, value.id, destination.id);
-    if (coordination.kind === 'hold') transition.coordination = coordination.hold;
-    else delete transition.coordination;
+    // The gate is evaluated once, by the drain: a held entry places the card and waits
+    // there, so the admission records only the authorized request.
+    delete transition.coordination;
     value.pendingTransition = transition;
     if (value.autoMode?.pause !== undefined) delete value.autoMode.pause;
     accepted = true;

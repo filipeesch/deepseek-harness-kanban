@@ -170,6 +170,30 @@ describe('instructed move auto-run', () => {
     expect(screen.getByRole('button', { name: 'Run Review instruction' })).toBeTruthy();
   });
 
+  it('offers no run action and arms nothing for an entry a Coordination Plan holds', async () => {
+    const initial = fixture();
+    initial.state.tasks[0]!.columnId = 'review';
+    initial.state.tasks[0]!.instructionPending = { columnId: 'review', enteredAt: 7 };
+    initial.state.tasks[0]!.heldEntry = { entryId: 'entry', columnId: 'review', mode: 'move', since: '2026-11-20T09:00:00.000Z', hold: { planId: 'plan', planRevision: 1, planState: 'active', missing: [], at: '2026-11-20T09:00:00.000Z' } };
+    const mock = await mount(initial); vi.useFakeTimers();
+    expect(screen.queryByRole('button', { name: 'Run Review instruction' })).toBeNull();
+    expect(countdown()).toBeNull();
+    await advance(5000);
+    expect(runCalls(mock)).toEqual([]);
+  });
+
+  it('offers the run action again once the plan released the entry', async () => {
+    const initial = fixture();
+    initial.state.tasks[0]!.columnId = 'review';
+    initial.state.tasks[0]!.instructionPending = { columnId: 'review', enteredAt: 7 };
+    initial.state.tasks[0]!.heldEntry = { entryId: 'entry', columnId: 'review', mode: 'move', since: '2026-11-20T09:00:00.000Z', hold: { planId: 'plan', planRevision: 1, planState: 'active', missing: [], at: '2026-11-20T09:00:00.000Z' } };
+    const mock = await mount(initial);
+    expect(screen.queryByRole('button', { name: 'Run Review instruction' })).toBeNull();
+    const released = mock.get(); delete released.state.tasks[0]!.heldEntry; released.sequence += 1;
+    await act(async () => { mock.publish(released); }); await settle();
+    expect(screen.getByRole('button', { name: 'Run Review instruction' })).toBeTruthy();
+  });
+
   it('does not arm a countdown from a persisted entry alone', async () => {
     const initial = fixture();
     initial.state.tasks[0]!.columnId = 'review';

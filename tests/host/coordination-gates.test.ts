@@ -5,6 +5,7 @@ import { KanbanApp } from '../../src/host/app.js';
 import { HubRepository } from '../../src/host/hub-repository.js';
 import * as operations from '../../src/domain/hub-operations.js';
 import { fixture, taskWithConversation, TestSessions, planWith, startPlan, patchPlan } from './helpers.js';
+import { fillMissingContext } from '../support/coordination-context.js';
 import { boardCoordinationView } from '../../src/domain/coordination-view.js';
 import { createStageInstructionMessage } from '../../src/host/stage-message.js';
 
@@ -87,9 +88,9 @@ describe('coordination plan entry gates', () => {
     await f.app.command({ type: 'task.autoMode', taskId: member.id, enabled: true });
 
     await endTurn(f.app, member.sessionIds[0]!, 1);
-    await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.gateId).toBe(plan.gates[0]!.id);
-    // The card keeps its source stage, holds no destination entry, and sends nothing.
-    expect(f.store.requireTask(member.id).columnId).toBe('backlog');
+    await expect.poll(() => f.store.requireTask(member.id).heldEntry?.hold?.gateId).toBe(plan.gates[0]!.id);
+    // The card is placed in its destination, which proves no milestone and sends nothing.
+    expect(f.store.requireTask(member.id).columnId).toBe('apply');
     expect(stageEntries(f, member.id)).toEqual(['backlog']);
     expect(f.sessions.sent).toHaveLength(0);
 
@@ -117,8 +118,8 @@ describe('coordination plan entry gates', () => {
     await f.app.command({ type: 'task.autoMode', taskId: member.id, enabled: true });
     await f.store.stopCoordinationPlan(plan.id);
     await endTurn(f.app, member.sessionIds[0]!, 1);
-    await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.planState).toBe('stopped');
-    expect(f.store.requireTask(member.id).columnId).toBe('backlog');
+    await expect.poll(() => f.store.requireTask(member.id).heldEntry?.hold?.planState).toBe('stopped');
+    expect(f.store.requireTask(member.id).columnId).toBe('apply');
     expect(f.sessions.sent).toHaveLength(0);
     await startPlan(f.store, plan.id, plan.revision);
     await expect.poll(() => f.store.requireTask(member.id).columnId).toBe('apply');
@@ -195,8 +196,8 @@ describe('coordination gates across entry paths', () => {
     await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.autoMode', taskId: member.id, enabled: true });
     await endTurn(f.app, member.sessionIds[0]!, 1);
-    await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.gateId).toBe(plan.gates[0]!.id);
-    expect(f.store.requireTask(member.id).columnId).toBe('backlog');
+    await expect.poll(() => f.store.requireTask(member.id).heldEntry?.hold?.gateId).toBe(plan.gates[0]!.id);
+    expect(f.store.requireTask(member.id).columnId).toBe('apply');
     expect(f.sessions.sent).toHaveLength(0);
 
     // The first milestone releases the first entry only.
@@ -207,14 +208,16 @@ describe('coordination gates across entry paths', () => {
 
     // The second destination needs the member to be moved, and it holds independently.
     await f.app.command({ type: 'task.move', taskId: member.id, columnId: 'done' });
-    await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.gateId).toBe(plan.gates[1]!.id);
-    expect(f.store.requireTask(member.id).columnId).toBe('apply');
+    await expect.poll(() => f.store.requireTask(member.id).heldEntry?.hold?.gateId).toBe(plan.gates[1]!.id);
+    // The card sits in the second destination, but its entry there proves nothing yet.
+    expect(f.store.requireTask(member.id).columnId).toBe('done');
     expect(stageEntries(f, member.id)).toEqual(['backlog', 'apply']);
     expect(f.sessions.sent).toHaveLength(1);
 
     // The second milestone releases it as a no-turn entry: no destination instruction exists.
     await f.app.command({ type: 'task.move', taskId: sourceB.id, columnId: 'apply' });
-    await expect.poll(() => f.store.requireTask(member.id).columnId).toBe('done');
+    await expect.poll(() => f.store.requireTask(member.id).heldEntry).toBeUndefined();
+    expect(f.store.requireTask(member.id).columnId).toBe('done');
     expect(f.sessions.sent).toHaveLength(1);
     expect(stageEntries(f, member.id)).toEqual(['backlog', 'apply', 'done']);
     const releases = releasesOf(f, member.id);
@@ -232,11 +235,11 @@ describe('coordination gates across entry paths', () => {
     await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.autoMode', taskId: member.id, enabled: true });
     await endTurn(f.app, member.sessionIds[0]!, 1);
-    await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.gateId).toBe(plan.gates[0]!.id);
+    await expect.poll(() => f.store.requireTask(member.id).heldEntry?.hold?.gateId).toBe(plan.gates[0]!.id);
     await f.store.stopCoordinationPlan(plan.id);
     // The milestone lands while stopped; the request still waits for Start.
     await f.app.command({ type: 'task.move', taskId: source.id, columnId: 'done' });
-    await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.planState).toBe('stopped');
+    await expect.poll(() => f.store.requireTask(member.id).heldEntry?.hold?.planState).toBe('stopped');
     expect(f.sessions.sent).toHaveLength(0);
     const patched = await patchPlan(f.store, plan.id, { expectedRevision: plan.revision, upsertGates: [{ id: plan.gates[0]!.id, taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'New paragraph.' }] });
     expect(patched.revision).toBe(plan.revision + 1);
@@ -255,8 +258,8 @@ describe('coordination gates across entry paths', () => {
     await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.autoMode', taskId: member.id, enabled: true });
     await endTurn(f.app, member.sessionIds[0]!, 1);
-    await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.gateId).toBe(plan.gates[0]!.id);
-    expect(f.store.requireTask(member.id).columnId).toBe('backlog');
+    await expect.poll(() => f.store.requireTask(member.id).heldEntry?.hold?.gateId).toBe(plan.gates[0]!.id);
+    expect(f.store.requireTask(member.id).columnId).toBe('apply');
     expect(f.sessions.sent).toHaveLength(0);
 
     await f.app.close();
@@ -348,6 +351,8 @@ describe('planned scripted first execution', () => {
     const created = await f.app.createTaskAndStart({ projectId: f.project.id, boardId: plan.boardId, title: 'Planned member', description: '', coordinationPlanId: plan.id }, true);
     expect(created.firstExecution.status).toBe('held');
     await f.app.command({ type: 'worktree.dismiss', taskId: created.task.id });
+    // The context Start requires is in place first, so Start and Stop are admitted back to back.
+    await f.store.transact(draft => { fillMissingContext(draft, plan.id); });
     // Both writes are admitted before the asynchronous release pass can decide.
     const started = startPlan(f.store, plan.id, f.store.coordinationPlan(plan.id)!.plan.revision);
     const stopped = f.store.stopCoordinationPlan(plan.id);
@@ -362,7 +367,8 @@ describe('planned scripted first execution', () => {
     const reviewed = f.store.coordinationPlan(plan.id)!.plan;
     await startPlan(f.store, plan.id, reviewed.revision);
     await expect.poll(() => f.sessions.sent.length).toBe(1);
-    expect(releasesOf(f, created.task.id)).toHaveLength(0);
+    // The unconditional gate Start required records exactly one release, never a second one.
+    expect(releasesOf(f, created.task.id)).toHaveLength(1);
   });
 
   it('releases an eligible planned first execution after a clean reopen', async () => {
@@ -399,20 +405,22 @@ describe('coordination release guards and identity', () => {
     await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.autoMode', taskId: member.id, enabled: true });
     await endTurn(f.app, member.sessionIds[0]!, 1);
-    await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.gateId).toBe(plan.gates[0]!.id);
+    await expect.poll(() => f.store.requireTask(member.id).heldEntry?.hold?.gateId).toBe(plan.gates[0]!.id);
 
     // The milestone lands while an approval is still pending: the request must stay put.
     const sessionId = member.sessionIds[0]!;
     f.sessions.approvals.add(sessionId);
     await f.app.command({ type: 'task.move', taskId: source.id, columnId: 'done' });
     await new Promise(resolve => setTimeout(resolve, 50));
-    expect(f.store.requireTask(member.id).columnId).toBe('backlog');
+    // The card is in its destination and the entry is still held: nothing is delivered.
+    expect(f.store.requireTask(member.id).columnId).toBe('apply');
+    expect(f.store.requireTask(member.id).heldEntry).toBeDefined();
     expect(f.sessions.sent).toHaveLength(0);
 
     // Clearing the approval is a native status edge; no new source turn is admitted.
     f.sessions.approvals.delete(sessionId);
     f.app.observe(sessionId, humanEvent(9));
-    await expect.poll(() => f.store.requireTask(member.id).columnId).toBe('apply');
+    await expect.poll(() => f.store.requireTask(member.id).heldEntry).toBeUndefined();
     await expect.poll(() => f.sessions.sent.length).toBe(1);
     expect(f.sessions.sent[0]!.text).toContain('Read the source first.');
   });
@@ -442,14 +450,16 @@ describe('coordination release guards and identity', () => {
     await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.autoMode', taskId: member.id, enabled: true });
     await endTurn(f.app, member.sessionIds[0]!, 1);
-    await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.destinationStageIdentity).toBeDefined();
-    // While the request is retained the board refuses to rename the stage it targets,
+    await expect.poll(() => f.store.requireTask(member.id).heldEntry?.entryId).toBeDefined();
+    const entryId = f.store.requireTask(member.id).heldEntry!.entryId;
+    // While the entry is held the board refuses to rename the stage it sits in,
     // so the binding is never silently rewritten.
     await expect(f.store.transact(draft => { operations.updateBoardStage(draft, f.board.id, { stageId: 'apply', patch: { id: 'verify' } }, f.hubs.operationDeps()); })).rejects.toMatchObject({ code: 'STAGE_RENAME_IN_FLIGHT' });
-    expect(f.store.requireTask(member.id).pendingTransition?.destinationStageIdentity).toBe(f.store.snapshot().boards[0]!.localStageIdentities?.['apply']);
-    // Once the milestone lands, the request still delivers into the stage it was bound to.
+    expect(f.store.requireTask(member.id).heldEntry).toMatchObject({ entryId, columnId: 'apply' });
+    // Once the milestone lands, the entry is released into the stage it was bound to.
     await f.app.command({ type: 'task.move', taskId: source.id, columnId: 'done' });
-    await expect.poll(() => f.store.requireTask(member.id).columnId).toBe('apply');
+    await expect.poll(() => f.store.requireTask(member.id).heldEntry).toBeUndefined();
+    expect(f.store.requireTask(member.id).columnId).toBe('apply');
     await expect.poll(() => f.sessions.sent.length).toBe(1);
     expect(f.sessions.sent[0]!.text).toContain('Renamed destination.');
   });
@@ -463,14 +473,16 @@ describe('coordination release guards and identity', () => {
     await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.autoMode', taskId: member.id, enabled: true });
     await endTurn(f.app, member.sessionIds[0]!, 1);
-    await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.destinationStageIdentity).toBeDefined();
-    // A whole-workflow save that would drop the bound stage is refused while the
-    // request names it, rather than retargeting or dropping the request.
+    await expect.poll(() => f.store.requireTask(member.id).heldEntry?.entryId).toBeDefined();
+    const heldEntry = f.store.requireTask(member.id).heldEntry!;
+    // A whole-workflow save that would drop the bound stage is refused while a card sits
+    // in it, rather than retargeting or dropping the held entry.
     await expect(f.store.setWorkflow(['name: Coordination flow', 'initial_column: backlog', 'columns:', '  - id: backlog', '    label: Backlog', '  - id: done', '    label: Done', ''].join(String.fromCharCode(10)))).rejects.toMatchObject({ code: 'WORKFLOW_ORPHAN_COLUMNS' });
-    // The saved request still owns exactly the destination it was admitted for.
-    expect(f.store.requireTask(member.id).pendingTransition?.destinationStageIdentity).toBe(f.store.snapshot().boards[0]!.localStageIdentities?.['apply']);
+    // The held entry still owns exactly the stage it was placed in.
+    expect(f.store.requireTask(member.id).heldEntry).toMatchObject({ entryId: heldEntry.entryId, columnId: 'apply' });
     await f.app.command({ type: 'task.move', taskId: source.id, columnId: 'done' });
-    await expect.poll(() => f.store.requireTask(member.id).columnId).toBe('apply');
+    await expect.poll(() => f.store.requireTask(member.id).heldEntry).toBeUndefined();
+    expect(f.store.requireTask(member.id).columnId).toBe('apply');
     await expect.poll(() => f.sessions.sent.length).toBe(1);
   });
 });
@@ -569,8 +581,8 @@ describe('declared and manual gated routes', () => {
     await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.recordTransition', taskId: member.id, columnId: 'apply', reason: 'Implement after the source lands.' });
     await endTurn(f.app, member.sessionIds[0]!, 1);
-    await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.gateId).toBe(plan.gates[0]!.id);
-    expect(f.store.requireTask(member.id).columnId).toBe('backlog');
+    await expect.poll(() => f.store.requireTask(member.id).heldEntry?.hold?.gateId).toBe(plan.gates[0]!.id);
+    expect(f.store.requireTask(member.id).columnId).toBe('apply');
     expect(f.sessions.sent).toHaveLength(0);
     await f.app.command({ type: 'task.move', taskId: source.id, columnId: 'done' });
     await expect.poll(() => f.store.requireTask(member.id).columnId).toBe('apply');
@@ -588,7 +600,7 @@ describe('declared and manual gated routes', () => {
     const plan = await planWith(f.store, { ownerTaskId: planner.id, gates: [{ taskId: member.id, columnId: 'apply', prerequisites: [{ taskId: source.id, columnId: 'done' }], unlockContext: 'Manual paragraph.' }] });
     await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.move', taskId: member.id, columnId: 'apply' });
-    await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.gateId).toBe(plan.gates[0]!.id);
+    await expect.poll(() => f.store.requireTask(member.id).heldEntry?.hold?.gateId).toBe(plan.gates[0]!.id);
     expect(f.sessions.sent).toHaveLength(0);
     await f.app.command({ type: 'task.move', taskId: source.id, columnId: 'done' });
     await expect.poll(() => f.store.requireTask(member.id).columnId).toBe('apply');
@@ -616,7 +628,7 @@ describe('Hub-wide coordination', () => {
     await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.autoMode', taskId: member.id, enabled: true });
     await endTurn(f.app, member.sessionIds[0]!, 1);
-    await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.gateId).toBe(plan.gates[0]!.id);
+    await expect.poll(() => f.store.requireTask(member.id).heldEntry?.hold?.gateId).toBe(plan.gates[0]!.id);
     expect(f.sessions.sent).toHaveLength(0);
     await f.app.command({ type: 'task.move', taskId: source.id, columnId: 'done' });
     await expect.poll(() => f.store.requireTask(member.id).columnId).toBe('apply');
@@ -663,21 +675,23 @@ describe('live running authority', () => {
     const sessionId = member.sessionIds[0]!;
     await f.app.command({ type: 'task.recordTransition', taskId: member.id, columnId: 'apply', reason: 'Declared while queued.' });
     await endTurn(f.app, sessionId, 1);
-    await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.gateId).toBe(plan.gates[0]!.id);
+    await expect.poll(() => f.store.requireTask(member.id).heldEntry?.hold?.gateId).toBe(plan.gates[0]!.id);
     expect(f.sessions.sent).toHaveLength(0);
 
     // A fresh turn starts in the source conversation before the milestone lands.
     f.sessions.busy.add(sessionId);
     await f.app.command({ type: 'task.move', taskId: source.id, columnId: 'done' });
     await new Promise(resolve => setTimeout(resolve, 80));
-    expect(f.store.requireTask(member.id).columnId).toBe('backlog');
+    // The card is already in its destination, but the running turn keeps the entry held.
+    expect(f.store.requireTask(member.id).columnId).toBe('apply');
+    expect(f.store.requireTask(member.id).heldEntry).toBeDefined();
     expect(f.sessions.sent).toHaveLength(0);
     expect(releasesOf(f, member.id)).toHaveLength(0);
 
-    // Idle clearance releases the same saved request once, with no new declaration.
+    // Idle clearance releases the same saved entry once, with no new declaration.
     f.sessions.busy.delete(sessionId);
     await endTurn(f.app, sessionId, 2);
-    await expect.poll(() => f.store.requireTask(member.id).columnId).toBe('apply');
+    await expect.poll(() => f.store.requireTask(member.id).heldEntry).toBeUndefined();
     await expect.poll(() => f.sessions.sent.length).toBe(1);
     expect(f.sessions.sent[0]!.text).toContain('Running-turn paragraph.');
     expect(releasesOf(f, member.id)).toHaveLength(1);
@@ -706,7 +720,7 @@ describe('admitted delivery journal after cleanup', () => {
     await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.recordTransition', taskId: member.id, columnId: 'apply', reason: 'Queued declaration.' });
     await endTurn(f.app, member.sessionIds[0]!, 1);
-    await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.gateId).toBe(plan.gates[0]!.id);
+    await expect.poll(() => f.store.requireTask(member.id).heldEntry?.hold?.gateId).toBe(plan.gates[0]!.id);
     f.sessions.deliverStageInstruction = async () => {};
     f.sessions.promptQueued = () => false;
     await enqueueWithoutAppend(f, member.id, source.id, plan.id);
@@ -746,7 +760,7 @@ describe('coordinated worktree admission', () => {
     await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.recordTransition', taskId: member.id, columnId: 'apply', reason: 'Run in the worktree.' });
     await endTurn(f.app, member.sessionIds[0]!, 1);
-    await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.gateId).toBe(plan.gates[0]!.id);
+    await expect.poll(() => f.store.requireTask(member.id).heldEntry?.hold?.gateId).toBe(plan.gates[0]!.id);
     expect(f.sessions.sent).toHaveLength(0);
     await f.app.command({ type: 'task.move', taskId: source.id, columnId: 'done' });
     await expect.poll(() => f.store.requireTask(member.id).columnId).toBe('apply');
@@ -766,7 +780,7 @@ describe('admitted delivery journal unreadable', () => {
     await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.recordTransition', taskId: member.id, columnId: 'apply', reason: 'Declared.' });
     await endTurn(f.app, member.sessionIds[0]!, 1);
-    await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.gateId).toBe(plan.gates[0]!.id);
+    await expect.poll(() => f.store.requireTask(member.id).heldEntry?.hold?.gateId).toBe(plan.gates[0]!.id);
     f.sessions.deliverStageInstruction = async () => {};
     f.sessions.promptQueued = () => false;
     await f.app.command({ type: 'task.move', taskId: source.id, columnId: 'done' });
@@ -817,7 +831,7 @@ describe('queued admitted receipt', () => {
     await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.recordTransition', taskId: member.id, columnId: 'apply', reason: 'Declared.' });
     await endTurn(f.app, member.sessionIds[0]!, 1);
-    await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.gateId).toBe(plan.gates[0]!.id);
+    await expect.poll(() => f.store.requireTask(member.id).heldEntry?.hold?.gateId).toBe(plan.gates[0]!.id);
     f.sessions.deliverStageInstruction = async () => {};
     f.sessions.promptQueued = () => true;
     await f.app.command({ type: 'task.move', taskId: source.id, columnId: 'done' });
@@ -844,7 +858,7 @@ describe('post-reopen live append', () => {
     await startPlan(f.store, plan.id, plan.revision);
     await f.app.command({ type: 'task.recordTransition', taskId: member.id, columnId: 'apply', reason: 'Declared.' });
     await endTurn(f.app, destination, 1);
-    await expect.poll(() => f.store.requireTask(member.id).pendingTransition?.coordination?.gateId).toBe(plan.gates[0]!.id);
+    await expect.poll(() => f.store.requireTask(member.id).heldEntry?.hold?.gateId).toBe(plan.gates[0]!.id);
     // Enqueue without an append: the admission stays pending, then the journaled session is used.
     f.sessions.deliverStageInstruction = async () => {};
     f.sessions.promptQueued = () => false;

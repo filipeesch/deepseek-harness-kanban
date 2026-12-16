@@ -190,6 +190,35 @@ export interface FirstStartRecord {
   /** When the record last changed. */
   at: string;
 }
+/**
+ * One stage entry the card already made whose delivery a plan withholds: the destination
+ * instruction, held messages, plan context, and script run wait until the gate's
+ * milestones are proven and a slot is free. It is local Hub state and is never shared.
+ */
+export interface HeldEntry {
+  /** The stage entry this marker withholds; a different entry makes the marker stale. */
+  entryId: string;
+  columnId: string;
+  /** Why the entry is held, with the plan, gate, revision, and missing milestones. */
+  hold: CoordinationHold;
+  /**
+   * What the release delivers: `run` sends the destination instruction, `move` only
+   * releases the entry's messages and leaves the instruction for an explicit run, and
+   * `resume` delivers no instruction at all: a card resumed while the plan was over its
+   * limit waits for a slot and is then told it may continue.
+   */
+  mode: 'run' | 'move' | 'resume';
+  /** When the card started waiting; the queue key is the later of this and the last milestone. */
+  since: string;
+  /** The instruction a `run` release sends, as the transition admitted it. */
+  text?: string;
+  /** The native delivery identity a `run` release admits exactly once. */
+  requestId?: string;
+  /** The reason the declared transition carried, kept for the destination entry. */
+  reason?: string;
+  /** The source stage, kept so the transition note of a `run` release still names it. */
+  fromColumnId?: string;
+}
 /** The first execution a planned creation retains until the reviewed plan releases it. */
 export interface DeferredFirstExecution {
   planId: string;
@@ -328,6 +357,8 @@ export interface Task {
   firstStart?: FirstStartRecord;
   /** A planned creation's first execution, retained until the reviewed Coordination Plan releases it. */
   deferredFirstStart?: DeferredFirstExecution;
+  /** The destination entry a Coordination Plan holds: the card is placed, its instruction and context wait. */
+  heldEntry?: HeldEntry;
   /** Opt-in host automatic advance; absent means disabled. */
   autoMode?: AutoModeState;
   /** The transition the model recorded for the current stage; discarded when the stage changes. */

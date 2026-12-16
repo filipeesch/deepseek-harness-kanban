@@ -8,6 +8,7 @@ import { MemoryHubStorage, operationDeps, sampleHub } from '../domain/hub-helper
 import { parseWorkflow } from '../../src/domain/workflow.js';
 import { placeTask } from '../../src/domain/hub-operations.js';
 import { createCoordinationPlan, patchCoordinationPlan, startCoordinationPlan } from '../../src/domain/coordination-plan.js';
+import { fillMissingContext } from '../support/coordination-context.js';
 import { KanbanError } from '../../src/shared/errors.js';
 
 const at = '2026-11-12T07:00:00.000Z';
@@ -238,14 +239,18 @@ describe('scripted saved-result coordination gates', () => {
       const deps = operationDeps();
       const draft = createCoordinationPlan(hub, { ownerTaskId: planner.id }, deps);
       const plan = patchCoordinationPlan(hub, draft.id, { expectedRevision: draft.revision, addMembers: [driver.id], upsertGates: [{ taskId: 'task', columnId: 'review', prerequisites: [{ taskId: 'source', columnId: 'repair' }], unlockContext: 'Read the source implementation first.' }] }, deps).plan;
+      fillMissingContext(hub, plan.id);
       startCoordinationPlan(hub, plan.id, { expectedRevision: plan.revision, message: 'Start the plan.' }, deps);
       planId = plan.id; gateId = plan.gates[0]!.id;
     });
-    expect(await f.route(f.request)).toMatchObject({ status: 'held', hold: { code: 'coordination-gate', at, coordination: { planId, gateId, planRevision: 2, planState: 'active' } } });
+    // The saved result is accepted and the card enters its destination at once; the plan
+    // holds the entry there, so no handoff is delivered and no release is recorded yet.
+    expect(await f.route(f.request)).toEqual({ status: 'accepted' });
     const held = f.task();
-    expect(held.columnId).toBe('wait');
-    expect(held.scriptedHandoff).toBeUndefined();
+    expect(held.columnId).toBe('review');
+    expect(held.heldEntry).toMatchObject({ columnId: 'review', hold: { planId, gateId, planRevision: 2, planState: 'active' } });
     expect(f.hubs.requireHub('hub').coordination?.releases ?? []).toHaveLength(0);
+    expect((f.hubs.requireHub('hub').coordination?.entries ?? []).filter(entry => entry.taskId === 'task' && entry.columnId === 'review')).toHaveLength(0);
 
     await f.edit(hub => {
       const plan = hub.coordination!.plans[0]!;
@@ -254,14 +259,12 @@ describe('scripted saved-result coordination gates', () => {
       placeTask(hub, source.id, 'repair', 'start', 1, { at });
       expect(gate.id).toBe(gateId);
     });
-    expect(await f.route(f.request)).toEqual({ status: 'accepted' });
+    // The milestone landed: the release carries the paragraph. The routing seam reports no
+    // edge of its own, so the host's release pass is exercised in the host-level tests.
     const task = f.task();
     expect(task.columnId).toBe('review');
     expect(task.scriptedHandoff?.instruction).toContain('Review this result');
-    expect(task.scriptedHandoff?.instruction).toContain('Read the source implementation first.');
-    const releases = f.hubs.requireHub('hub').coordination?.releases ?? [];
-    expect(releases).toHaveLength(1);
-    expect(releases[0]).toMatchObject({ planId, gateId, outcome: 'pending', requestId: 'delivery', entryId: task.stageEntry?.id, paragraph: 'Read the source implementation first.' });
+    expect(task.heldEntry?.entryId).toBe(task.stageEntry?.id);
     await f.close();
   });
 
@@ -274,6 +277,7 @@ describe('scripted saved-result coordination gates', () => {
       const deps = operationDeps();
       const draft = createCoordinationPlan(hub, { ownerTaskId: planner.id }, deps);
       const plan = patchCoordinationPlan(hub, draft.id, { expectedRevision: draft.revision, addMembers: [driver.id], upsertGates: [{ taskId: 'task', columnId: 'review', prerequisites: [], unlockContext: 'The reviewed note applies now.' }] }, deps).plan;
+      fillMissingContext(hub, plan.id);
       startCoordinationPlan(hub, plan.id, { expectedRevision: plan.revision, message: 'Start the plan.' }, deps);
     });
     expect(await f.route(f.request)).toEqual({ status: 'accepted' });
