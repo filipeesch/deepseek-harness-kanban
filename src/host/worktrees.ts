@@ -22,7 +22,8 @@ import { CreateRecovery, type CreateRoute } from './worktree-create-recovery.js'
 import { CreateFailureClassifier } from './worktree-create-failure.js';
 
 export interface WorktreeStore {
-  locate(taskId: string): { hubId: string; hub: HubState; task: Task; project: Project };
+  /** Stored references, not copies: a caller reads them and writes only through transactTask. */
+  locate(taskId: string): { hubId: string; hub: Readonly<HubState>; task: Readonly<Task>; project: Readonly<Project> };
   transactTask<T>(taskId: string, change: (draft: HubState) => T | Promise<T>, beforeCommit?: () => void): Promise<T>;
   /** The lightweight binding projection every destructive decision reads. */
   worktreeBindings(): readonly WorktreeBinding[];
@@ -271,7 +272,14 @@ export class WorktreeCoordinator {
     return { kind: 'create', mode: 'new', path: request.path ?? derived.path, branchName: request.branchName ?? derived.branchName, ...(source === undefined ? {} : { sourceBranch: source }) };
   }
 
-  private hubAfter(taskId: string, fallback: HubState): HubState { try { return this.store.locate(taskId).hub; } catch { return fallback; } }
+  /**
+   * The Hub a request resolves with. The store hands out stored references, and a request's
+   * caller may keep what it returns, so the result is a detached copy. A request is rare, so
+   * the copy is not on a hot path.
+   */
+  private hubAfter(taskId: string, fallback: Readonly<HubState>): HubState {
+    try { return structuredClone(this.store.locate(taskId).hub) as HubState; } catch { return structuredClone(fallback) as HubState; }
+  }
 
   async retry(taskId: string, options: { background?: boolean } = {}): Promise<HubState> {
     const before = this.read(taskId).hub;

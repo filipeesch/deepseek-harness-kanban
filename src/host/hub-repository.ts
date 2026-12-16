@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { KanbanError, invariant } from '../shared/errors.js';
-import type { AgentModelFallback, AutoModePause, Board, BoardSettings, ContextOperation, HubSchedule, HubState, HubTask, KanbanMeta, KanbanState, NewTask, Note, OperationRequest, Project, ProjectInput, TaskAttachment, Workflow } from '../shared/types.js';
+import type { AgentModelFallback, AutoModePause, Board, BoardSettings, ContextOperation, HubSchedule, HubState, HubTask, KanbanMeta, KanbanSettings, KanbanState, NewTask, Note, OperationRequest, Project, ProjectInput, TaskAttachment, Workflow } from '../shared/types.js';
 import { repositoryLane } from './repository-lane.js';
 import type { HubStorage } from '../shared/ports.js';
 import { HubStateSchema, initialHubState, defaultHubState } from '../domain/hub-schema.js';
@@ -328,10 +328,15 @@ export class HubRepository {
       .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id));
   }
 
+  /** The public settings record the snapshot carries, without a Hub copy. */
+  settingsRevisionView(): KanbanSettings {
+    return { revision: this.meta.settingsRevision, ...(this.meta.worktreeBasePath ? { worktreeBasePath: this.meta.worktreeBasePath } : {}) };
+  }
+
   snapshot(): KanbanState {
     return {
       hubs: this.list(),
-      settings: { revision: this.meta.settingsRevision, ...(this.meta.worktreeBasePath ? { worktreeBasePath: this.meta.worktreeBasePath } : {}) },
+      settings: this.settingsRevisionView(),
     };
   }
 
@@ -370,6 +375,13 @@ export class HubRepository {
 
   requireTask(taskId: string): LocatedTask {
     const found = this.findTask(taskId);
+    invariant(found, 'TASK_NOT_FOUND', 'Task does not exist.');
+    return found;
+  }
+
+  /** One task's stored references, or a refusal when it does not exist. Treat the result as read-only. */
+  requireTaskView(taskId: string): LocatedTaskView {
+    const found = this.findTaskView(taskId);
     invariant(found, 'TASK_NOT_FOUND', 'Task does not exist.');
     return found;
   }

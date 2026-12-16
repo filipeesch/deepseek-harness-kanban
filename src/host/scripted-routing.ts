@@ -9,7 +9,7 @@ import type { ScriptedHold } from '../shared/scripted.js';
 import type { PendingUserWork, PendingUserWorkKind, Task } from '../shared/types.js';
 import type { StageEntryOrigin } from '../shared/task-history.js';
 import type { SessionPort } from '../shared/ports.js';
-import type { HubRepository, LocatedTask } from './hub-repository.js';
+import type { HubRepository, LocatedTask, LocatedTaskView } from './hub-repository.js';
 import type { SupervisorRoute, SupervisorRouteOutcome } from './scripted-supervisor.js';
 
 export interface ScriptedRoutingPorts {
@@ -24,7 +24,7 @@ export interface ScriptedRoutingPorts {
   /** Whether a card waits for the person, from facts already resolved; absent counts a card as working. */
   ownerWaiting?(taskId: string): boolean;
 }
-function sameContext(left: LocatedTask, right: LocatedTask): boolean {
+function sameContext(left: LocatedTaskView, right: LocatedTaskView): boolean {
   return left.project.projectPath === right.project.projectPath && left.task.effectiveCwd === right.task.effectiveCwd
     && JSON.stringify(left.task.sessionIds) === JSON.stringify(right.task.sessionIds)
     && JSON.stringify(left.task.closedSessionIds) === JSON.stringify(right.task.closedSessionIds);
@@ -33,7 +33,7 @@ function sameContext(left: LocatedTask, right: LocatedTask): boolean {
  * The facts one refusal reads. Conversation reports are the caller's observation, so the
  * final transactional check passes none and re-decides only what it can re-read itself.
  */
-function holdInput(located: LocatedTask, request: SupervisorRoute, pending: readonly PendingUserWorkKind[], conversations: readonly HoldConversation[], at: string, reserved: boolean): ScriptedHoldInput {
+function holdInput(located: LocatedTaskView, request: SupervisorRoute, pending: readonly PendingUserWorkKind[], conversations: readonly HoldConversation[], at: string, reserved: boolean): ScriptedHoldInput {
   const task = located.task;
   return {
     task: {
@@ -61,14 +61,17 @@ export function createScriptedRouter(ports: ScriptedRoutingPorts): (request: Sup
     // never presented as a durable hold, because the replacement entry owns the outcome.
     const held = (value?: ScriptedHold): SupervisorRouteOutcome => value === undefined || value.code === 'stale-authority' ? { status: 'held' } : { status: 'held', hold: value };
     const unreadable = (): SupervisorRouteOutcome => ({ status: 'held', hold: { code: 'conversation-unreadable', at: now() } });
-    const initial = ports.hubs.findTask(taskId);
+    // The router only reads these values and re-reads after every await; the placement below
+    // works on the transaction's own draft. Stored objects are replaced on commit, so a view
+    // held across an await is the state of the moment it was read, as a copy would be.
+    const initial = ports.hubs.findTaskView(taskId);
     if (!initial || request.signal.aborted) return { status: 'held' };
     const reserved = () => ports.reserved?.(taskId) === true;
     const conversations: HoldConversation[] = [];
     let refused = false;
     for (const sessionId of initial.task.sessionIds) {
       if (initial.task.closedSessionIds.includes(sessionId)) continue;
-      const latest = ports.hubs.findTask(taskId);
+      const latest = ports.hubs.findTaskView(taskId);
       if (!latest || request.signal.aborted) return { status: 'held' };
       if (!sameContext(initial, latest)) return { status: 'held' };
       // Authority, context and task-level guards are re-decided before every awaited conversation read.
@@ -85,7 +88,7 @@ export function createScriptedRouter(ports: ScriptedRoutingPorts): (request: Sup
       // Delivery is already refused; the remaining conversations cannot change that verdict.
       if (!report.idle) { refused = true; break; }
     }
-    const afterReads = ports.hubs.findTask(taskId);
+    const afterReads = ports.hubs.findTaskView(taskId);
     if (!afterReads || request.signal.aborted || !sameContext(initial, afterReads)) return { status: 'held' };
     const structural = evaluateScriptedHold(holdInput(afterReads, request, [], conversations, now(), reserved()));
     if (structural) return held(structural);
@@ -95,7 +98,7 @@ export function createScriptedRouter(ports: ScriptedRoutingPorts): (request: Sup
     let pending: PendingUserWork;
     try { pending = await ports.pending(afterReads.task); } catch { return unreadable(); }
     // Re-read the task once more: the pending source awaited above can itself be slow.
-    const afterPending = ports.hubs.findTask(taskId);
+    const afterPending = ports.hubs.findTaskView(taskId);
     if (!afterPending || request.signal.aborted || !sameContext(initial, afterPending)) return { status: 'held' };
     const heldAfterReads = evaluateScriptedHold(holdInput(afterPending, request, pending.kinds, conversations, now(), reserved()));
     if (heldAfterReads) return held(heldAfterReads);
@@ -105,7 +108,7 @@ export function createScriptedRouter(ports: ScriptedRoutingPorts): (request: Sup
       const board = task && hub.boards.find(value => value.id === task.boardId);
       const project = task && hub.projects.find(value => value.id === task.projectId);
       if (!task || !board || !project) return { status: 'held' } as const;
-      const latest: LocatedTask = { hubId: hub.id, hub, task, board, project };
+      const latest: LocatedTaskView = { hubId: hub.id, hub, task, board, project };
       if (request.signal.aborted || !sameContext(initial, latest)) return { status: 'held' } as const;
       // Re-read only what this transaction can observe; the conversation reports belong to
       // the awaited admission above and native delivery enforces its own idleness.

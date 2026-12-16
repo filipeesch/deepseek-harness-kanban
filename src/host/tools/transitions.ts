@@ -1,5 +1,5 @@
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
-import type { LocatedTask } from '../hub-repository.js';
+import type { LocatedTask, LocatedTaskView } from '../hub-repository.js';
 import { defaultDestination, transitionTargets } from '../../domain/transitions.js';
 import { recordedTransition, staleTransitionMessage } from '../../domain/transition-route.js';
 import { AGENT_TRANSITION_REASON_LIMIT, normalizeTransitionReason } from '../../domain/transition-reason.js';
@@ -9,7 +9,7 @@ import { currentStageIdentity, effectiveCoordinationRules, governingCoordination
 import type { Column } from '../../shared/types.js';
 import { invariant } from '../../shared/errors.js';
 import { flag, normal, text } from './support.js';
-import { requireOwnTask, requireTask, type TaskScopeSource, type ToolArgs } from './scope.js';
+import { requireOwnTask, requireTask, requireTaskView, type TaskScopeSource, type ToolArgs } from './scope.js';
 
 /** The routing write one task accepts: a configured target with its reason and values, or a clear. */
 export interface TransitionWrite { columnId?: string; reason?: string; parameters?: Record<string, string> }
@@ -36,7 +36,7 @@ function described(column: Column) {
  * resolved to the card titles and stage names the person reads. It is a real held
  * request, never a future rule, and it is told apart from a missing workflow route.
  */
-function coordinationHoldView(located: LocatedTask) {
+function coordinationHoldView(located: LocatedTaskView) {
   // A held entry is the live form of a hold: the card already sits in the destination.
   // A request retained at its source before the upgrade is still reported the same way.
   const hold = located.task.heldEntry?.hold ?? located.task.pendingTransition?.coordination;
@@ -95,7 +95,7 @@ function withCoordinationGate<T extends object>(view: T, located: LocatedTask, d
 }
 
 /** One task's routing view: its stage, its configured targets, and its declaration. */
-function transitionView(located: LocatedTask, destinationId?: string, port?: TaskRoutingPort) {
+function transitionView(located: LocatedTaskView, destinationId?: string, port?: TaskRoutingPort) {
   const { task, board, hubId } = located;
   const source = board.workflow.columns.find(column => column.id === task.columnId);
   const recorded = task.recordedTransition;
@@ -145,7 +145,8 @@ export function transitionTools(port: TaskRoutingPort): ToolDefinition[] {
     normal('list_allowed_transitions',
       'List the transitions configured by the current stage of the task, with the condition attached to each destination, the destination used when nothing is declared, and the transition currently declared. Read this before choosing where the task goes next. Accepts a task identifier; a task conversation resolves its own task. Optionally inspect an existing destination by ID, including its declared parameter names and descriptions, without claiming it is configured. When a Coordination Plan gate guards the destination, the card still moves there at once: the plan holds only that stage\'s instruction and context until its milestones are proven and a slot is free, and the receipt says so.',
       { task_id: text('Task ID. Optional in a task conversation.'), destination_id: text('Optional existing destination stage ID to inspect, even when not configured as a target.') },
-      async (args, exec) => transitionView(requireTask(port, args as ToolArgs, exec), args.destination_id, port),
+      // A read-only listing: it resolves the card without copying its Hub.
+      async (args, exec) => transitionView(requireTaskView(port, args as ToolArgs, exec), args.destination_id, port),
       true),
     normal('set_next_transition',
       'Declare the transition the task follows at the end of this turn, and the reason for it. Use it when the user asked for that transition, when this conversation\'s stage instruction asked for it, when a message from another task explicitly asks for it, or when your preset\'s guidance directs it; a preset can set a stricter rule for when to declare. A request from another task does not override this task\'s stage: the destination must be one the current stage configures unless the exception flag applies. The reason is required and at most ' + AGENT_TRANSITION_REASON_LIMIT + ' characters. The conditions listed with each destination guide the choice and the host does not evaluate them; when the task moves, the destination\'s scripted entry, pending work, and the entry and admission guards still apply. A Coordination Plan gate on the destination does not keep the task in its current stage: the task moves to the destination and the plan withholds that stage\'s instruction and context until its turn. Pass column_id from list_allowed_transitions together with reason; omit column_id, reason, parameters, and exception to clear the declaration, which carries none of them. The call never moves the task, sends a message, or changes auto mode. An ordinary declaration arms the next completed turn; an exceptional declaration can be admitted only on the observed completion of its originating turn. Both remain subject to entry and admission guards, regardless of auto mode. A conversation that does not own the current stage keeps answering normally and declares a transition only when the user or the owning conversation explicitly asks: the plugin does not refuse such a declaration, and only the owning conversation\'s completed turn can arm an advance. Only the task owning this conversation can be affected.',

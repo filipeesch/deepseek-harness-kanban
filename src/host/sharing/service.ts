@@ -82,7 +82,7 @@ export class HubSharingService {
   views(): Record<string, HubSharingView> {
     const result: Record<string, HubSharingView> = {};
     for (const record of this.options.store.list()) {
-      const hub = this.options.hubs.get(record.hubId);
+      const hub = this.options.hubs.viewHub(record.hubId);
       if (!hub) continue;
       result[record.hubId] = this.viewOf(record, hub);
     }
@@ -91,11 +91,11 @@ export class HubSharingService {
 
   view(hubId: string): HubSharingView | undefined {
     const record = this.options.store.load(hubId);
-    const hub = this.options.hubs.get(hubId);
+    const hub = this.options.hubs.viewHub(hubId);
     return record && hub ? this.viewOf(record, hub) : undefined;
   }
 
-  private viewOf(record: HubSharingRecord, hub: HubState): HubSharingView {
+  private viewOf(record: HubSharingRecord, hub: Readonly<HubState>): HubSharingView {
     const provider = this.options.providers.describe(record.binding);
     const context: SharingViewContext = {
       provider,
@@ -107,7 +107,7 @@ export class HubSharingService {
 
   publishedHubs(): Array<{ hubId: string; intervalMinutes: number }> {
     return this.options.store.list()
-      .filter(record => record.preview === null && this.options.hubs.get(record.hubId) !== undefined)
+      .filter(record => record.preview === null && this.options.hubs.viewHub(record.hubId) !== undefined)
       .map(record => ({ hubId: record.hubId, intervalMinutes: record.binding.intervalMinutes }));
   }
 

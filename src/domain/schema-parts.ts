@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { parseWorkflow } from './workflow.js';
+import { BoundedCache } from './bounded-cache.js';
 import { canonicalScripted, scriptedDefinitionSchema } from './scripted-definition.js';
 import { canonicalDecision, decisionDefinitionSchema, DECISION_LIMITS } from './decision-definition.js';
 import { scriptedControlSchema, scriptedHandoffSchema, parameterValuesSchema, taskStageEntrySchema } from './scripted-state.js';
@@ -320,11 +321,44 @@ function workflowShape(value: Workflow, includeLayout: boolean, includeIdentity 
   });
 }
 
+/**
+ * What a Hub parse needs from one workflow document, derived once per distinct text: the
+ * canonical form of the parsed workflow and each stage's authored description, or the
+ * message of the parse error. Only immutable derived values are kept, never the parsed
+ * workflow object, so no caller can alter what another one reads.
+ */
+export type WorkflowParseFacts =
+  | { readonly ok: true; readonly canonical: string; readonly descriptions: ReadonlyMap<string, string | undefined> }
+  | { readonly ok: false; readonly message: string };
+
+const PARSE_FACTS_ENTRIES = 64;
+/** Characters of workflow text the remembered documents may hold together (about 8 MB of text). */
+const PARSE_FACTS_TEXT = 4_000_000;
+const parseFactsCache = new BoundedCache<string, WorkflowParseFacts>(PARSE_FACTS_ENTRIES, PARSE_FACTS_TEXT);
+
+/** Parse a workflow document at most once while its text stays remembered. */
+export function workflowParseFacts(yaml: string): WorkflowParseFacts {
+  const known = parseFactsCache.get(yaml);
+  if (known !== undefined) return known;
+  let facts: WorkflowParseFacts;
+  try {
+    const parsed = parseWorkflow(yaml);
+    facts = { ok: true, canonical: canonicalWorkflow(parsed), descriptions: new Map(parsed.columns.map(column => [column.id, column.description])) };
+  } catch (error) {
+    facts = { ok: false, message: error instanceof Error ? error.message : 'Invalid workflow YAML.' };
+  }
+  parseFactsCache.set(yaml, facts, yaml.length);
+  return facts;
+}
+
+/** Test seam: forget every remembered document. */
+export function clearWorkflowParseFacts(): void { parseFactsCache.clear(); }
+
 /** Recover stage descriptions omitted by older persisted projections, without changing YAML. */
 export function restoreLegacyStageDescriptions(value: Workflow, yaml: string): Workflow {
-  let authored: Workflow;
-  try { authored = parseWorkflow(yaml); } catch { return value; }
-  const descriptions = new Map(authored.columns.map(column => [column.id, column.description]));
+  const facts = workflowParseFacts(yaml);
+  if (!facts.ok) return value;
+  const descriptions = facts.descriptions;
   let changed = false;
   const columns = value.columns.map(column => {
     const description = descriptions.get(column.id);
