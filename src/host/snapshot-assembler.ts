@@ -1,4 +1,4 @@
-import type { ConversationFacts, HubSharingView, KanbanState, SharingAuthView } from '../shared/types.js';
+import type { ConversationFacts, HubSharingView, HubState, KanbanSettings, KanbanState, SharingAuthView } from '../shared/types.js';
 import type { HubRepository } from './hub-repository.js';
 import type { GoogleDriveAuthCoordinator } from './sharing/auth-coordinator.js';
 
@@ -15,8 +15,30 @@ export function publicKanbanState(state: KanbanState): KanbanState {
   return state;
 }
 
+/**
+ * The public state built from the stored Hubs without copying them. Each Hub is a shallow
+ * object whose task list is rebuilt: a task without scripted control is the stored object,
+ * and one with it is a shallow copy that omits the field. Boards, projects, notes, and
+ * coordination are shared with the stored state, which is replaced on commit and never
+ * mutated in place, so a published state is a consistent snapshot of the moment it was built.
+ * The state leaves the process through remote serialization; nothing may write into it.
+ */
+export function publicStateOf(hubs: readonly Readonly<HubState>[], settings: KanbanSettings): KanbanState {
+  return {
+    hubs: hubs.map(hub => ({
+      ...hub,
+      tasks: hub.tasks.map(task => {
+        if (task.scripted === undefined) return task;
+        const { scripted: _private, ...visible } = task;
+        return visible;
+      }),
+    })),
+    settings,
+  };
+}
+
 export interface SnapshotAssemblerOptions {
-  hubs: Pick<HubRepository, 'snapshot'>;
+  hubs: Pick<HubRepository, 'hubViews' | 'settingsRevisionView'> | Pick<HubRepository, 'snapshot'>;
   /** The team-sharing views for every Hub, when publishing is available. */
   sharing?: () => Record<string, HubSharingView>;
   sharingAuth?: GoogleDriveAuthCoordinator;
@@ -111,7 +133,7 @@ export class SnapshotAssembler {
     // together, after that await, or a Hub write during the await would label the old
     // state with the new revision and the client would never receive the new state.
     const sharingAuth = await this.auth(options.refreshAuth === true, options.allowAuthRefresh !== false);
-    const state = this.stateCache ??= publicKanbanState(this.options.hubs.snapshot());
+    const state = this.stateCache ??= this.buildState();
     const stateRevision = this.revision;
     // Hash only when the repository revision changes; an unchanged state cannot alter
     // the sharing projection, so its signature is reused with the cached sharing views.
@@ -129,6 +151,14 @@ export class SnapshotAssembler {
       sharing: this.sharingCache,
       ...(sharingAuth === undefined ? {} : { sharingAuth }),
     };
+  }
+
+  /** The public state: from Hub views without copies, or from a detached snapshot for a source that offers only that. */
+  private buildState(): KanbanState {
+    const source = this.options.hubs;
+    return 'hubViews' in source
+      ? publicStateOf(source.hubViews(), source.settingsRevisionView())
+      : publicKanbanState(source.snapshot());
   }
 
   private async auth(force: boolean, allowRefresh = true): Promise<SharingAuthView | undefined> {

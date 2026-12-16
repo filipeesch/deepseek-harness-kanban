@@ -72,7 +72,7 @@ import { effectiveBoardModel, effectiveBoardPreset } from '../domain/board-prese
 import { agentFor, authoredMainAgent, stageAgent } from '../domain/agents.js';
 import { addressedConversationId, agentConversationId, conversationAgent, mainConversationId, ownerConversationId, ownsStage, stageConversationId, stageRecipientAgent } from '../domain/conversation-role.js';
 import { addHeldMessage, dropHeldMessages, heldMessagesFor, recordReleased, takeHeldMessage, wasReleased } from '../domain/held-message.js';
-import type { LocatedTask, TaskSummary } from './hub-repository.js';
+import type { LocatedTask, LocatedTaskView, TaskSummary } from './hub-repository.js';
 import { RepositoryWorktreeStore, TaskLocator } from './task-locator.js';
 import { QuestionIndex, compactQuestionEvents, type QuestionSessionRecord } from '../questions/indexer.js';
 import type { HumanReply } from '../questions/answer-reply.js';
@@ -561,7 +561,10 @@ export class KanbanApp {
  /** The first/default Hub facade retained for single-Hub callers and tests. */
  get store():HubStore{return this.hubs.defaultHub();}
  private hubStore(hubId?:string):HubStore{return this.hubs.hub(this.hubs.resolveHubId(hubId));}
+ /** A detached copy, for a caller that mutates the task or keeps it across a commit. */
  private locatedTask(taskId:string):LocatedTask{return this.hubs.requireTask(taskId);}
+ /** The stored task without a copy, for a caller that only reads it. Treat every field as read-only. */
+ private locatedView(taskId:string):LocatedTaskView{return this.hubs.requireTaskView(taskId);}
  private changed():void{if(this.disposed)return;for(const listener of this.listeners){try{listener();}catch(error){this.options.report?.(error);}}}
  /**
   * Re-project one conversation's derived facts after a host-side change that emitted
@@ -721,7 +724,7 @@ export class KanbanApp {
  /** Resolves when the background startup reconciliation and any retained checkout check have finished. */
  async whenSettled():Promise<void>{await this.startup.whenSettled();await this.retainedPrune;}
  private async repairInterruptedTransition(summary:TaskSummary):Promise<void>{
-  const located=this.locator.byTask(summary.taskId);const task=located?.task;if(!located||!task)return;
+  const located=this.locator.viewByTask(summary.taskId);const task=located?.task;if(!located||!task)return;
   const interrupted=task.pendingTransition;
   if(interrupted?.exceptionUnfinalized!==undefined){
    await this.hubStore(located.hubId).transact(d=>{const t=d.tasks.find(value=>value.id===task.id);if(t?.pendingTransition?.id!==interrupted.id||t.pendingTransition.exceptionUnfinalized!==interrupted.exceptionUnfinalized)return;delete t.pendingTransition;if(t.recordedTransition?.exception?.id===interrupted.exceptionUnfinalized)delete t.recordedTransition;});
@@ -1472,7 +1475,7 @@ export class KanbanApp {
   */
  private async reconcileTaskInstructionPending(taskId:string):Promise<void>{
   if(!this.options.history)return;
-  const located=this.locator.byTask(taskId);if(!located)return;
+  const located=this.locator.viewByTask(taskId);if(!located)return;
   const task=located.task;const marker=task.instructionPending;if(!marker||marker.columnId!==task.columnId)return;
   const entryId=task.stageEntry?.id;
   let resolved=false;
@@ -1587,7 +1590,7 @@ export class KanbanApp {
   * never touched.
   */
  private async reconcileFirstStart(taskId:string):Promise<void>{
-  const located=this.locator.byTask(taskId);const record=located?.task.firstStart;
+  const located=this.locator.viewByTask(taskId);const record=located?.task.firstStart;
   if(!located||record===undefined||record.status!=='pending')return;
   const task=located.task;
   const entryCurrent=task.columnId===record.columnId&&task.instructionPending?.columnId===record.columnId&&task.instructionPending.enteredAt===record.enteredAt;
@@ -1727,11 +1730,11 @@ export class KanbanApp {
  }
  async branches(taskId:string):Promise<string[]>{const located=this.locatedTask(taskId);return this.git.branches(requireGitProject(located.project),located.task.sessionIds);}
  async worktreeDefault(taskId:string):Promise<WorktreeDefaults>{
-  const located=this.locatedTask(taskId);return this.worktreeDefaultsFor(located.task);
+  const located=this.locatedView(taskId);return this.worktreeDefaultsFor(located.task);
  }
- private async worktreeDefaultsFor(task:HubTask):Promise<WorktreeDefaults>{
-  const located=this.locator.byTask(task.id);invariant(located,'TASK_NOT_FOUND','Task does not exist.');
-  const project=requireGitProject(located.project);const state=this.hubs.snapshot();const basePath=state.settings.worktreeBasePath;const slug=taskTitleSlug(task.title);
+ private async worktreeDefaultsFor(task:Readonly<HubTask>):Promise<WorktreeDefaults>{
+  const located=this.locator.viewByTask(task.id);invariant(located,'TASK_NOT_FOUND','Task does not exist.');
+  const project=requireGitProject(located.project);const basePath=this.hubs.settingsView().worktreeBasePath;const slug=taskTitleSlug(task.title);
   const branches=await this.git.branches(project,task.sessionIds);const occupied=new Set<string>();
   for(const other of this.locator.summaries()){
    if(other.worktreePath)occupied.add(other.worktreePath);
@@ -1950,7 +1953,7 @@ export class KanbanApp {
   * @param attachmentId - the recorded identity.
   */
  async readTaskAttachment(hubId:string|undefined,taskId:string,attachmentId:string):Promise<ReadTaskAttachment>{
-  const resolved=hubId??this.locator.byTask(taskId)?.hubId;
+  const resolved=hubId??this.locator.viewByTask(taskId)?.hubId;
   invariant(resolved!==undefined,'TASK_NOT_FOUND','The task does not exist.');
   return this.taskAttachmentService().read(resolved,taskId,attachmentId);
  }
@@ -1998,7 +2001,7 @@ export class KanbanApp {
  private async sweepTaskAttachments(taskId:string,announce:boolean):Promise<void>{
   const store=this.options.taskAttachments;
   if(store===undefined)return;
-  const task=this.locator.byTask(taskId)?.task;
+  const task=this.locator.viewByTask(taskId)?.task;
   if(task===undefined)return;
   try{await store.removeUnreferenced(taskId,new Set(taskAttachments(task).map(attachment=>attachment.id)));}
   catch(error){
@@ -2344,7 +2347,7 @@ export class KanbanApp {
  releaseSeparately(taskId:string,columnId:string,deliveredSessionId:string):Promise<void>{return this.releaseHeldMessages(taskId,columnId,deliveredSessionId);}
  /** Retire a batch entry only once its instruction and every handoff it carried are durable. */
  retireInstructionEntry(taskId:string,entryId:string):Promise<void>{return this.serial(async()=>{
-  const located=this.locator.byTask(taskId);
+  const located=this.locator.viewByTask(taskId);
   if(located===undefined)return;
   await this.hubs.hub(located.hubId).transact(draft=>{
    const current=draft.tasks.find(value=>value.id===taskId);const marker=current?.instructionPending;
@@ -2354,7 +2357,7 @@ export class KanbanApp {
  });}
  finalizeHeldMessages(taskId:string,ids:readonly string[]):Promise<void>{return this.serial(async()=>{
   if(ids.length===0)return;
-  const located=this.locator.byTask(taskId);
+  const located=this.locator.viewByTask(taskId);
   if(located===undefined)return;
   await this.hubs.hub(located.hubId).transact(draft=>{
    const task=draft.tasks.find(value=>value.id===taskId);
@@ -2489,7 +2492,7 @@ export class KanbanApp {
  private async finalizeFirstStart(taskId:string,finalization:FirstStartFinalization):Promise<void>{
    const {identity,outcome}=finalization;
   for(let attempt=0;attempt<3;attempt++){
-   const located=this.locator.byTask(taskId);if(!located){this.unresolvedFirstStarts.delete(taskId);return;}
+   const located=this.locator.viewByTask(taskId);if(!located){this.unresolvedFirstStarts.delete(taskId);return;}
    try{
     await this.hubStore(located.hubId).transact(draft=>{
      const task=draft.tasks.find(value=>value.id===taskId);if(task===undefined)return;
@@ -2572,7 +2575,7 @@ export class KanbanApp {
     const settled=this.locatedTask(value);
     if(settled.task.worktree?.status!=='ready')throw settled.task.operation?.error??new KanbanError('WORKTREE_NOT_READY','The worktree creation did not complete; resolve it in the Git section before starting the first execution.');
    },
-   existingConversation:(value,columnId)=>{const task=this.locator.byTask(value);return task===undefined?undefined:stageConversationId(task.task,task.board.workflow,columnId);},
+   existingConversation:(value,columnId)=>{const task=this.locator.viewByTask(value);return task===undefined?undefined:stageConversationId(task.task,task.board.workflow,columnId);},
    // Native conversation creation is slow and belongs to this task only: it must
    // never hold the shared command lane. Its final commit re-enters the lane briefly.
    createConversation:async(value,columnId)=>({sessionId:await this.ensureStageConversation(value,columnId,{allowUndecided:false,outsideLane:true})}),
@@ -2718,7 +2721,7 @@ export class KanbanApp {
  }
  /** A restart cannot reconstruct the live token from persisted exception metadata. */
  exceptionalTransitionArmed(taskId:string,id:string):boolean{
-  const located=this.locator.byTask(taskId),recorded=located?.task.recordedTransition,owner=recorded?.exception;
+  const located=this.locator.viewByTask(taskId),recorded=located?.task.recordedTransition,owner=recorded?.exception;
   if(!located||!recorded||!owner||owner.id!==id||!openSessionIds(located.task).includes(owner.sessionId))return false;
   const state=this.exceptionalTurn.state(taskId,id);
   if(state===undefined)return false;
@@ -2825,7 +2828,7 @@ export class KanbanApp {
    case 'task.scriptedStop':{const task=this.locatedTask(command.taskId).task;invariant(task.scripted,'EXECUTION_NOT_FOUND','This task has no scripted execution.');await this.requireScripted().stop({taskId:task.id,entryId:task.scripted.entryId,executionId:command.executionId??task.scripted.executionId});break;}
    case 'board.scriptedApprove':await this.requireApproval().approve({boardId:command.boardId,stageId:command.stageId,fingerprint:command.fingerprint,stageGeneration:command.stageGeneration,...(command.taskId===undefined?{}:{taskId:command.taskId})},'review');break;
    case 'task.scriptedApprove':{
-    const located=this.locator.byTask(command.taskId);invariant(located,'TASK_NOT_FOUND','Task does not exist.');
+    const located=this.locator.viewByTask(command.taskId);invariant(located,'TASK_NOT_FOUND','Task does not exist.');
     if(located.task.scripted?.executionId!==command.executionId)throw new KanbanError('STALE_VERSION','The captured execution changed before approval. Review the current version.');
     const review=await this.scriptedReview({boardId:located.task.boardId,stageId:located.task.columnId,taskId:command.taskId});
     if(review.version.fingerprint!==command.fingerprint)throw new KanbanError('STALE_VERSION','The reviewed version changed before approval. Review the current version.');
@@ -2954,7 +2957,8 @@ export class KanbanApp {
  private async clearPending(taskId:string):Promise<void>{const located=this.locatedTask(taskId);const task=located.task;invariant(task.pendingTransition?.status!=='sending','EXECUTION_ADMISSION_PENDING','Wait until native prompt admission completes.');if(task.pendingTransition)await this.hubs.hub(located.hubId).transact(d=>{delete d.tasks.find(t=>t.id===taskId)!.pendingTransition;});}
  private stageInstructionDeps():StageInstructionDeps{
   return {
-   locate:taskId=>{const located=this.locatedTask(taskId);return {hubId:located.hubId,task:located.task,board:located.board};},
+   // Admission only reads the card and re-reads it after every await; its writes go through transact.
+   locate:taskId=>{const located=this.locatedView(taskId);return {hubId:located.hubId,task:located.task,board:located.board};},
    transact:(hubId,change)=>this.hubs.hub(hubId).transact(change),
    resolveSession:async(task,columnId)=>this.ensureStageConversation(task.id,columnId),
    releaseHeld:async(taskId,columnId,sessionId)=>{await this.releaseHeldMessages(taskId,columnId,sessionId);},
@@ -2962,7 +2966,7 @@ export class KanbanApp {
    // The same recipient rule the batch admission uses decides whether the instruction's
    // own first step owns this entry's acceptance.
    retainsEntry:(task,columnId,sessionId)=>{
-    const located=this.locator.byTask(task.id);
+    const located=this.locator.viewByTask(task.id);
     if(located===undefined||located.task.columnId!==columnId)return false;
     return heldMessagesFor(located.task,columnId).some(message=>addressedConversationId(located.task,message.agent)===sessionId);
    },
@@ -2976,7 +2980,7 @@ export class KanbanApp {
    },
    coordinationReleaseFor:(taskId,entryId,requestId)=>{
     if(entryId===undefined)return undefined;
-    const located=this.locator.byTask(taskId);if(located===undefined)return undefined;
+    const located=this.locator.viewByTask(taskId);if(located===undefined)return undefined;
     // The exact identity wins; a release committed for a manual move has no request
     // identity yet, so the entry it belongs to is the fallback binding.
     const pendingReleases=(located.hub.coordination?.releases??[]).filter(value=>value.taskId===taskId&&value.entryId===entryId&&(value.outcome==='pending'||value.outcome==='unconfirmed'));
@@ -3301,7 +3305,7 @@ export class KanbanApp {
  }
  private async expireExceptionalTurnNow(taskId:string,id:string):Promise<void>{
   if(this.exceptionalAdmissionTasks.has(taskId))return;
-  const located=this.locator.byTask(taskId);if(!located)return;
+  const located=this.locator.viewByTask(taskId);if(!located)return;
   await this.hubs.hub(located.hubId).transact(draft=>{operations.clearExceptionalTransition(draft,taskId,id,this.hubs.operationDeps());});
  }
  /** Wait for the host activity projection, then re-read it in the command lane. */
@@ -3310,14 +3314,14 @@ export class KanbanApp {
    for(let attempt=0;attempt<TURN_ADVANCE_SETTLE_ATTEMPTS;attempt++){
     await new Promise<void>(resolve=>setTimeout(resolve,TURN_ADVANCE_SETTLE_MS));
     if(!isObserved())return;
-    const located=this.locator.byTask(taskId);if(!located){return;}
+    const located=this.locator.viewByTask(taskId);if(!located){return;}
     const facts=new Map(await Promise.all(located.task.sessionIds.map(async id=>[id,await this.factsSource.read(id)] as const)));
     const decision=resolveAdvanceDecision(located.task,facts);
     if(decision.kind==='running'&&decision.sessions.includes(identity.sessionId)&&attempt+1<TURN_ADVANCE_SETTLE_ATTEMPTS)continue;
     if(decision.kind!=='advance'){await this.expireExceptionalTurn(taskId,identity.id);return;}
     await this.serial(async()=>{
      if(!isObserved())return;
-     const latest=this.locator.byTask(taskId);if(!latest)return;
+     const latest=this.locator.viewByTask(taskId);if(!latest)return;
      const currentFacts=new Map(await Promise.all(latest.task.sessionIds.map(async id=>[id,await this.factsSource.read(id)] as const)));
      if(resolveAdvanceDecision(latest.task,currentFacts).kind!=='advance'){await this.expireExceptionalTurnNow(taskId,identity.id);return;}
      this.exceptionalAdmissionTasks.add(taskId);
@@ -3376,7 +3380,7 @@ export class KanbanApp {
  }
  /** The frozen paragraph of the committed release this entry still owes, if any. */
  private pendingCoordinationRelease(taskId:string):{releaseId:string;paragraph?:string;requestId?:string;sessionId?:string}|undefined{
-  const located=this.locator.byTask(taskId);if(located===undefined)return undefined;
+  const located=this.locator.viewByTask(taskId);if(located===undefined)return undefined;
   const entryId=located.task.stageEntry?.id;if(entryId===undefined)return undefined;
   const release=(located.hub.coordination?.releases??[]).find(value=>value.taskId===taskId&&value.entryId===entryId&&(value.outcome==='pending'||value.outcome==='unconfirmed'));
   return release===undefined?undefined:{releaseId:release.id,...(release.paragraphDelivered===undefined||release.paragraphDelivered==='entry'?{paragraph:release.paragraph}:{}),...(release.requestId===undefined?{}:{requestId:release.requestId})};
@@ -3427,7 +3431,7 @@ export class KanbanApp {
  private async releaseHeldEntry(hubId:string,taskId:string):Promise<void>{
   // A release delivers into the card's conversations, so it waits for the same native
   // authority an advance would: no running turn, no question or approval for the person.
-  const located=this.locator.byTask(taskId);
+  const located=this.locator.viewByTask(taskId);
   if(located===undefined)return;
   let facts;
   try{facts=await Promise.all([...located.task.sessionIds].map(id=>this.factsSource.read(id)));}
@@ -3503,7 +3507,7 @@ export class KanbanApp {
   if(this.disposed)return;
   for(const taskId of this.hubs.coordinatedTaskIds()){
    if(this.deferredStarts.has(taskId)){this.deferredAgain.add(taskId);continue;}
-   const located=this.locator.byTask(taskId);if(located===undefined)continue;
+   const located=this.locator.viewByTask(taskId);if(located===undefined)continue;
    const status=located.task.deferredFirstStart?.status;if(status!=='held'&&status!=='released')continue;
    const deferred=located.task.deferredFirstStart!;
    const plan=(located.hub.coordination?.plans??[]).find(value=>value.id===deferred.planId);
@@ -3518,7 +3522,7 @@ export class KanbanApp {
   * is read against the live plan: a Stop or Start queued in between can never leave a
   * release behind a stopped plan or lose the one commitment this entry owns.
   */
- private async releaseDeferredFirstStart(located:LocatedTask):Promise<void>{
+ private async releaseDeferredFirstStart(located:LocatedTaskView):Promise<void>{
   const commitment=await this.hubs.hub(located.hubId).transact(draft=>{
    const task=draft.tasks.find(value=>value.id===located.task.id);
    const board=task&&draft.boards.find(value=>value.id===task.boardId);

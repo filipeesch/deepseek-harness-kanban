@@ -7,6 +7,7 @@ export interface HubStorage {
   /** After a rejected save, loadAll reads authoritative durable state or throws; a domain cache does not qualify. */
   readonly verifiedReadAfterFailedSave?: true;
   loadAll(): Promise<{ hubs: HubState[]; meta: KanbanMeta }>;
+  /** The storage owns `state`: the caller passes a copy it never touches again, so an adapter keeps it without copying. */
   saveHub(state: HubState): Promise<void>;
   deleteHub(id: string): Promise<void>;
   saveMeta(meta: KanbanMeta): Promise<void>;

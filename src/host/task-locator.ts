@@ -45,20 +45,22 @@ export class TaskLocator {
 export class RepositoryWorktreeStore implements WorktreeStore {
   constructor(private readonly hubs: HubRepository) {}
 
-  locate(taskId: string): { hubId: string; hub: HubState; task: Task; project: Project } {
-    const located = this.hubs.requireTask(taskId);
+  locate(taskId: string): { hubId: string; hub: Readonly<HubState>; task: Readonly<Task>; project: Readonly<Project> } {
+    // Every consumer reads the task, project, and Hub; a write goes through transactTask.
+    const located = this.hubs.requireTaskView(taskId);
     return { hubId: located.hubId, hub: located.hub, task: located.task, project: located.project };
   }
 
   transactTask<T>(taskId: string, change: (draft: HubState) => T | Promise<T>, beforeCommit?: () => void): Promise<T> {
-    const located = this.hubs.requireTask(taskId);
+    // Only the Hub identifier is needed: the transaction works on its own copy of the Hub.
+    const located = this.hubs.requireTaskView(taskId);
     return this.hubs.transact(located.hubId, change, undefined, beforeCommit);
   }
 
   worktreeBindings(): readonly WorktreeBinding[] { return this.hubs.worktreeBindings(); }
   hasOperations(): boolean { return this.hubs.taskSummaries().some(summary => summary.hasOperation); }
   worktreeBasePath(): string | undefined {
-    const value = this.hubs.snapshot().settings.worktreeBasePath;
+    const value = this.hubs.settingsView().worktreeBasePath;
     if (value === undefined) return undefined;
     // The stored setting is a real path today; resolving it here keeps the
     // discard's parent walk correct for any other writer of the setting.

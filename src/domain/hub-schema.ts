@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { localStageIdentitiesSchema } from './stage-identity.js';
 import type { Board, HubSchedule, HubState, HubTask, KanbanMeta, KanbanSettings } from '../shared/types.js';
 import { DEFAULT_WORKFLOW_YAML, parseWorkflow } from './workflow.js';
-import { absolutePath, baseTask, canonicalWorkflow, coordinationSchema, createTaskInvariantChecker, legacyHubRelation, id, modelSelection, nonempty, note, project, projectKey, revision, restoreLegacyStageDescriptions, storedProject, timestamp, workflow } from './schema-parts.js';
+import { absolutePath, baseTask, canonicalWorkflow, coordinationSchema, createTaskInvariantChecker, legacyHubRelation, id, modelSelection, nonempty, note, project, projectKey, revision, restoreLegacyStageDescriptions, storedProject, timestamp, workflow, workflowParseFacts } from './schema-parts.js';
 import { isTimeZone, parseCron } from './cron.js';
 import { normalizeLegacyHubRecord } from './legacy-hub-record.js';
 
@@ -85,12 +85,10 @@ export const HubStateSchema = z.strictObject({
       for (const key of value.allowedProjectKeys) if (!knownIdentities.has(key)) issue(['boards', index, 'allowedProjectKeys'], 'A board project scope must name a project of the Hub.');
     }
     if (!value.workflow.columns.some(item => item.id === value.workflow.initialColumnId)) issue(['boards', index, 'workflow', 'initialColumnId'], 'Initial column must exist.');
-    try {
-      const parsed = parseWorkflow(value.workflowYaml);
-      if (canonicalWorkflow(parsed) !== canonicalWorkflow(value.workflow)) issue(['boards', index, 'workflow'], 'Normalized workflow does not match workflowYaml.');
-    } catch (error) {
-      issue(['boards', index, 'workflowYaml'], error instanceof Error ? error.message : 'Invalid workflow YAML.');
-    }
+    // The parse is remembered by text: a Hub is parsed on every commit and its boards rarely change.
+    const facts = workflowParseFacts(value.workflowYaml);
+    if (!facts.ok) issue(['boards', index, 'workflowYaml'], facts.message);
+    else if (facts.canonical !== canonicalWorkflow(value.workflow)) issue(['boards', index, 'workflow'], 'Normalized workflow does not match workflowYaml.');
   }
   const checker = createTaskInvariantChecker(projectIds, issue);
   for (const [index, value] of state.tasks.entries()) {

@@ -85,7 +85,9 @@ class DomainHubStorage implements HubStorage {
   }
 
   async saveHub(state: HubState): Promise<void> {
-    await this.domain.table('hubs').put(state.id, structuredClone(state));
+    // The repository hands over its own copy and keeps none of it, and the storage domain keeps
+    // the record it receives without copying. A second copy here would only repeat that one.
+    await this.domain.table('hubs').put(state.id, state);
   }
 
   async deleteHub(id: string): Promise<void> {
