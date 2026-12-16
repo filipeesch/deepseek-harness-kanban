@@ -87,6 +87,8 @@ A compacted record is recoverable: the canonical conversation history replays in
 
 ## Host responsiveness acceptance
 
+The same lane runs a plan of 100 members whose gates form a chain over a frozen Hub of 250 tasks, computes its validation with the critical path, the width, and the per-member blocks of the summary, and fails when any run copies a Hub or reaches 50 ms of synchronous work.
+
 Using the attachment and sampling method above, run one 120-second window with a coordination plan of at least 40 members active, recording the active agent count, load average, plan size, and date with the profile under the ignored `.verification/` directory. Compare measured values with these absolute thresholds rather than with a before/after ratio: `structuredClone` under plugin frames below 0.3% of the window; `findTask`, `findTaskBySession`, `HubRepository.get`, and `HubRepository.list` each below 0.3%; no main-thread run attributed to the plugin of 100 ms or more; plugin inclusive frames, excluding `policiesFor`, projection reads, and process spawn, below 2%; and event-loop delay p99 below 50 ms in each 10-second window. A full heap snapshot under comparable load attributes less than 50 MB to the Hub-skill service and less than 40 MB to the question `sessions` table, with the question store as a whole below 60 MB. The Host restart onto a new build and the full heap snapshot each need the owner's authorization at that moment.
 
 ## Copy and parse cost

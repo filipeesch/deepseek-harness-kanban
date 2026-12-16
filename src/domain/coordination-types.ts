@@ -56,10 +56,34 @@ export interface CoordinationWakeAnalysis {
   readonly skipped: readonly CoordinationWakeMember[];
 }
 
+/** One gate a parallelism suggestion asks the planner to reconsider. */
+export interface CoordinationSuggestionLink {
+  readonly gateId: string;
+  /** The card that waits. */
+  readonly taskId: string;
+  /** The card whose milestone it waits for. */
+  readonly milestoneTaskId: string;
+  readonly milestoneStageId: string;
+  /** The change that would let the two cards overlap. */
+  readonly change: string;
+}
+
+/** A question about the milestone graph; it never blocks Start and never changes validity. */
+export interface CoordinationSuggestion {
+  readonly code: 'limited-parallelism';
+  /** The longest chain of cards that wait for each other. */
+  readonly criticalPath: number;
+  /** The most cards that can work at the same time under the host slot rule. */
+  readonly width: number;
+  readonly limit: number;
+  readonly message: string;
+  readonly links: readonly CoordinationSuggestionLink[];
+}
+
 /** The result of validating one plan for a read or a Start. */
 export type CoordinationValidation =
-  | { readonly ok: true; readonly members?: readonly CoordinationWakeMember[] }
-  | { readonly ok: false; readonly findings: readonly CoordinationFinding[]; readonly members?: readonly CoordinationWakeMember[] };
+  | { readonly ok: true; readonly members?: readonly CoordinationWakeMember[]; readonly assumedMaxParallel?: number; readonly suggestions?: readonly CoordinationSuggestion[] }
+  | { readonly ok: false; readonly findings: readonly CoordinationFinding[]; readonly members?: readonly CoordinationWakeMember[]; readonly assumedMaxParallel?: number; readonly suggestions?: readonly CoordinationSuggestion[] };
 
 /** The decision one authorized entry faces before placement. */
 export type CoordinationDecision =

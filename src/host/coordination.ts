@@ -6,6 +6,7 @@ import {
   coordinationPlanView,
   createCoordinationPlan,
   finishCoordinationWork,
+  normalizeMaxParallel,
   patchCoordinationPlan,
   startCoordinationPlan,
   stopCoordinationPlan,
@@ -16,7 +17,7 @@ import {
   type CoordinationStartInput,
   type CoordinationStopInput,
 } from '../domain/coordination-plan.js';
-import { planCoordinationDetail } from '../domain/coordination-view.js';
+import { memberBlocks, planCoordinationDetail, type CoordinationMemberBlock } from '../domain/coordination-view.js';
 import type { HubRepository } from './hub-repository.js';
 
 /** What one plan read reports: the record, its validation, and the expanded overview. */
@@ -25,6 +26,8 @@ export interface CoordinationPlanRead {
   readonly validation: ReturnType<typeof validateCoordinationPlan>;
   readonly detail?: ReturnType<typeof planCoordinationDetail>;
   readonly releases: readonly CoordinationRelease[];
+  /** The first milestone each waiting member still needs, read in place from the same Hub snapshot. */
+  readonly blocks?: ReadonlyMap<string, CoordinationMemberBlock>;
 }
 
 /** One member named in a small Start, Stop, or finish receipt. */
@@ -135,8 +138,10 @@ export class CoordinationPlans {
   }
 
   async stop(planId: string, input: CoordinationStopInput = {}): Promise<CoordinationStopResult> {
-    const { hubId } = this.requiredPlan(planId);
-    const stopped = await this.hubs.hub(hubId).stopCoordinationPlan(planId, input);
+    const { hubId, plan } = this.requiredPlan(planId);
+    // A halt message reaches only members that occupy a slot, read with the pending-work facts Start reads.
+    const nativeBusy = input.haltInFlight === true ? await this.busyPredicate(plan) : undefined;
+    const stopped = await this.hubs.hub(hubId).stopCoordinationPlan(planId, { ...input, ...(nativeBusy === undefined ? {} : { nativeBusy }) });
     const hub = this.hubs.requireHub(hubId);
     return { plan: stopped.plan, halted: stopped.affected.map(taskId => this.memberReceipt(hub, taskId)) };
   }
@@ -169,6 +174,7 @@ export class CoordinationPlans {
       validation: validateCoordinationPlan(hub, plan, { activationAt: this.hubs.operationDeps().now() }),
       detail: planCoordinationDetail(hub, plan),
       releases: hub.coordination?.releases ?? [],
+      blocks: memberBlocks(hub, plan),
     };
   }
 
@@ -189,10 +195,12 @@ export class CoordinationPlans {
       validation: validateCoordinationPlan(hub, current, { nativeBusy, activationAt: this.hubs.operationDeps().now() }),
       detail: planCoordinationDetail(hub, current),
       releases: hub.coordination?.releases ?? [],
+      blocks: memberBlocks(hub, current),
     };
   }
 
-  async validate(planId: string): Promise<ReturnType<typeof validateCoordinationPlan> | undefined> {
+  /** Validate the way the next Start would, optionally at the limit the caller will pass to Start. */
+  async validate(planId: string, options: { readonly maxParallel?: number; readonly suggestions?: boolean } = {}): Promise<ReturnType<typeof validateCoordinationPlan> | undefined> {
     const initial = this.hubOfPlan(planId);
     if (initial === undefined) return undefined;
     const plan = (initial.coordination?.plans ?? []).find(value => value.id === planId);
@@ -203,7 +211,12 @@ export class CoordinationPlans {
     if (hub === undefined) return undefined;
     const current = (hub.coordination?.plans ?? []).find(value => value.id === planId);
     if (current === undefined) return undefined;
-    return validateCoordinationPlan(hub, current, { nativeBusy, activationAt: this.hubs.operationDeps().now() });
+    return validateCoordinationPlan(hub, current, {
+      nativeBusy,
+      activationAt: this.hubs.operationDeps().now(),
+      ...(options.maxParallel === undefined ? {} : { maxParallel: normalizeMaxParallel(options.maxParallel) }),
+      ...(options.suggestions === true ? { suggestions: true } : {}),
+    });
   }
 
   async finish(taskId: string): Promise<CoordinationFinishResult> {

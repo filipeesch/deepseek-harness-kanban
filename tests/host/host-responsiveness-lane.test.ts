@@ -10,6 +10,8 @@ import { REFERENCE_LOG_SIZE, referenceLog } from '../support/reference-log.js';
 import { fixture, planWith, taskWithConversation } from './helpers.js';
 import { fillMissingContext } from '../support/coordination-context.js';
 import * as operations from '../../src/domain/hub-operations.js';
+import { validateCoordinationPlan } from '../../src/domain/coordination-plan.js';
+import { memberBlocks } from '../../src/domain/coordination-view.js';
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
@@ -93,6 +95,29 @@ async function coordinationLaneFixture(size = 45, held = 0, hubSize = 150) {
   }
   freezeStoredState(f.hubs);
   return { f, memberIds };
+}
+
+/** A plan of chained gates: each member waits for the previous one, the worst shape for the critical-path walk. */
+async function chainedPlanFixture(size = 100, hubSize = 250) {
+  const f = await fixture();
+  cleanups.push(async () => { await f.close(); });
+  await f.store.setWorkflow(WAKE_FLOW);
+  const owner = await f.store.createTask({ projectId: f.project.id, title: 'Owner', description: '' });
+  const memberIds: string[] = [];
+  for (let index = 0; index < size; index += 1) memberIds.push((await f.store.createTask({ projectId: f.project.id, title: 'Chained member ' + index, description: '' })).id);
+  const filler = Array.from({ length: hubSize - 1 - memberIds.length }, (_, index) => ({
+    id: 'filler-' + index, boardId: f.board.id, projectId: f.project.id, title: 'Filler ' + index, description: '', columnId: 'backlog', position: size + 1 + index,
+    sessionIds: [], closedSessionIds: [], effectiveCwd: f.projectPath, worktree: null, operation: null,
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+    stageEntry: { id: 'filler-entry-' + index, columnId: 'backlog', stageIdentity: 'backlog', enteredAt: '2026-01-01T00:00:00.000Z' },
+  }));
+  await f.store.transact(draft => { draft.tasks.push(...filler); });
+  expect(f.hubs.requireHub(f.hub.id).tasks).toHaveLength(hubSize);
+  const gates = memberIds.slice(1).map((memberId, index) => ({ taskId: memberId, columnId: 'apply', prerequisites: [{ taskId: memberIds[index]!, columnId: 'done' }], unlockContext: 'Go after the previous card.' }));
+  const plan = await planWith(f.store, { ownerTaskId: owner.id, members: memberIds, gates });
+  await f.store.transact(draft => { fillMissingContext(draft, plan.id); });
+  freezeStoredState(f.hubs);
+  return { f, planId: plan.id as string, size };
 }
 
 describe('host responsiveness fixture lane', () => {
@@ -309,6 +334,34 @@ describe('host responsiveness fixture lane', () => {
     // The passes released nothing and rewrote nothing: the held set is exactly what it was.
     expect(f.hubs.requireHub(f.hub.id).tasks.filter(task => task.heldEntry !== undefined).map(task => task.id).sort()).toEqual(heldBefore);
     expect(f.hubs.revision()).toBe(revision);
+  });
+
+
+  it('validates a 100-member chained plan with its critical path, width, and summary blocks over a frozen 250-task Hub with no Hub copy and under 50 ms', async () => {
+    const { f, planId, size } = await chainedPlanFixture();
+    const hub = f.hubs.requireHub(f.hub.id);
+    const plan = hub.coordination!.plans.find(value => value.id === planId)!;
+    const counter = countStructuredClones();
+    const durations: number[] = [];
+    let suggestionPath = 0;
+    try {
+      for (let run = 0; run < 5; run += 1) {
+        // The budget is for synchronous work, so it is measured as CPU time: wall time on a busy machine
+        // also counts the time the process was descheduled, which is not work the plugin did.
+        const started = process.cpuUsage();
+        const verdict = validateCoordinationPlan(hub, plan, { maxParallel: 6, suggestions: true });
+        const blocks = memberBlocks(hub, plan);
+        const used = process.cpuUsage(started);
+        durations.push((used.user + used.system) / 1000);
+        expect(verdict.ok).toBe(true);
+        suggestionPath = verdict.suggestions?.[0]?.criticalPath ?? 0;
+        expect(blocks.size).toBe(size - 1);
+      }
+    } finally { counter.restore(); }
+    // The whole chain is the critical path, found in one pass, and nothing copies the Hub.
+    expect(suggestionPath).toBe(size);
+    expect(counter.calls.filter(call => isHubClone(call.value))).toHaveLength(0);
+    for (const elapsed of durations) expect(elapsed).toBeLessThan(50);
   });
 
 });

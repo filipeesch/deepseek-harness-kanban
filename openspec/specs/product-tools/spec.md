@@ -1743,6 +1743,12 @@ The planner SHALL receive create, list, get, validate, patch, start, and stop co
 - **THEN** the receipt lists only the woken members, each with identifier, title, and current stage
 - **AND** it does not include the plan, its gates, or its paragraphs
 
+#### Scenario: Validate agrees with Start
+- **WHEN** the planner validates a plan in any state, optionally with the limit it will pass to Start
+- **THEN** the result carries the validity, the findings Start would refuse with, the limit it assumed, the wake eligibility of every member, and suggestions apart from the findings
+- **AND** an active plan reports the findings its next Start would report after a Stop
+- **AND** a suggestion never changes the validity and is returned only when the plan is large enough and its width is below the limit
+
 #### Scenario: Start refused for missing context
 - **WHEN** a member lacks a gate context for its current stage or for an agent stage it can reach
 - **THEN** Start is refused with each missing member and stage, and validation reports the same list before Start
@@ -1759,6 +1765,8 @@ The planner SHALL receive create, list, get, validate, patch, start, and stop co
 #### Scenario: Read the summary
 - **WHEN** the caller reads a plan with no filter and no `include`
 - **THEN** the result carries the header, the activation with its limit and message, the counts, and one line per member with its stage, wake state, time since the wake without a move, and open gates
+- **AND** each line states whether the member can be woken now and, when it cannot, the first milestone it still needs as a card and stage, how many more it needs, or the reason it waits
+- **AND** the summary of a 44-member plan whose members are all blocked stays under 8 KB
 - **AND** `members` is always the list of member identifiers and the wake eligibility report is a separate field
 - **AND** no gate paragraph is included
 

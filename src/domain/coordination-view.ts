@@ -12,8 +12,10 @@ import type {
   CoordinationTaskDetailView,
   CoordinationTaskGateDetail,
 } from '../shared/coordination.js';
+import { ownedStageTargets } from './coordination-route.js';
 import {
   achievableEntryFacts,
+  currentStageIdentity,
   coordinationPlanSlots,
   coordinationReservedSet,
   effectiveCoordinationRules,
@@ -21,6 +23,7 @@ import {
   reachedCoordinationStage,
   releasesOfTask,
   resolveCoordinationStage,
+  shownFindings,
   structuralFindings,
   validateCoordinationPlan,
   wakeAnalysis,
@@ -251,6 +254,51 @@ function memberViews(hub: Pick<HubState, 'tasks' | 'boards' | 'coordination'>, p
   });
 }
 
+/** What one member waits for: the first missing milestone by gate and prerequisite order, and how many others remain. */
+export interface CoordinationMemberBlock {
+  readonly taskId: string;
+  readonly stage: string;
+  readonly moreMissing?: number;
+}
+
+/**
+ * For every member of one plan, the first milestone it still needs. A member waits on the gates of
+ * the stage it sits in and of the stages it can enter next, and a held entry waits on its own gate.
+ * Reads the Hub in place and returns only members that wait for a milestone.
+ */
+export function memberBlocks(hub: Pick<HubState, 'tasks' | 'boards' | 'coordination'>, plan: CoordinationPlan): Map<string, CoordinationMemberBlock> {
+  const blocks = new Map<string, CoordinationMemberBlock>();
+  const gates = displayedGates(plan);
+  for (const memberId of plan.members) {
+    if (plan.finished?.[memberId] !== undefined) continue;
+    const task = hub.tasks.find(value => value.id === memberId);
+    const board = task === undefined ? undefined : hub.boards.find(value => value.id === task.boardId);
+    if (task === undefined || board === undefined) continue;
+    const relevant = new Set<string>();
+    const current = currentStageIdentity(board, task.columnId);
+    if (current !== undefined) relevant.add(current);
+    for (const target of ownedStageTargets(board.workflow, task.columnId)) relevant.add(currentStageIdentity(board, target) ?? target);
+    if (task.heldEntry?.hold.gateId !== undefined) {
+      const held = gates.find(gate => gate.id === task.heldEntry!.hold.gateId);
+      if (held !== undefined) relevant.add(held.stage.stageIdentity);
+    }
+    const missing: Array<{ taskId: string; stageIdentity: string; columnId: string }> = [];
+    for (const gate of gates) {
+      if (gate.taskId !== memberId || !relevant.has(gate.stage.stageIdentity)) continue;
+      for (const prerequisite of gate.prerequisites) {
+        if (reachedCoordinationStage(hub, prerequisite.taskId, prerequisite.stage.stageIdentity)) continue;
+        missing.push({ taskId: prerequisite.taskId, stageIdentity: prerequisite.stage.stageIdentity, columnId: prerequisite.stage.columnId });
+      }
+    }
+    const first = missing[0];
+    if (first === undefined) continue;
+    const milestoneBoard = cardBoard(hub as HubState, first.taskId);
+    const stage = milestoneBoard === undefined ? undefined : resolveCoordinationStage(milestoneBoard, { columnId: first.columnId, stageIdentity: first.stageIdentity });
+    blocks.set(memberId, { taskId: first.taskId, stage: stage?.name ?? first.columnId, ...(missing.length > 1 ? { moreMissing: missing.length - 1 } : {}) });
+  }
+  return blocks;
+}
+
 /** The plan summary the planning drawer reads without expanding any paragraph. */
 function planSummary(hub: HubState, plan: CoordinationPlan, achievable: ReadonlySet<string>, holds: ReadonlyMap<string, ActualHold>): CoordinationBoardPlanView {
   const owner = hub.tasks.find(task => task.id === plan.ownerTaskId);
@@ -283,11 +331,11 @@ function planSummary(hub: HubState, plan: CoordinationPlan, achievable: Readonly
       reason,
     });
   }
-  const validation = validateCoordinationPlan(hub, plan);
+  const shown = shownFindings(plan, validateCoordinationPlan(hub, plan));
   const structural = structuralFindings(hub, plan);
   const findings = [
     ...structural,
-    ...(validation.ok ? [] : validation.findings.filter(finding => !structural.some(value => value.code === finding.code && value.gateId === finding.gateId && value.message === finding.message))),
+    ...shown.filter(finding => !structural.some(value => value.code === finding.code && value.gateId === finding.gateId && value.message === finding.message)),
   ];
   const views = memberViews(hub, plan, gates, holds);
   const activation = plan.lastActive?.activation;
