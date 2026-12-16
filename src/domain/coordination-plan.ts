@@ -31,6 +31,7 @@ import { ensureLocalStageIdentity } from './stage-identity.js';
 import { ownedStageTargets } from './coordination-route.js';
 import { hasOnwardRoute, ownsStageRouting, transitionAccess } from './transitions.js';
 import { stageKind } from './stage-kind.js';
+import { parallelismSuggestions } from './coordination-suggestions.js';
 
 export type { CoordinationDecision, CoordinationFinding, CoordinationGateView, CoordinationMilestoneView, CoordinationPlanView, CoordinationValidation, CoordinationWakeAnalysis, CoordinationWakeMember } from './coordination-types.js';
 export type { CoordinationGate, CoordinationGateInput, CoordinationPlan, CoordinationPlanPatch } from '../shared/coordination.js';
@@ -416,10 +417,10 @@ export function startCoordinationPlan(hub: HubState, planId: string, input: Coor
   const validation = validateCoordinationPlan(hub, plan, { maxParallel, nativeBusy: input.nativeBusy, activationAt: at });
   invariant(validation.ok, 'PLAN_INVALID', 'The plan cannot start: ' + (validation.ok ? '' : validation.findings.map(finding => finding.message).join(' ')));
   const activation: CoordinationActivation = { id: deps.id(), at, message, maxParallel };
-  const analysis = wakeAnalysis(hub, plan, { maxParallel, activationId: activation.id, fresh: true, nativeBusy: input.nativeBusy, activationAt: at });
   // A restart after Stop wakes nobody new when every member was already woken: that is how a
-  // planner changes the limit. Start is refused only when nobody could ever be woken.
-  invariant(analysis.wakeable.length > 0 || analysis.members.some(member => member.alreadyWoken), 'PLAN_INVALID', 'The plan cannot start: no member can be woken.');
+  // planner changes the limit. Validation refuses only when nobody could ever be woken, and it is
+  // the single source of that refusal, so the wake report below only chooses whom to wake.
+  const analysis = wakeAnalysis(hub, plan, { maxParallel, activationId: activation.id, fresh: true, nativeBusy: input.nativeBusy, activationAt: at });
   const wakes: CoordinationWake[] = analysis.wakeable.map(member => ({
     taskId: member.taskId,
     at,
@@ -457,6 +458,8 @@ export function effectiveMaxParallel(plan: CoordinationPlan, override?: number):
 export interface CoordinationStopInput {
   readonly haltInFlight?: boolean;
   readonly message?: string;
+  /** Pending user work, read the way Start reads it: an unknown fact never frees a slot. */
+  readonly nativeBusy?: (taskId: string) => boolean;
 }
 
 export interface CoordinationStopResult {
@@ -477,8 +480,8 @@ export function stopCoordinationPlan(hub: HubState, planId: string, input: Coord
       const task = hub.tasks.find(value => value.id === memberId);
       const board = task === undefined ? undefined : hub.boards.find(value => value.id === task.boardId);
       if (task === undefined || board === undefined) return false;
-      if (task.pendingTransition?.coordination?.reason === 'waiting-for-slot') return false;
-      return memberInProgress(board, task);
+      // Only a member that occupies a slot is halted: a held entry or a blocked stage holds none.
+      return memberOccupiesSlot(hub, plan, task, board, input.nativeBusy);
     });
     const stopId = deps.id();
     const halts: CoordinationHalt[] = affected.map(taskId => ({ stopId, at, taskId, message, confirmed: false }));
@@ -678,7 +681,10 @@ export function achievableEntryFacts(hub: HubState, candidate?: CoordinationPlan
  * fixed point of every effective gate in the Hub, so a reciprocal pair of cards is
  * rejected only when it genuinely cannot make progress.
  */
-export function validateCoordinationPlan(hub: HubState, plan: CoordinationPlan, options: { readonly maxParallel?: number; readonly nativeBusy?: (taskId: string) => boolean; readonly activationAt?: string } = {}): CoordinationValidation {
+export function validateCoordinationPlan(hub: HubState, plan: CoordinationPlan, options: { readonly maxParallel?: number; readonly nativeBusy?: (taskId: string) => boolean; readonly activationAt?: string; /** Compute the parallelism suggestions; they are never part of the findings. */ readonly suggestions?: boolean } = {}): CoordinationValidation {
+  // One rule set for every state. An active plan is evaluated as the Start that would follow a Stop:
+  // fresh wake facts, the members already woken kept as woken, and the frozen limit unless one is passed.
+  // Start refuses on exactly these findings, so validation can never say valid where Start refuses.
   const structural = structuralFindings(hub, plan);
   const activation: CoordinationFinding[] = [];
   const achieved = achievableEntryFacts(hub, plan);
@@ -699,8 +705,8 @@ export function validateCoordinationPlan(hub: HubState, plan: CoordinationPlan, 
       });
     }
   }
-  if (plan.state !== 'active') {
-    const maxParallel = options.maxParallel ?? COORDINATION_LIMITS.defaultMaxParallel;
+  const maxParallel = options.maxParallel ?? effectiveMaxParallel(plan);
+  {
     const analysis = wakeAnalysis(hub, plan, {
       maxParallel,
       activationId: 'validate',
@@ -720,10 +726,18 @@ export function validateCoordinationPlan(hub: HubState, plan: CoordinationPlan, 
     }
     activation.push(...missingContextFindings(hub, plan));
     const findings = [...structural, ...activation];
-    return findings.length === 0 ? { ok: true, members: analysis.members } : { ok: false, findings, members: analysis.members };
+    // A suggestion is a question, never a finding: it cannot block Start or change the verdict.
+    const suggestions = options.suggestions === true && structural.length === 0
+      ? parallelismSuggestions(hub, plan, maxParallel, {
+        // Start activates the authored gates, so the suggestion reads the same revision.
+        gates: plan.gates,
+        identityOf: currentStageIdentity,
+        proven: (taskId, stageIdentity) => achieved.has(entryKey(taskId, stageIdentity)) && reachedCoordinationStage(hub, taskId, stageIdentity),
+      })
+      : undefined;
+    const extra = { members: analysis.members, assumedMaxParallel: maxParallel, ...(suggestions === undefined ? {} : { suggestions }) };
+    return findings.length === 0 ? { ok: true, ...extra } : { ok: false, findings, ...extra };
   }
-  const findings = [...structural, ...activation];
-  return findings.length === 0 ? { ok: true } : { ok: false, findings };
 }
 
 /** The moment a milestone entry was last proven, from the recorded entry facts. */
@@ -750,9 +764,17 @@ function memberInProgress(board: Board, task: Pick<HubTask, 'columnId' | 'pendin
   return pending !== undefined && active(pending);
 }
 
-/** Whether a card is only waiting in the slot queue: a held entry, or a request retained before the upgrade. */
-function slotHeldWaiting(task: Pick<HubTask, 'pendingTransition' | 'heldEntry'>): boolean {
-  return task.heldEntry?.hold.reason === 'waiting-for-slot' || task.pendingTransition?.coordination?.reason === 'waiting-for-slot';
+/**
+ * Whether a card is only waiting in the slot queue: a held entry, or a request retained before the upgrade.
+ * A member returning from a milestone block waits for a slot as soon as its milestones are proven, even
+ * before the marker's stored hold is rewritten, so every queue reading sees the same contenders.
+ */
+function slotHeldWaiting(hub: Pick<HubState, 'tasks' | 'boards' | 'coordination'>, plan: CoordinationPlan, task: Pick<HubTask, 'id' | 'columnId' | 'pendingTransition' | 'heldEntry'>): boolean {
+  if (task.heldEntry?.hold.reason === 'waiting-for-slot' || task.pendingTransition?.coordination?.reason === 'waiting-for-slot') return true;
+  if (task.heldEntry?.mode !== 'resume' || task.heldEntry.cause !== 'milestone') return false;
+  const owner = hub.tasks.find(value => value.id === task.id);
+  const board = owner === undefined ? undefined : hub.boards.find(value => value.id === owner.boardId);
+  return board !== undefined && !blockedByOwnStageGate(hub, plan, task, board);
 }
 
 /**
@@ -769,6 +791,87 @@ function slotWaiterEligible(task: Pick<HubTask, 'id' | 'autoMode'>, nativeBusy?:
 /** Whether entering one stage makes a card occupy a slot: any stage with an onward route other than the initial baseline. */
 function stageOccupiesSlot(board: Board, columnId: string): boolean {
   return columnId !== board.workflow.initialColumnId && hasOnwardRoute(board.workflow, columnId);
+}
+
+/** One member competing for a free slot, with the facts the single queue order reads. */
+interface QueueContender {
+  readonly taskId: string;
+  readonly provenAt: string;
+  readonly memberOrder: number;
+  /** Present for a member returning because the milestone that blocked its own stage was proven: when it first started. */
+  readonly startedAt?: string;
+  /** Breaks a tie between a wake and an exit of the same member; a wake goes first. */
+  readonly kind?: 'wake' | 'exit';
+}
+
+/**
+ * The one total order of the slot queue, shared by the wake pass and the slot hold so two
+ * evaluations of the same state name the same head. Members returning from a milestone block
+ * started earlier than anyone who never started, so they go first, oldest start first; everyone
+ * else keeps the earlier-proven-first order. Ties end in member order and then identifier.
+ */
+export function compareQueueContenders(left: QueueContender, right: QueueContender): number {
+  if ((left.startedAt !== undefined) !== (right.startedAt !== undefined)) return left.startedAt !== undefined ? -1 : 1;
+  if (left.startedAt !== undefined && right.startedAt !== undefined && left.startedAt !== right.startedAt) return left.startedAt < right.startedAt ? -1 : 1;
+  if (left.startedAt === undefined && left.provenAt !== right.provenAt) return left.provenAt < right.provenAt ? -1 : 1;
+  if (left.memberOrder !== right.memberOrder) return left.memberOrder - right.memberOrder;
+  if (left.kind !== right.kind && left.kind !== undefined && right.kind !== undefined) return left.kind === 'wake' ? -1 : 1;
+  return left.taskId.localeCompare(right.taskId);
+}
+
+/**
+ * A card resumed after a pause is an ordinary resume and goes to the end of the queue, so a marker that was
+ * written for a milestone block loses its priority and its start-time claim when the person resumes the card.
+ */
+export function demoteMilestoneReturn(task: Pick<HubTask, 'heldEntry'>, at: string): void {
+  const held = task.heldEntry;
+  if (held === undefined || held.cause !== 'milestone') return;
+  delete held.cause;
+  held.since = at;
+}
+
+/** When a member returning from a milestone block first started in this plan, or undefined for any other waiter. */
+function returningStartedAt(plan: CoordinationPlan, task: Pick<HubTask, 'id' | 'heldEntry' | 'stageEntry' | 'updatedAt'>): string | undefined {
+  if (task.heldEntry?.mode !== 'resume' || task.heldEntry.cause !== 'milestone') return undefined;
+  const woken = plan.woken?.[task.id];
+  if (woken !== undefined) return woken;
+  return task.stageEntry === undefined ? task.heldEntry.since : new Date(task.stageEntry.enteredAt).toISOString();
+}
+
+/**
+ * The members of one active plan that sit in a stage whose own gate waits for a milestone and
+ * have no marker yet. The host marks each as a resumed entry so it gives the slot back and
+ * returns through the queue; reading is cheap and writes nothing.
+ */
+export function blockedMembersToMark(hub: HubState): Array<{ readonly planId: string; readonly taskId: string }> {
+  const found: Array<{ planId: string; taskId: string }> = [];
+  for (const plan of hub.coordination?.plans ?? []) {
+    if (plan.state !== 'active' || plan.lastActive?.activation === undefined) continue;
+    for (const memberId of plan.members) {
+      if (plan.finished?.[memberId] !== undefined) continue;
+      const task = hub.tasks.find(value => value.id === memberId);
+      const board = task === undefined ? undefined : hub.boards.find(value => value.id === task.boardId);
+      if (task === undefined || board === undefined || task.stageEntry === undefined) continue;
+      if (task.heldEntry !== undefined || task.pendingTransition !== undefined || task.deferredFirstStart?.status === 'held') continue;
+      if (!stageOccupiesSlot(board, task.columnId) || !blockedByOwnStageGate(hub, plan, task, board)) continue;
+      found.push({ planId: plan.id, taskId: memberId });
+    }
+  }
+  return found;
+}
+
+/** Mark one blocked member as a resumed entry that returns through the queue; false when it no longer qualifies. */
+export function markBlockedMember(hub: HubState, planId: string, taskId: string, at: string): boolean {
+  const plan = hub.coordination?.plans.find(value => value.id === planId);
+  const task = hub.tasks.find(value => value.id === taskId);
+  const board = task === undefined ? undefined : hub.boards.find(value => value.id === task.boardId);
+  if (plan === undefined || task === undefined || board === undefined || task.stageEntry === undefined || plan.state !== 'active') return false;
+  if (task.heldEntry !== undefined || task.pendingTransition !== undefined) return false;
+  if (!stageOccupiesSlot(board, task.columnId) || !blockedByOwnStageGate(hub, plan, task, board)) return false;
+  const decision = evaluateCoordinationEntry(hub, board, task.id, task.columnId, { placed: true });
+  if (decision.kind !== 'hold') return false;
+  task.heldEntry = { entryId: task.stageEntry.id, columnId: task.columnId, hold: decision.hold, mode: 'resume', since: at, cause: 'milestone' };
+  return true;
 }
 
 /**
@@ -803,14 +906,32 @@ function memberIdle(plan: CoordinationPlan, task: Pick<HubTask, 'id' | 'autoMode
 }
 
 /**
+ * Whether a gate of this plan guards the stage the member sits in and one of its milestones is
+ * not proven. A member that only cannot leave its stage is not blocked: it is working. A
+ * member that cannot yet do the work its own stage stands for is not working, so it gives its slot back.
+ */
+export function blockedByOwnStageGate(hub: Pick<HubState, 'tasks' | 'boards' | 'coordination'>, plan: CoordinationPlan, task: Pick<HubTask, 'id' | 'columnId'>, board: Pick<Board, 'workflow' | 'localStageIdentities'>): boolean {
+  const identity = currentStageIdentity(board, task.columnId);
+  if (identity === undefined) return false;
+  // A running plan enforces its frozen rules; a draft or stopped plan is read as the Start that activates its authored gates.
+  for (const gate of plan.state === 'active' ? effectiveCoordinationRules(plan)?.gates ?? plan.gates : plan.gates) {
+    if (gate.taskId !== task.id || gate.stage.stageIdentity !== identity) continue;
+    if (gate.prerequisites.some(prerequisite => !reachedCoordinationStage(hub, prerequisite.taskId, prerequisite.stage.stageIdentity))) return true;
+  }
+  return false;
+}
+
+/**
  * The one occupancy rule: a member occupies a slot while it is working in a stage that
  * is not its board's initial stage and has an onward route, or has an admitted
- * transition toward one. Start, validation, the wake pass, the slot hold, and both
- * drawers all read this function, so they cannot disagree about who is running.
+ * transition toward one, and the gate of that stage is not waiting for a milestone.
+ * Start, validation, the wake pass, the slot hold, Stop, and both drawers all read this
+ * function, so they cannot disagree about who is running. Unknown native facts never free a slot.
  */
-export function memberOccupiesSlot(plan: CoordinationPlan, task: HubTask, board: Board, nativeBusy?: (taskId: string) => boolean): boolean {
+export function memberOccupiesSlot(hub: Pick<HubState, 'tasks' | 'boards' | 'coordination'>, plan: CoordinationPlan, task: HubTask, board: Board, nativeBusy?: (taskId: string) => boolean): boolean {
   if (memberIdle(plan, task, nativeBusy)) return false;
-  return memberInProgress(board, task);
+  if (!memberInProgress(board, task)) return false;
+  return !blockedByOwnStageGate(hub, plan, task, board);
 }
 
 /** How many members of one plan occupy a slot right now, excluding the slot queue itself. */
@@ -821,7 +942,7 @@ export function coordinationInProgress(hub: Pick<HubState, 'tasks' | 'boards'>, 
     const task = hub.tasks.find(value => value.id === memberId);
     const board = task === undefined ? undefined : hub.boards.find(value => value.id === task.boardId);
     if (task === undefined || board === undefined) continue;
-    if (memberOccupiesSlot(plan, task, board, nativeBusy)) count += 1;
+    if (memberOccupiesSlot(hub, plan, task, board, nativeBusy)) count += 1;
   }
   return count;
 }
@@ -992,7 +1113,7 @@ export function wakeAnalysis(hub: HubState, plan: CoordinationPlan, options: Wak
     if (plan.finished?.[memberId] !== undefined) { state.reason = 'finished'; continue; }
     // A card whose entry the plan holds already has its instruction owed: it is waiting
     // for its turn, not free to be woken with the generic message.
-    if (task.heldEntry !== undefined) { state.reason = slotHeldWaiting(task) ? 'no-slot' : 'gate-pending'; continue; }
+    if (task.heldEntry !== undefined) { state.reason = slotHeldWaiting(hub, plan, task) ? 'no-slot' : 'gate-pending'; continue; }
     if (options.nativeBusy?.(memberId) === true) { state.reason = 'pending-user'; continue; }
     if (task.operation !== null && task.operation !== undefined) { state.reason = 'busy'; continue; }
     if (task.pendingTransition !== undefined) { state.reason = 'busy'; continue; }
@@ -1047,9 +1168,9 @@ export function wakeAnalysis(hub: HubState, plan: CoordinationPlan, options: Wak
   // Slot queue: waiting initial-stage members and already-declared slot-held exits,
   // ordered by when their last milestone was proven, then by member order.
   const freeSlots = Math.max(0, limit - inProgress - reservedSet.size);
-  const contenders: Array<{ readonly state: MemberState; readonly kind: 'wake' | 'exit'; readonly provenAt: string; readonly memberOrder: number }> = [];
+  const contenders: Array<QueueContender & { readonly state: MemberState; readonly kind: 'wake' | 'exit' }> = [];
   for (const state of initialCandidates.values()) {
-    contenders.push({ state, kind: 'wake', provenAt: state.provenAt ?? activationAt, memberOrder: state.memberOrder });
+    contenders.push({ state, taskId: state.taskId, kind: 'wake', provenAt: state.provenAt ?? activationAt, memberOrder: state.memberOrder });
   }
   for (const [memberOrder, memberId] of plan.members.entries()) {
     if (initialCandidates.has(memberId) || alreadyWokenSet.has(memberId) || reservedSet.has(memberId)) continue;
@@ -1057,16 +1178,13 @@ export function wakeAnalysis(hub: HubState, plan: CoordinationPlan, options: Wak
     const task = hub.tasks.find(value => value.id === memberId);
     const board = task === undefined ? undefined : hub.boards.find(value => value.id === task.boardId);
     if (task === undefined || board === undefined) continue;
-    if (!slotHeldWaiting(task) || !slotWaiterEligible(task, options.nativeBusy)) continue;
+    if (!slotHeldWaiting(hub, plan, task) || !slotWaiterEligible(task, options.nativeBusy)) continue;
     const reachable = directReachableIdentities(board, task.columnId);
     const provenAt = waitingProvenAt(hub, plan, task, memberProvenAt(hub, plan, memberId, gates, activationAt, reachable));
-    contenders.push({ state: { taskId: memberId, memberOrder, gateIds: [], wakeable: false, alreadyWoken: false, inProgress: false, initial: true, reason: 'no-slot' }, kind: 'exit', provenAt, memberOrder });
+    const startedAt = returningStartedAt(plan, task);
+    contenders.push({ state: { taskId: memberId, memberOrder, gateIds: [], wakeable: false, alreadyWoken: false, inProgress: false, initial: true, reason: 'no-slot' }, taskId: memberId, kind: 'exit', provenAt, memberOrder, ...(startedAt === undefined ? {} : { startedAt }) });
   }
-  contenders.sort((left, right) => {
-    if (left.provenAt !== right.provenAt) return left.provenAt < right.provenAt ? -1 : 1;
-    if (left.memberOrder !== right.memberOrder) return left.memberOrder - right.memberOrder;
-    return left.kind === right.kind ? 0 : left.kind === 'wake' ? -1 : 1;
-  });
+  contenders.sort(compareQueueContenders);
   let available = freeSlots;
   for (const contender of contenders) {
     if (contender.kind === 'exit') {
@@ -1238,7 +1356,7 @@ function slotHoldForPlan(hub: HubState, plan: CoordinationPlan, board: Board, ta
   const free = Math.max(0, activation.maxParallel - coordinationInProgress(hub, plan, task.id, nativeBusy) - reserved.size);
   if (free <= 0) return holdForSlot();
   const analysis = wakeAnalysis(hub, plan, { maxParallel: activation.maxParallel, activationId: activation.id, ignoreTaskId: task.id, ...(nativeBusy === undefined ? {} : { nativeBusy }) });
-  const contenders: Array<{ taskId: string; provenAt: string; memberOrder: number }> = [];
+  const contenders: QueueContender[] = [];
   for (const member of analysis.members) {
     if (member.taskId === task.id || member.alreadyWoken) continue;
     if (member.provenAt !== undefined && (member.wakeable || member.reason === 'no-slot')) {
@@ -1251,27 +1369,27 @@ function slotHoldForPlan(hub: HubState, plan: CoordinationPlan, board: Board, ta
     const other = hub.tasks.find(value => value.id === memberId);
     const otherBoard = other === undefined ? undefined : hub.boards.find(value => value.id === other.boardId);
     if (other === undefined || otherBoard === undefined) continue;
-    if (!slotHeldWaiting(other) || !slotWaiterEligible(other, nativeBusy)) continue;
+    if (!slotHeldWaiting(hub, plan, other) || !slotWaiterEligible(other, nativeBusy)) continue;
     const reachable = directReachableIdentities(otherBoard, other.columnId);
+    const startedAt = returningStartedAt(plan, other);
     contenders.push({
       taskId: memberId,
       provenAt: waitingProvenAt(hub, plan, other, memberProvenAt(hub, plan, memberId, plan.gates, activation.at, reachable)),
       memberOrder,
+      ...(startedAt === undefined ? {} : { startedAt }),
     });
   }
   if (!contenders.some(value => value.taskId === task.id)) {
     const reachable = directReachableIdentities(board, task.columnId);
+    const startedAt = returningStartedAt(plan, task);
     contenders.push({
       taskId: task.id,
       provenAt: memberProvenAt(hub, plan, task.id, plan.gates, activation.at, reachable),
       memberOrder: plan.members.indexOf(task.id) < 0 ? plan.members.length : plan.members.indexOf(task.id),
+      ...(startedAt === undefined ? {} : { startedAt }),
     });
   }
-  contenders.sort((left, right) => {
-    if (left.provenAt !== right.provenAt) return left.provenAt < right.provenAt ? -1 : 1;
-    if (left.memberOrder !== right.memberOrder) return left.memberOrder - right.memberOrder;
-    return left.taskId.localeCompare(right.taskId);
-  });
+  contenders.sort(compareQueueContenders);
   return contenders[0]?.taskId === task.id ? undefined : holdForSlot();
 }
 

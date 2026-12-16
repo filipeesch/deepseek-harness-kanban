@@ -12,7 +12,7 @@ import { conversationStageActivity, persistedStageActivity } from '../shared/sta
 import { openSessionIds } from '../shared/conversations.js';
 import { aggregateTaskActivity, UNAVAILABLE_TASK_ACTIVITY, type TaskActivity, type TaskActivityOptions, type TaskActivityScope } from '../domain/task-activity.js';
 import { entryInstruction, nextEnteredAt } from '../domain/stage-entry.js';
-import { commitCoordinationRelease, resumeHold, withholdEntryFact, currentStageIdentity, dropCoordinationHalt, dropCoordinationWake, effectiveCoordinationRules, evaluateCoordinationEntry, recordCoordinationEntry, recordCoordinationWakes, resolveCoordinationStage, sameCoordinationHold, settleCoordinationHalt, settleCoordinationRelease, settleCoordinationWake, wakeAnalysis } from '../domain/coordination-plan.js';
+import { blockedMembersToMark, commitCoordinationRelease, demoteMilestoneReturn, markBlockedMember, resumeHold, withholdEntryFact, currentStageIdentity, dropCoordinationHalt, dropCoordinationWake, effectiveCoordinationRules, evaluateCoordinationEntry, recordCoordinationEntry, recordCoordinationWakes, resolveCoordinationStage, sameCoordinationHold, settleCoordinationHalt, settleCoordinationRelease, settleCoordinationWake, wakeAnalysis } from '../domain/coordination-plan.js';
 import type { CoordinationHold, CoordinationPlan, CoordinationRelease } from '../shared/coordination.js';
 import type { CoordinationDecision } from '../domain/coordination-types.js';
 import { placementFromAnchor } from '../domain/placement.js';
@@ -2908,6 +2908,9 @@ export class KanbanApp {
    case 'task.pause':{const located=this.locatedTask(command.taskId);await this.hubs.hub(located.hubId).pauseTask(command.taskId,command.reason);this.turnAdvance.forget(command.taskId);this.exceptionalTurn.forget(command.taskId);break;}
    case 'task.resume':{const located=this.locatedTask(command.taskId);await this.hubs.hub(located.hubId).transact(draft=>{
      operations.resumeTask(draft,command.taskId,this.hubs.operationDeps());
+     // A card the person resumes is an ordinary resume: a milestone-return marker loses its priority.
+     const resumed=draft.tasks.find(value=>value.id===command.taskId);
+     if(resumed!==undefined)demoteMilestoneReturn(resumed,this.hubs.operationDeps().now());
      // A card resumed into a plan that has no free slot goes to the end of its queue; nothing running is interrupted.
      const at=this.hubs.operationDeps().now();
      const waiting=resumeHold(draft,command.taskId,at,this.ownerWaiting);
@@ -3392,6 +3395,14 @@ export class KanbanApp {
  private heldEntryReleasePass():void{
   if(this.disposed)return;
   for(const hub of this.hubs.hubViews()){
+   // A member that sits in a stage whose own gate still waits for a milestone gives its slot back:
+   // it is marked as a resumed entry and returns through the queue once the milestone is proven.
+   for(const blocked of blockedMembersToMark(hub as HubState)){
+    if(this.heldReleases.has(blocked.taskId)){this.heldAgain.add(blocked.taskId);continue;}
+    const hubId=hub.id;
+    const mark=this.hubs.hub(hubId).transact(draft=>{markBlockedMember(draft,blocked.planId,blocked.taskId,this.hubs.operationDeps().now());}).then(()=>undefined).catch(error=>this.options.report?.(error)).finally(()=>{this.heldReleases.delete(blocked.taskId);if(this.heldAgain.delete(blocked.taskId))this.heldEntryReleasePass();});
+    this.heldReleases.set(blocked.taskId,mark);
+   }
    for(const task of hub.tasks){
     if(task.heldEntry===undefined)continue;
     if(this.heldReleases.has(task.id)){this.heldAgain.add(task.id);continue;}

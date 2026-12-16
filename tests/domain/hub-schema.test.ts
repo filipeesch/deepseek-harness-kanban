@@ -27,6 +27,16 @@ describe('HubState schema', () => {
     expect(HubStateSchema.safeParse(opened).success).toBe(false);
   });
 
+  it('loads a held entry written before the milestone marker existed and accepts the marker', () => {
+    const entry = { entryId: 'entry', columnId: 'backlog', hold: { planId: 'plan', planRevision: 1, planState: 'active' as const, missing: [], reason: 'waiting-for-slot' as const, at: now }, mode: 'resume' as const, since: now };
+    const old = HubStateSchema.parse(hubWith(task({ heldEntry: entry })));
+    expect(old.tasks[0]!.heldEntry?.cause).toBeUndefined();
+    const marked = HubStateSchema.parse(hubWith(task({ heldEntry: { ...entry, cause: 'milestone' } })));
+    expect(marked.tasks[0]!.heldEntry?.cause).toBe('milestone');
+    // Only the one cause the plan writes is accepted: the stored shape stays closed.
+    expect(HubStateSchema.safeParse(hubWith(task({ heldEntry: { ...entry, cause: 'anything' as never } }))).success).toBe(false);
+  });
+
   it('accepts a valid Hub with a board, project, and task', () => {
     expect(HubStateSchema.safeParse(hubWith(task())).success).toBe(true);
   });

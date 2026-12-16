@@ -10,6 +10,7 @@ import { COORDINATION_LIMITS } from '../../shared/coordination.js';
 import { KanbanError, invariant } from '../../shared/errors.js';
 import { planNotFound } from '../../domain/coordination-plan.js';
 import type { CoordinationPlanRead, CoordinationPlans } from '../coordination.js';
+import type { CoordinationMemberBlock } from '../../domain/coordination-view.js';
 import { normal, text } from './support.js';
 
 /** What the plan tools need: the host service that owns every revision write. */
@@ -200,6 +201,52 @@ function wakeReportOf(members: NonNullable<CoordinationPlanRead['validation']['m
   }));
 }
 
+/** A line title never grows the summary past the budget. */
+const SUMMARY_TITLE_LENGTH = 40;
+/** The bytes the member lines may take; with the header, the counts, and the wake report a 44-member plan stays under 8 KB. */
+const SUMMARY_LINES_BUDGET = 5000;
+
+/**
+ * Fit the member lines inside the budget, in member order: first as they are, then without titles,
+ * and last cut to the lines that fit with the number left out. The counts and the wake report still
+ * describe every member, so nothing is hidden, only abbreviated.
+ */
+function fitLines<T extends { title?: string }>(lines: readonly T[]): { lines: T[]; omitted: number } {
+  const size = (values: readonly T[]): number => Buffer.byteLength(JSON.stringify(values));
+  if (size(lines) <= SUMMARY_LINES_BUDGET) return { lines: [...lines], omitted: 0 };
+  const bare = lines.map(line => { const { title: _title, ...rest } = line; return rest as T; });
+  if (size(bare) <= SUMMARY_LINES_BUDGET) return { lines: bare, omitted: 0 };
+  const kept: T[] = [];
+  let used = 2;
+  for (const line of bare) {
+    const bytes = Buffer.byteLength(JSON.stringify(line)) + 1;
+    if (used + bytes > SUMMARY_LINES_BUDGET) break;
+    kept.push(line);
+    used += bytes;
+  }
+  return { lines: kept, omitted: bare.length - kept.length };
+}
+
+function truncated(value: string, length: number): string {
+  return value.length <= length ? value : value.slice(0, length - 1) + '\u2026';
+}
+
+/**
+ * Whether one member can be woken now and, when it cannot, what it waits for: the first missing
+ * milestone as a card and stage with the count of the others, or the reason the wake report gives.
+ * Every line of a member that is not finished carries exactly one of `ready`, `blockedBy`, or `waitsFor`.
+ * `ready` means nothing holds the card back: it can be woken now, or it was already woken. A card that waits
+ * carries no `ready` key at all, which keeps a plan of dozens of waiting cards inside the summary budget.
+ */
+function readiness(member: NonNullable<CoordinationPlanRead['validation']['members']>[number] | undefined, block: CoordinationMemberBlock | undefined) {
+  if (member?.wakeable === true || (member?.alreadyWoken === true && block === undefined && member.reason === undefined)) return { ready: true as const };
+  return {
+    ...(block === undefined ? {} : { blockedBy: { taskId: block.taskId, stage: block.stage }, ...(block.moreMissing === undefined ? {} : { moreMissing: block.moreMissing }) }),
+    ...(member?.reason === undefined || block !== undefined ? {} : { waitsFor: member.reason }),
+    // A member the wake report does not know has no reason to name; it is not shown as ready.
+  };
+}
+
 /**
  * The default read: the plan header, its activation, the counts, and one line per member
  * with its stage, wake state, how long a woken member has not moved, and its open gates.
@@ -209,9 +256,10 @@ function planSummaryResult(read: CoordinationPlanRead) {
   const { plan, validation } = read;
   const activation = plan.lastActive?.activation;
   const members = read.detail?.membersDetail ?? [];
+  const eligibility = new Map((validation.members ?? []).map(member => [member.taskId, member]));
   const lines = members.map(member => ({
     taskId: member.taskId,
-    ...(member.title === undefined ? {} : { title: member.title }),
+    ...(member.title === undefined ? {} : { title: truncated(member.title, SUMMARY_TITLE_LENGTH) }),
     ...(member.stageName === undefined ? {} : { stage: member.stageName }),
     state: member.finished === true ? 'finished' as const
       : member.heldEntry !== undefined ? (member.heldEntry.reason === 'waiting-for-slot' ? 'waiting-for-slot' as const : 'waiting-for-milestone' as const)
@@ -221,8 +269,11 @@ function planSummaryResult(read: CoordinationPlanRead) {
     ...(member.wokenAt === undefined ? {} : { wokenAt: member.wokenAt }),
     ...(member.notMoved === true && member.inStageSince !== undefined ? { notMovedSince: member.wokenAt ?? member.inStageSince } : {}),
     ...(member.heldEntry === undefined ? {} : { heldSince: member.heldEntry.since }),
-    openGates: member.gates.filter(gate => gate.held === true).map(gate => gate.gateId),
+    // A finished member's state already says why it waits for nothing; repeating it only spends the budget.
+    ...(member.finished === true ? {} : readiness(eligibility.get(member.taskId), read.blocks?.get(member.taskId))),
+    ...(member.gates.some(gate => gate.held === true) ? { openGates: member.gates.filter(gate => gate.held === true).map(gate => gate.gateId) } : {}),
   }));
+  const fitted = fitLines(lines);
   return {
     planId: plan.id,
     ownerTaskId: plan.ownerTaskId,
@@ -240,7 +291,8 @@ function planSummaryResult(read: CoordinationPlanRead) {
       ...(read.detail?.slots === undefined ? {} : { slots: read.detail.slots }),
     },
     members: [...plan.members],
-    memberLines: lines,
+    memberLines: fitted.lines,
+    ...(fitted.omitted === 0 ? {} : { memberLinesOmitted: fitted.omitted }),
     ok: validation.ok,
     findings: validation.ok ? [] : validation.findings,
     ...(validation.members === undefined ? {} : { wakeReport: wakeReportOf(validation.members) }),
@@ -273,7 +325,7 @@ export function coordinationPlanTools(deps: CoordinationPlanToolDeps): ToolDefin
         ...(input.owner_task_id === undefined ? {} : { ownerTaskId: input.owner_task_id }),
       });
     }, true),
-    normal('get_coordination_plan', 'Read one Coordination Plan. By default it returns a summary: the header, the activation with its limit and message, the counts, the member identifiers in members, one memberLines entry per card with its stage and state (not-woken, woken, woken-not-moved with since when, waiting-for-milestone, waiting-for-slot, finished), and the wake eligibility report apart in wakeReport; it carries no gate paragraph. Pass include "full" for every gate with the paragraph it delivers, the form a patch is authored against, or task_id and/or updated_since for only the matching gates with their wake and release state. A woken-not-moved card has not acted on its wake: write to it with send_task_message. Reads persisted state; it never mutates the plan, moves a card, or dispatches an entry.', {
+    normal('get_coordination_plan', 'Read one Coordination Plan. By default it returns a summary: the header, the activation with its limit and message, the counts, the member identifiers in members, one memberLines entry per card with its stage and state (not-woken, woken, woken-not-moved with since when, waiting-for-milestone, waiting-for-slot, finished), whether the card can be woken now in ready, and for a card that cannot, the first milestone it still needs as a card and stage in blockedBy with the count of the others in moreMissing, or the reason in waitsFor, and the wake eligibility report apart in wakeReport; it carries no gate paragraph. Pass include "full" for every gate with the paragraph it delivers, the form a patch is authored against, or task_id and/or updated_since for only the matching gates with their wake and release state. A woken-not-moved card has not acted on its wake: write to it with send_task_message. Reads persisted state; it never mutates the plan, moves a card, or dispatches an entry.', {
       plan_id: text(PLAN_ID_ARGUMENT, true),
       task_id: text('Optional member card ID. Returns only that card\'s gates.'),
       updated_since: text('Optional ISO date-time. Returns only gates authored or woken at or after that moment.'),
@@ -288,16 +340,20 @@ export function coordinationPlanTools(deps: CoordinationPlanToolDeps): ToolDefin
         ...(input.include === undefined ? {} : { include: input.include }),
       });
     }, true),
-    normal('validate_coordination_plan', 'Validate one Coordination Plan without changing it: structural findings such as a deleted card or stage, activation findings such as a deadlock the workflow routes cannot resolve, wake eligibility with a reason per member that cannot be woken, and each missing context: a member that has no gate context for its current stage or for an agent stage it can reach, named by card and stage. Start is refused while any of these is open, so validate before you ask for approval to start. Reads persisted state and never starts the plan.', {
+    normal('validate_coordination_plan', 'Validate one Coordination Plan without changing it, in every state, exactly as the next Start would judge it. An active plan is judged as the Start that follows a Stop, with the members already woken. The result carries structural findings such as a deleted card or stage, activation findings such as a deadlock the workflow routes cannot resolve, a missing context named by card and stage, the wake eligibility of every member with a reason per member that cannot be woken, and the parallelism limit it assumed. Start is refused while a finding is open, so validate before you ask for approval to start, and pass the same max_parallel you will pass to Start. suggestions is a separate list of questions about parallelism: it never blocks Start and never changes ok. Treat each suggestion as a question to answer with the person, because the host cannot know whether a dependency is real; it names at most three gates to reconsider. Reads persisted state and never starts the plan.', {
       plan_id: text(PLAN_ID_ARGUMENT, true),
+      max_parallel: { type: 'integer' as const, description: 'The parallelism limit to assume, from ' + COORDINATION_LIMITS.minParallel + ' to ' + COORDINATION_LIMITS.maxParallel + '. Defaults to the limit frozen with the activation of an active plan, and to ' + COORDINATION_LIMITS.defaultMaxParallel + ' otherwise. Pass the value you will give to Start.' },
     }, async args => {
-      const planId = (args as { plan_id: string }).plan_id;
-      const validation = await deps.coordinationPlans.validate(planId);
+      const input = args as { plan_id: string; max_parallel?: number };
+      const planId = input.plan_id;
+      const validation = await deps.coordinationPlans.validate(planId, { suggestions: true, ...(input.max_parallel === undefined ? {} : { maxParallel: input.max_parallel }) });
       if (validation === undefined) throw planNotFound(planId);
       return {
         planId,
         ok: validation.ok,
         findings: validation.ok ? [] : validation.findings,
+        ...(validation.assumedMaxParallel === undefined ? {} : { assumedMaxParallel: validation.assumedMaxParallel }),
+        ...(validation.suggestions === undefined || validation.suggestions.length === 0 ? {} : { suggestions: validation.suggestions }),
         ...(validation.members === undefined ? {} : {
           members: validation.members.map(member => ({
             taskId: member.taskId,
@@ -354,10 +410,10 @@ export function coordinationPlanTools(deps: CoordinationPlanToolDeps): ToolDefin
       });
       return { planId: result.plan.id, woken: result.woken };
     }),
-    normal('stop_coordination_plan', 'Stop an active Coordination Plan. Only the project planner holds this surface. Stop bars new wakes and releases and moves, interrupts, or undoes no already admitted member; the last active rules keep governing existing holds until Start again. With halt_in_flight, Stop delivers its message once to every in-progress member without interrupting a running turn and returns only those members with identifier, title, and stage; without it no message is sent. A stopped plan can be patched for a later Start.', {
+    normal('stop_coordination_plan', 'Stop an active Coordination Plan. Only the project planner holds this surface. Stop bars new wakes and releases and moves, interrupts, or undoes no already admitted member; the last active rules keep governing existing holds until Start again. With halt_in_flight, Stop delivers its message once to every member that occupies a slot, never to a member whose entry is held or that waits for a milestone, without interrupting a running turn, and returns only those members with identifier, title, and stage; without it no message is sent. A stopped plan can be patched for a later Start.', {
       plan_id: text(PLAN_ID_ARGUMENT, true),
-      halt_in_flight: { type: 'boolean' as const, description: 'Send the halt message to every in-progress member of the plan.' },
-      message: text('Halt message delivered once to each in-progress member when halt_in_flight is true; at most ' + COORDINATION_LIMITS.messageLength + ' characters.'),
+      halt_in_flight: { type: 'boolean' as const, description: 'Send the halt message to every member of the plan that occupies a slot.' },
+      message: text('Halt message delivered once to each member that occupies a slot when halt_in_flight is true; at most ' + COORDINATION_LIMITS.messageLength + ' characters.'),
     }, async args => {
       const input = args as { plan_id: string; halt_in_flight?: boolean; message?: string };
       if (!planExists(deps, input.plan_id)) throw planNotFound(input.plan_id);

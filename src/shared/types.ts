@@ -210,6 +210,11 @@ export interface HeldEntry {
   mode: 'run' | 'move' | 'resume';
   /** When the card started waiting; the queue key is the later of this and the last milestone. */
   since: string;
+  /**
+   * Why a `resume` marker exists: `milestone` when the plan marked a member that was blocked by the gate of
+   * its own stage, so it returns ahead of members that never started. Absent for a card resumed after a pause.
+   */
+  cause?: 'milestone';
   /** The instruction a `run` release sends, as the transition admitted it. */
   text?: string;
   /** The native delivery identity a `run` release admits exactly once. */
