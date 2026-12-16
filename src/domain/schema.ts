@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { localStageIdentitiesSchema } from './stage-identity.js';
 import { DATA_VERSION, type BoardState } from '../shared/types.js';
-import { absolutePath, baseTask, canonicalWorkflow, createTaskInvariantChecker, nonempty, note, project, revision, restoreLegacyStageDescriptions, workflow } from './schema-parts.js';
+import { absolutePath, baseTask, canonicalWorkflow, createTaskInvariantChecker, nonempty, note, project, revision, restoreLegacyStageDescriptions, workflow, workflowParseFacts } from './schema-parts.js';
 import { DEFAULT_WORKFLOW_YAML, parseWorkflow } from './workflow.js';
 
 const settings = z.strictObject({ worktreeBasePath: absolutePath.optional() });
@@ -32,12 +32,9 @@ export const BoardStateSchema = z.strictObject({
   for (const [index, value] of state.notes.entries()) {
     if (!taskIds.has(value.taskId)) issue(['notes', index, 'taskId'], 'Note task does not exist.');
   }
-  try {
-    const parsed = parseWorkflow(state.workflowYaml);
-    if (canonicalWorkflow(parsed) !== canonicalWorkflow(state.workflow)) issue(['workflow'], 'Normalized workflow does not match workflowYaml.');
-  } catch (error) {
-    issue(['workflowYaml'], error instanceof Error ? error.message : 'Invalid workflow YAML.');
-  }
+  const facts = workflowParseFacts(state.workflowYaml);
+  if (!facts.ok) issue(['workflowYaml'], facts.message);
+  else if (facts.canonical !== canonicalWorkflow(state.workflow)) issue(['workflow'], 'Normalized workflow does not match workflowYaml.');
 }) as unknown as z.ZodType<BoardState>;
 
 export function initialState(): BoardState {

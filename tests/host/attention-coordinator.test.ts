@@ -104,6 +104,24 @@ describe('conversation facts cache', () => {
     expect(f.onChange.mock.calls.length).toBeGreaterThan(callsBeforeSlowRead);
   });
 
+  it('re-reads only the active conversations on each reconcile tick, never an idle unchanged one', async () => {
+    // Counts source reads, never time. Idle conversations with no event cannot change, so a tick
+    // that read them would be avoidable work; running ones are the only reads a tick needs.
+    vi.useFakeTimers();
+    const ids = Array.from({ length: 10 }, (_, index) => 's' + index);
+    const running = new Set(['s0', 's1', 's2']);
+    const source = { read: vi.fn(async (sessionId: string) => facts({ running: running.has(sessionId) })) };
+    const f = fixture({ tasks: () => tasks(...ids), source });
+    await f.coordinator.project();
+    expect(source.read).toHaveBeenCalledTimes(ids.length);
+    source.read.mockClear();
+    for (let tick = 1; tick <= 3; tick += 1) {
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(source.read).toHaveBeenCalledTimes(running.size * tick);
+    }
+    expect(new Set(source.read.mock.calls.map(([id]) => id))).toEqual(running);
+  });
+
   it('prunes conversations no longer present on the board', async () => {
     const f = fixture({ tasks: () => tasks('s1', 's2') });
     await f.coordinator.project();

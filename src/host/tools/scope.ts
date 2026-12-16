@@ -43,6 +43,15 @@ export function requireTask(source:TaskScopeSource,args:ToolArgs,exec:ToolRunCon
 }
 
 /**
+ * The card a read-only tool resolves, without copying its Hub. The result is the stored
+ * state and MUST NOT be written or kept across an await that precedes a decision on it.
+ */
+export function requireTaskView(source:TaskScopeSource,args:ToolArgs,exec:ToolRunContext):LocatedTaskView{
+ if(args.task_id){const located=source.hubs.findTaskView(args.task_id);invariant(located,'TASK_NOT_FOUND','Task does not exist.');return located;}
+ const located=exec.agent?source.locator.viewBySession(exec.agent.id):undefined;invariant(located,'MISSING_TASK_CONTEXT','Specify task_id or use a conversation belonging to a task.');return located;
+}
+
+/**
  * The card a write acts on: the one named, or the card of the calling
  * conversation when the identifier is omitted inside a task conversation. That
  * omission is the only documented fallback, so an explicitly empty or
