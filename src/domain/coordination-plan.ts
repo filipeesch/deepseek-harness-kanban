@@ -740,6 +740,19 @@ export function validateCoordinationPlan(hub: HubState, plan: CoordinationPlan, 
   }
 }
 
+/**
+ * The findings only the next Start acts on: a member without gate context and a plan with nobody to wake.
+ * Validation reports them in every state, but a running plan is not broken by them, so the overview and
+ * the list count the problems of the plan as it runs and leave these to validation.
+ */
+const START_ONLY_FINDING_CODES: ReadonlySet<string> = new Set(['missing-context', 'no-wakeable-member']);
+
+/** The findings the overview and the list show for one plan: every finding, except the Start-only ones of a running plan. */
+export function shownFindings(plan: CoordinationPlan, validation: CoordinationValidation): readonly CoordinationFinding[] {
+  if (validation.ok) return [];
+  return plan.state === 'active' ? validation.findings.filter(finding => !START_ONLY_FINDING_CODES.has(finding.code)) : validation.findings;
+}
+
 /** The moment a milestone entry was last proven, from the recorded entry facts. */
 function milestoneProvenAt(hub: HubState, taskId: string, stageIdentity: string): string {
   let latest: string | undefined;
@@ -1572,7 +1585,7 @@ export function coordinationGatesOfTask(hub: HubState, board: Board, taskId: str
 /** One plan as the overview and the list tool read it, without expanding any paragraph. */
 export function coordinationPlanView(hub: HubState, plan: CoordinationPlan): CoordinationPlanView {
   const rules = effectiveCoordinationRules(plan);
-  const findings = validateCoordinationPlan(hub, plan);
+  const findings = shownFindings(plan, validateCoordinationPlan(hub, plan));
   let held = 0;
   const identities = new Set<string>();
   for (const gate of rules?.gates ?? []) {
@@ -1593,8 +1606,8 @@ export function coordinationPlanView(hub: HubState, plan: CoordinationPlan): Coo
     boardId: plan.boardId, projectId: plan.projectId, state: plan.state, revision: plan.revision,
     ...(plan.lastActive === undefined ? {} : { activeRevision: plan.lastActive.revision }),
     slots: coordinationPlanSlots(hub, plan),
-    members: [...plan.members], held, issues: findings.ok ? 0 : findings.findings.length,
-    findings: findings.ok ? [] : findings.findings,
+    members: [...plan.members], held, issues: findings.length,
+    findings: [...findings],
     ...(woken === 0 ? {} : { woken }),
     ...(waiting === 0 ? {} : { waiting }),
     ...(finished === 0 ? {} : { finished }),

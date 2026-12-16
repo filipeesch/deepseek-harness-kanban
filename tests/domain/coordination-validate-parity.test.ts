@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { patchCoordinationPlan, startCoordinationPlan, stopCoordinationPlan, validateCoordinationPlan } from '../../src/domain/coordination-plan.js';
+import { coordinationPlanView, patchCoordinationPlan, startCoordinationPlan, stopCoordinationPlan, validateCoordinationPlan } from '../../src/domain/coordination-plan.js';
+import { boardCoordinationView } from '../../src/domain/coordination-view.js';
 import type { HubState } from '../../src/shared/types.js';
 import { operationDeps } from './hub-helpers.js';
 import { addTask, draftPlan, hubWithFlow, startPlan } from '../support/coordination-shapes.js';
@@ -66,4 +67,25 @@ describe('validation agrees with Start in every state', () => {
     expect(verdict.ok ? [] : verdict.findings.map(finding => finding.code)).toContain('no-wakeable-member');
     expect(() => startPlan(hub, deps, plan.id, 2)).toThrow(/no member of this plan can be woken|No member of this plan can be woken/i);
   });
+
+  it('keeps the overview and the list to the problems of a running plan, and leaves the Start-only findings to validation', () => {
+    const hub = hubWithFlow(); const deps = operationDeps();
+    const a = addTask(hub, deps, 'A'); const b = addTask(hub, deps, 'B');
+    const draft = draftPlan(hub, deps, [a]);
+    startPlan(hub, deps, draft.id, 2);
+    const active = hub.coordination!.plans[0]!;
+    patchCoordinationPlan(hub, active.id, { expectedRevision: active.revision, addMembers: [b.id] }, deps);
+    const running = hub.coordination!.plans[0]!;
+    // Validation tells the planner what the next Start would refuse.
+    expect(validateCoordinationPlan(hub, running).ok).toBe(false);
+    // The running plan is not broken by it: the list and the board overview report no issue for it.
+    expect(coordinationPlanView(hub, running).issues).toBe(0);
+    const overview = boardCoordinationView(hub, hub.boards[0]!).plans.find(value => value.id === running.id)!;
+    expect(overview.issues).toBe(0);
+    // Once stopped, the same plan reports the findings it would be refused with.
+    stopCoordinationPlan(hub, running.id, {}, deps);
+    const stopped = hub.coordination!.plans[0]!;
+    expect(coordinationPlanView(hub, stopped).issues).toBe(2);
+  });
+
 });

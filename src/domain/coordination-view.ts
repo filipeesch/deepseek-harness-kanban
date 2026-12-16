@@ -23,6 +23,7 @@ import {
   reachedCoordinationStage,
   releasesOfTask,
   resolveCoordinationStage,
+  shownFindings,
   structuralFindings,
   validateCoordinationPlan,
   wakeAnalysis,
@@ -330,11 +331,11 @@ function planSummary(hub: HubState, plan: CoordinationPlan, achievable: Readonly
       reason,
     });
   }
-  const validation = validateCoordinationPlan(hub, plan);
+  const shown = shownFindings(plan, validateCoordinationPlan(hub, plan));
   const structural = structuralFindings(hub, plan);
   const findings = [
     ...structural,
-    ...(validation.ok ? [] : validation.findings.filter(finding => !structural.some(value => value.code === finding.code && value.gateId === finding.gateId && value.message === finding.message))),
+    ...shown.filter(finding => !structural.some(value => value.code === finding.code && value.gateId === finding.gateId && value.message === finding.message)),
   ];
   const views = memberViews(hub, plan, gates, holds);
   const activation = plan.lastActive?.activation;
