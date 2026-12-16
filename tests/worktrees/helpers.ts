@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import { mkdtemp, mkdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { GitExecutor, CommandResult, SessionPort } from '../../src/shared/ports.js';
+import type { GitAccess, GitExecutor, CommandResult, SessionPort } from '../../src/shared/ports.js';
 import type { ConversationFacts, GitProject, HubState, RegisteredProject } from '../../src/shared/types.js';
 import { NO_PENDING_USER_WORK } from '../../src/shared/types.js';
 import { KanbanError } from '../../src/shared/errors.js';
@@ -43,22 +43,22 @@ export async function cleanup(): Promise<void> {
 }
 export class LocalExecutor implements GitExecutor {
   calls: string[][] = [];
-  writes: boolean[] = [];
   deadlines: Array<string | undefined> = [];
-  policies: Array<{ paths: string[]; ids: string[]; write: boolean }> = [];
-  deny: ((paths: string[], write: boolean) => boolean) | undefined;
+  accesses: GitAccess[] = [];
+  policies: Array<{ paths: string[]; ids: string[]; access: GitAccess }> = [];
+  deny: ((paths: string[], access: GitAccess) => boolean) | undefined;
   fail: ((args: string[]) => CommandResult | undefined) | undefined;
   /** A hold the test can release or abort, used to observe cancellation. */
   gate: ((args: string[], signal?: AbortSignal) => Promise<void>) | undefined;
-  async run(project: GitProject, args: string[], _ids: string[], signal?: AbortSignal, write = false, deadline?: string, admit?: () => void | Promise<void>): Promise<CommandResult> {
-    this.calls.push([...args]); this.writes.push(write); this.deadlines.push(deadline);
+  async run(project: GitProject, args: string[], _ids: string[], signal?: AbortSignal, access: GitAccess = 'read', deadline?: string, admit?: () => void | Promise<void>): Promise<CommandResult> {
+    this.calls.push([...args]); this.accesses.push(access); this.deadlines.push(deadline);
     await this.gate?.(args, signal);
     await admit?.();
     return this.fail?.(args) ?? git(project.gitRootPath, args, signal);
   }
-  async assertPolicy(_project: GitProject, paths: string[], ids: string[], write: boolean): Promise<void> {
-    this.policies.push({ paths, ids, write });
-    if (this.deny?.(paths, write)) throw new KanbanError('FS_SANDBOX_DENIED', 'Injected sandbox denial.');
+  async assertPolicy(_project: GitProject, paths: string[], ids: string[], access: GitAccess): Promise<void> {
+    this.policies.push({ paths, ids, access });
+    if (this.deny?.(paths, access)) throw new KanbanError('FS_SANDBOX_DENIED', 'Injected sandbox denial.');
   }
 }
 export class MemoryStore {

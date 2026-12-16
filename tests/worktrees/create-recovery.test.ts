@@ -259,6 +259,9 @@ describe('creation recovery', () => {
     await f.coordinator.discardCreate('task', true);
     const task = f.store.snapshot().tasks[0]!;
     expect(task.worktree).toMatchObject({ path: target, status: 'ready' });
+    // The discard removes the leftover destination as part of the worktree action, not a confined write.
+    expect(f.executor.policies.some(call => call.access === 'worktree' && call.paths.includes(target) && call.paths.length === 1)).toBe(true);
+    expect(f.executor.policies.some(call => call.access === 'write')).toBe(false);
     expect(task.operation).toBeNull();
     expect((await stat(f.store.basePath)).isDirectory()).toBe(true);
   });

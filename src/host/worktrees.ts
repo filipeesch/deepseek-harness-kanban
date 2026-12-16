@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { KanbanError, invariant, problem } from '../shared/errors.js';
-import type { GitPort, GitRepository, GitTree, SessionPort } from '../shared/ports.js';
+import type { GitAccess, GitPort, GitRepository, GitTree, SessionPort } from '../shared/ports.js';
 import type { CheckoutObservation, ContextOperation, CreateWorktreeInput, GitProject, HubState, OperationRequest, Project, RetainedCheckoutReason, Task, WorktreeDefaults } from '../shared/types.js';
 import { canonicalPath } from './git.js';
 import { isGitProject, requireGitProject } from '../shared/project.js';
@@ -613,9 +613,11 @@ export class WorktreeCoordinator {
     if (project.id !== expected.id || project.projectPath !== expected.projectPath || project.gitRootPath !== expected.gitRootPath) throw new KanbanError('PROJECT_CONTEXT_CHANGED', 'The project paths changed during the operation.');
   }
 
-  private async switchDirectories(taskId: string, operationId: string, target: string, write: boolean, project: GitProject, probe: ConversationProbe, signal: AbortSignal): Promise<boolean> {
+  private async switchDirectories(taskId: string, operationId: string, target: string, access: GitAccess, project: GitProject, probe: ConversationProbe, signal: AbortSignal): Promise<boolean> {
     const { task } = this.read(taskId);
-    await this.git.assertPolicy(project, [target], task.sessionIds, write);
+    // Moving into a created or attached checkout completes that worktree action: its path is
+    // canonicalized, never held to a conversation's writable roots, and the move grants nothing.
+    await this.git.assertPolicy(project, [target], task.sessionIds, access);
     await this.update(taskId, operationId, (_task, operation) => { operation.phase = 'switching'; operation.targetDirectory = target; });
     // Every participant must be idle before the first conversation moves; the create
     // that ran earlier in this pass is not a verdict this step may reuse.
@@ -625,7 +627,7 @@ export class WorktreeCoordinator {
       const current = await this.sessions.directory(id);
       this.progress.accumulate(taskId, operationId, (_task, operation) => { operation.previousDirectories[id] ??= current; });
       if (await canonicalPath(current, true) !== target) {
-        await this.git.assertPolicy(project, [target], [id], write);
+        await this.git.assertPolicy(project, [target], [id], access);
         // The gate above covers the first move. After a conversation has moved, only
         // this one is re-asked, so a later wake still stops before it moves.
         if (moved && !await probe.allIdle([id])) return this.deferToWaiting(taskId, operationId);
@@ -657,7 +659,7 @@ export class WorktreeCoordinator {
     return {
       probe,
       signal,
-      switchDirectories: (taskId, operationId, target, write, project) => this.switchDirectories(taskId, operationId, target, write, project, probe, signal),
+      switchDirectories: (taskId, operationId, target, access, project) => this.switchDirectories(taskId, operationId, target, access, project, probe, signal),
       repository: (project, sessionIds) => this.git.resolve(project, sessionIds, signal),
     };
   }
@@ -722,7 +724,7 @@ export class WorktreeCoordinator {
         target = await this.git.projectDirectory(gitProject);
       }
       this.sourceUnchanged(taskId, expectedProject);
-      if (gitProject !== undefined && !await this.switchDirectories(taskId, operationId, target, request.kind === 'create' || request.kind === 'attach', gitProject, pass.probe, signal)) return 'waiting';
+      if (gitProject !== undefined && !await this.switchDirectories(taskId, operationId, target, request.kind === 'create' || request.kind === 'attach' ? 'worktree' : 'read', gitProject, pass.probe, signal)) return 'waiting';
       this.assertTaskOpen(taskId);
       ({ task, project } = this.read(taskId));
       const settledAt = this.now();
