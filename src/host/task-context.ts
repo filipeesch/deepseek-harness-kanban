@@ -88,7 +88,7 @@ function isUserMessage(event: unknown): boolean {
  * Inject the task context into the first pre-step with user input, once per live Agent.
  * The listener lets the existing execution guards decide first.
  */
-export function registerTaskContextInjection(ctx: Context, locator: Pick<TaskLocator, 'bySession'>, options: TaskContextOptions = {}): () => void {
+export function registerTaskContextInjection(ctx: Context, locator: Pick<TaskLocator, 'viewBySession'>, options: TaskContextOptions = {}): () => void {
   const checked = new WeakSet<Agent>();
   const history = options.history ?? createSessionHistory(ctx);
   const report = options.report ?? ((error: unknown) => {
@@ -100,9 +100,8 @@ export function registerTaskContextInjection(ctx: Context, locator: Pick<TaskLoc
     reset: agent => { checked.delete(agent); },
     async select({ agent, signal }) {
       if (checked.has(agent)) return undefined;
-      const located = locator.bySession(agent.id);
+      let located = locator.viewBySession(agent.id);
       if (!located) return undefined;
-      const task = located.task;
 
       let events: readonly unknown[];
       try {
@@ -116,14 +115,19 @@ export function registerTaskContextInjection(ctx: Context, locator: Pick<TaskLoc
       // Only a durable user message proves the context was already delivered. Do not
       // memo an injection that may be discarded with an aborted decision.
       if (events.some(isUserMessage)) { checked.add(agent); return undefined; }
-      const { sharing, held } = await readWorkflowSummaryState(located.hubId, task, { ...options, report });
+      // Views are stale across an await; re-read the stored task before the next read.
+      located = locator.viewBySession(agent.id);
+      if (!located) return undefined;
+      const { sharing, held } = await readWorkflowSummaryState(located.hubId, located.task, { ...options, report });
       if (signal.aborted) return undefined;
+      located = locator.viewBySession(agent.id);
+      if (!located) return undefined;
       // A failing attachment read must not withhold the task envelope: the listing is
       // context, and its absence is less harmful than no context at all.
       let attachments: readonly TaskContextAttachment[] = [];
-      try { attachments = options.attachments?.(task) ?? []; }
+      try { attachments = options.attachments?.(located.task) ?? []; }
       catch (error) { report(error); }
-      return createTaskContextMessage({ task, board: located.board, hub: { id: located.hubId, name: located.hub.name }, sharing, held, attachments });
+      return createTaskContextMessage({ task: located.task, board: located.board, hub: { id: located.hubId, name: located.hub.name }, sharing, held, attachments });
     },
   });
 }

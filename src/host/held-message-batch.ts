@@ -6,7 +6,7 @@ import type { HeldMessage, HubTask } from '../shared/types.js';
 import { addressedConversationId } from '../domain/conversation-role.js';
 import { heldMessagesFor } from '../domain/held-message.js';
 import { composeHeldMessageDelivery } from './held-message-delivery.js';
-import type { LocatedTask } from './hub-repository.js';
+import type { LocatedTaskView } from './hub-repository.js';
 import { STAGE_INSTRUCTION_SOURCE_KIND } from './stage-message.js';
 import { createTaskMessage, TASK_MESSAGE_SOURCE_KIND } from './task-message.js';
 
@@ -44,7 +44,8 @@ interface Attempt {
 
 export interface HeldMessageBatchPorts {
   /** The task that owns a conversation; absent means an ordinary chat that receives nothing. */
-  locateBySession(sessionId: string): LocatedTask | undefined;
+  /** Read-only task view for a conversation; the batch only reads it across awaits. */
+  locateBySession(sessionId: string): LocatedTaskView | undefined;
   /** The conversation's durable events. */
   events(sessionId: string): Promise<readonly unknown[]>;
   /** The conversation's pending native input, including a restored inbox. */
@@ -295,8 +296,12 @@ export function registerHeldMessageBatch(ctx: Context, ports: HeldMessageBatchPo
     if (located === undefined || located.task.id !== taskId || entry === undefined || entry.columnId !== columnId) return { kind: 'skip' };
     if (eligible(located.task, columnId, sessionId).length === 0) return { kind: 'skip' };
     const events = await ports.events(sessionId);
-    const matched = eligible(located.task, columnId, sessionId).filter(message => recordedInLog(events, message.id));
-    const accepted = events.some(event => instructionRecorded(event, entry));
+    // Views are stale across an await: re-read the stored task before classifying its queue.
+    const current = ports.locateBySession(sessionId);
+    const currentEntry = current?.task.stageEntry;
+    if (current === undefined || current.task.id !== taskId || currentEntry?.id !== entry.id || currentEntry.columnId !== columnId || current.task.columnId !== columnId) return { kind: 'skip' };
+    const matched = eligible(current.task, columnId, sessionId).filter(message => recordedInLog(events, message.id));
+    const accepted = events.some(event => instructionRecorded(event, currentEntry));
     // A live append is not proof. Only a successful checkpoint makes a matching record
     // durable, so preparation fails (before any wake) when it cannot be proven.
     if ((matched.length > 0 || accepted) && !await ports.checkpoint(sessionId)) {

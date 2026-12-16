@@ -79,10 +79,10 @@ export interface CoordinationGetFilters {
 export class CoordinationPlans {
   constructor(private readonly hubs: HubRepository, private readonly options: CoordinationPlansOptions = {}) {}
 
-  private hubOfPlan(planId: string): HubState | undefined {
+  private hubOfPlan(planId: string): Readonly<HubState> | undefined {
     const hubId = this.hubs.planOwnerHub(planId);
     if (hubId === undefined) return undefined;
-    return this.hubs.get(hubId);
+    return this.hubs.viewHub(hubId);
   }
 
   private async busyPredicate(plan: CoordinationPlan): Promise<(taskId: string) => boolean> {
@@ -94,10 +94,10 @@ export class CoordinationPlans {
     return taskId => busy.has(taskId);
   }
 
-  private requiredPlan(planId: string): { hub: HubState; plan: CoordinationPlan; hubId: string } {
+  private requiredPlan(planId: string): { hub: Readonly<HubState>; plan: CoordinationPlan; hubId: string } {
     const hubId = this.hubs.planOwnerHub(planId);
     if (hubId === undefined) throw new KanbanError('PLAN_NOT_FOUND', 'Coordination plan does not exist.');
-    const hub = this.hubs.get(hubId);
+    const hub = this.hubs.viewHub(hubId);
     const plan = hub?.coordination?.plans.find(value => value.id === planId);
     if (hub === undefined || plan === undefined) throw new KanbanError('PLAN_NOT_FOUND', 'Coordination plan does not exist.');
     return { hub, plan, hubId };
@@ -115,7 +115,8 @@ export class CoordinationPlans {
   }
 
   async create(input: CoordinationPlanInput): Promise<CoordinationPlan> {
-    const located = this.hubs.requireTask(input.ownerTaskId);
+    const located = this.hubs.findTaskView(input.ownerTaskId);
+    if (located === undefined) throw new KanbanError('TASK_NOT_FOUND', 'Task does not exist.');
     return this.hubs.hub(located.hubId).createCoordinationPlan(input);
   }
 
@@ -142,7 +143,7 @@ export class CoordinationPlans {
 
   list(query: CoordinationPlanQuery = {}): CoordinationPlanView[] {
     const views: CoordinationPlanView[] = [];
-    const hubs = query.hubId === undefined ? this.hubs.list() : [this.hubs.requireHub(query.hubId)];
+    const hubs = query.hubId === undefined ? this.hubs.hubViews() : [this.hubs.requireHub(query.hubId)];
     for (const hub of hubs) {
       for (const plan of hub.coordination?.plans ?? []) {
         // board_id and project_id narrow to plans whose owner card lives there; plans
@@ -173,31 +174,42 @@ export class CoordinationPlans {
 
   /** The tool read: the same plan with validation that knows pending user work. */
   async read(planId: string): Promise<CoordinationPlanRead | undefined> {
-    const hub = this.hubOfPlan(planId);
-    if (hub === undefined) return undefined;
-    const plan = (hub.coordination?.plans ?? []).find(value => value.id === planId);
+    const initial = this.hubOfPlan(planId);
+    if (initial === undefined) return undefined;
+    const plan = (initial.coordination?.plans ?? []).find(value => value.id === planId);
     if (plan === undefined) return undefined;
     const nativeBusy = await this.busyPredicate(plan);
+    // Views are stale across the pending-work awaits: validate the current snapshot.
+    const hub = this.hubOfPlan(planId);
+    if (hub === undefined) return undefined;
+    const current = (hub.coordination?.plans ?? []).find(value => value.id === planId);
+    if (current === undefined) return undefined;
     return {
-      plan,
-      validation: validateCoordinationPlan(hub, plan, { nativeBusy, activationAt: this.hubs.operationDeps().now() }),
-      detail: planCoordinationDetail(hub, plan),
+      plan: current,
+      validation: validateCoordinationPlan(hub, current, { nativeBusy, activationAt: this.hubs.operationDeps().now() }),
+      detail: planCoordinationDetail(hub, current),
       releases: hub.coordination?.releases ?? [],
     };
   }
 
   async validate(planId: string): Promise<ReturnType<typeof validateCoordinationPlan> | undefined> {
-    const hub = this.hubOfPlan(planId);
-    if (hub === undefined) return undefined;
-    const plan = (hub.coordination?.plans ?? []).find(value => value.id === planId);
+    const initial = this.hubOfPlan(planId);
+    if (initial === undefined) return undefined;
+    const plan = (initial.coordination?.plans ?? []).find(value => value.id === planId);
     if (plan === undefined) return undefined;
     const nativeBusy = await this.busyPredicate(plan);
-    return validateCoordinationPlan(hub, plan, { nativeBusy, activationAt: this.hubs.operationDeps().now() });
+    // Views are stale across the pending-work awaits: validate the current snapshot.
+    const hub = this.hubOfPlan(planId);
+    if (hub === undefined) return undefined;
+    const current = (hub.coordination?.plans ?? []).find(value => value.id === planId);
+    if (current === undefined) return undefined;
+    return validateCoordinationPlan(hub, current, { nativeBusy, activationAt: this.hubs.operationDeps().now() });
   }
 
   async finish(taskId: string): Promise<CoordinationFinishResult> {
-    const located = this.hubs.requireTask(taskId);
-    const hub = this.hubs.get(located.hubId);
+    const located = this.hubs.findTaskView(taskId);
+    if (located === undefined) throw new KanbanError('TASK_NOT_FOUND', 'Task does not exist.');
+    const hub = this.hubs.viewHub(located.hubId);
     const plans = (hub?.coordination?.plans ?? []).filter(plan => plan.members.includes(taskId));
     if (plans.length === 0) throw new KanbanError('NOT_A_PLAN_MEMBER', 'Card ' + taskId + ' is not a member of any coordination plan.');
     const entries = plans.map(plan => ({ planId: plan.id, finishedAt: plan.finished?.[taskId] ?? '' }));

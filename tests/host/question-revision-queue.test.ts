@@ -28,6 +28,7 @@ function stores() {
     load: id => questions.get(id) as never,
     save: async (id, record) => { questions.set(id, structuredClone(record)); },
     remove: async id => questions.delete(id),
+    ids: () => [...questions.keys()],
   };
   const questionDraftStore: QuestionDraftStore = {
     load: id => drafts.get(id) as never,

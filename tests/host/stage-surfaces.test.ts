@@ -29,8 +29,8 @@ function discovery(columnId: string): Record<string, any> {
   };
   const located = (): LocatedTask => ({ hubId: 'hub', hub: {} as HubState, board, project, task });
   const port: TaskRoutingPort = {
-    locator: { bySession: id => id === 's1' ? located() : undefined },
-    hubs: { findTask: id => id === 'task' ? located() : undefined },
+    locator: { bySession: id => id === 's1' ? located() : undefined, viewBySession: id => id === 's1' ? located() : undefined },
+    hubs: { findTask: id => id === 'task' ? located() : undefined, findTaskView: id => id === 'task' ? located() : undefined },
     recordTransition: async () => located(),
   };
   const list = transitionTools(port).find(value => value.name === 'list_allowed_transitions')!;

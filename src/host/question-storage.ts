@@ -54,6 +54,8 @@ export interface QuestionStore {
   load(sessionId: string): QuestionSessionRecord | undefined;
   save(sessionId: string, record: QuestionSessionRecord): Promise<void>;
   remove(sessionId: string): Promise<boolean>;
+  /** Every stored conversation projection, for the background startup compaction. */
+  ids(): string[];
 }
 
 const roundId = z.string().min(1).max(200);
@@ -181,6 +183,7 @@ export async function openQuestionStorage(ctx: Context): Promise<{ storage: Ques
       },
       save: async (sessionId, record) => { await sessions.put(sessionId, structuredClone(record)); },
       remove: async sessionId => sessions.delete(sessionId),
+      ids: () => [...sessions.keys()],
     },
     drafts: {
       load: sessionId => {

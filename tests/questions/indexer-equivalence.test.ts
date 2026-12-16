@@ -52,8 +52,10 @@ describe('question projection equivalence', () => {
     for (const event of events) oracle.apply(SESSION, eventShape(event));
     expect(roundsOf(stream)).toEqual(roundsOf(oracle));
     expect(roundsOf(batch)).toEqual(roundsOf(oracle));
-    expect(serializedOf(stream)).toBe(serializedOf(oracle));
-    expect(serializedOf(batch)).toBe(serializedOf(oracle));
+    // The compacted record of the shipped index equals the batch projection, and
+    // reloading it derives the same rounds as reloading the oracle's full record.
+    expect(serializedOf(stream)).toBe(serializedOf(batch));
+    expect(roundsOf(new QuestionIndex(stream.serialize()))).toEqual(roundsOf(new QuestionIndex(oracle.serialize())));
     const records = projectTranscript(SESSION, events, received);
     const oracleRecords = projectTranscript(SESSION, events, received, { rounds: oracle.getRounds(SESSION) });
     expect(records).toEqual(oracleRecords);
@@ -84,8 +86,8 @@ describe('question projection equivalence', () => {
         }
         expect(roundsOf(batch)).toEqual(roundsOf(oracle));
         expect(roundsOf(stream)).toEqual(roundsOf(oracle));
-        expect(serializedOf(batch)).toBe(serializedOf(oracle));
-        expect(serializedOf(stream)).toBe(serializedOf(oracle));
+        expect(serializedOf(batch)).toBe(serializedOf(stream));
+        expect(roundsOf(new QuestionIndex(stream.serialize()))).toEqual(roundsOf(new QuestionIndex(oracle.serialize())));
       }
     }
   });
@@ -167,5 +169,140 @@ describe('question projection equivalence', () => {
     expect(index.revisionOf(SESSION)).toBe(1);
     expect(index.applyAll(SESSION, events)).toBe(0);
     expect(listener).toHaveBeenCalledTimes(1);
+  });
+});
+
+import { compactQuestionEvents, type ProjectionEvent } from '../../src/questions/indexer.js';
+import { call, end, human, ptcResult, ptcStart, result, revisionRequest, revisionResult, turnStart } from './fixtures.js';
+
+function projectEvents(events: ReadonlyArray<{ type: string; seq: number; data: unknown }>, dismissTurns: readonly number[] = []) {
+  const index = new QuestionIndex();
+  const oracle = new QuestionIndexOracle();
+  for (const event of events) { index.apply(SESSION, event); oracle.apply(SESSION, event); }
+  if (dismissTurns.length > 0) {
+    const ids = dismissTurns.map(turn => 'question-round:' + SESSION + ':' + turn);
+    expect(index.dismiss(SESSION, ids)).toBe(oracle.dismiss(SESSION, ids));
+  }
+  const fullRecord = oracle.serializeSession(SESSION);
+  const compactedRecord = index.serializeSession(SESSION);
+  const loaded = (record: typeof fullRecord) => {
+    const value = new QuestionIndex();
+    if (record !== undefined) value.restoreSession(record);
+    return value;
+  };
+  return { index, fullRecord, compactedRecord, fullLoaded: loaded(fullRecord), compactedLoaded: loaded(compactedRecord) };
+}
+
+describe('compacted durable question projection', () => {
+  it('keeps revision evidence whole and derives the same rounds and revision state', () => {
+    const questionId = questionIdForCall('q1');
+    const events = [
+      turnStart(1, 1), call(2, 1, 'q1'), result(3, 1, 'q1'), end(4, 1),
+      turnStart(5, 2), call(6, 2, 'unused'), call(7, 2, 'revision-call'),
+      revisionRequest(8, 'question-round:' + SESSION + ':1', questionId),
+      revisionResult(9, 2, 'revision-call', questionId, { question: 'Changed wording?', type: 'freetext' }),
+      end(10, 2),
+    ];
+    const projected = projectEvents(events);
+    // A revision request keeps every call event, including the unreferenced one.
+    expect(projected.compactedRecord?.events.some(event => event.kind === 'call' && event.callId === 'unused')).toBe(true);
+    expect(projected.compactedLoaded.getRounds(SESSION)).toEqual(projected.fullLoaded.getRounds(SESSION));
+    expect(projected.compactedLoaded.getRounds(SESSION)[0]?.revision).toMatchObject({ status: 'updated', changed: [{ requiresNewAnswer: true }] });
+  });
+
+  it('keeps the root call and nested start a PTC page names and drops an unrelated ended call', () => {
+    const events = [
+      call(1, 1, 'unused'),
+      call(2, 1, 'root', 'run_code'),
+      ptcStart(3, 'root', 'nested'),
+      ptcResult(4, 'root', 'nested'),
+      end(5, 1),
+    ];
+    const projected = projectEvents(events);
+    const kinds = projected.compactedRecord?.events.map(event => event.kind === 'call' ? 'call:' + event.callId : event.kind === 'ptc-start' ? 'ptc-start:' + event.callId : event.kind);
+    expect(kinds).toEqual(['call:root', 'ptc-start:nested', 'ptc-page', 'end']);
+    expect(projected.compactedLoaded.getRounds(SESSION)).toEqual(projected.fullLoaded.getRounds(SESSION));
+  });
+
+  it('keeps a call in flight and drops calls of ended turns without pages', () => {
+    const inFlight = projectEvents([call(1, 1, 'pending')]);
+    expect(inFlight.compactedRecord?.events.some(event => event.kind === 'call' && event.callId === 'pending')).toBe(true);
+    expect(inFlight.compactedLoaded.getRounds(SESSION)).toEqual(inFlight.fullLoaded.getRounds(SESSION));
+    const finished = projectEvents([call(1, 1, 'unused'), end(2, 1)]);
+    expect(finished.compactedRecord?.events.some(event => event.kind === 'call')).toBe(false);
+    expect(finished.compactedLoaded.getRounds(SESSION)).toEqual(finished.fullLoaded.getRounds(SESSION));
+    // A record with only an unreferenced nested start has nothing left to store.
+    const onlyStart = projectEvents([ptcStart(1, 'root', 'nested')]);
+    expect(onlyStart.compactedRecord).toBeUndefined();
+  });
+
+  it('keeps a dismissed turn retired and prunes its unreferenced calls', () => {
+    const events = [
+      call(1, 1, 'first'), result(2, 1, 'first'), end(3, 1),
+      call(4, 2, 'second'), result(5, 2, 'second'), end(6, 2),
+    ];
+    const projected = projectEvents(events, [1]);
+    expect(projected.compactedRecord?.dismissedTurns).toEqual([1]);
+    expect(projected.compactedRecord?.events.some(event => event.kind === 'call' && event.turn === 1)).toBe(false);
+    expect(projected.compactedRecord?.events.some(event => event.kind === 'native-page' && event.turn === 1)).toBe(false);
+    expect(projected.compactedLoaded.getRounds(SESSION)).toEqual(projected.fullLoaded.getRounds(SESSION));
+  });
+
+  it('keeps legacy records without turn starts equivalent through a revision request', () => {
+    const questionId = questionIdForCall('q1');
+    const events = [
+      call(1, 1, 'q1'), result(2, 1, 'q1'), end(3, 1),
+      revisionRequest(4, 'question-round:' + SESSION + ':1', questionId),
+      call(5, 2, 'revision-call'),
+      revisionResult(6, 2, 'revision-call', questionId, { question: 'Changed wording?', type: 'freetext' }),
+      end(7, 2),
+    ];
+    const projected = projectEvents(events);
+    expect(projected.fullLoaded.getRounds(SESSION)[0]?.revision).toMatchObject({ status: 'updated', responseTurn: 2 });
+    expect(projected.compactedLoaded.getRounds(SESSION)).toEqual(projected.fullLoaded.getRounds(SESSION));
+    expect(projected.compactedRecord?.events.some(event => event.kind === 'turn-start')).toBe(false);
+  });
+
+  it('keeps a legacy record without turn starts and without revisions equivalent', () => {
+    const events = [call(1, 1, 'q1'), result(2, 1, 'q1'), end(3, 1), call(4, 2, 'later'), human(5)];
+    const projected = projectEvents(events);
+    expect(projected.compactedLoaded.getRounds(SESSION)).toEqual(projected.fullLoaded.getRounds(SESSION));
+  });
+
+  it('replays the canonical history to reconstruct dropped events with the same state', () => {
+    const log = generateQuestionLog({ seed: 7, sessionId: SESSION, revisionTurns: [], abortedTurns: [3], nestedPerCall: 0, pageEvery: 3 });
+    const events = log.events.map(eventShape);
+    const index = new QuestionIndex();
+    index.applyAll(SESSION, events);
+    const record = index.serializeSession(SESSION)!;
+    const dropped = log.events
+      .filter(event => event.type === 'tool/call')
+      .map(event => (event.data as { callId?: string }).callId)
+      .filter((callId): callId is string => callId !== undefined)
+      .filter(callId => !record.events.some(event => event.kind === 'call' && event.callId === callId));
+    expect(dropped.length).toBeGreaterThan(0);
+    const fresh = new QuestionIndex();
+    fresh.restoreSession(record);
+    expect(fresh.turnOfCall(SESSION, dropped[0]!)).toBeUndefined();
+    fresh.applyAll(SESSION, events);
+    expect(fresh.turnOfCall(SESSION, dropped[0]!)).toBe(index.turnOfCall(SESSION, dropped[0]!));
+    expect(fresh.getRounds(SESSION)).toEqual(index.getRounds(SESSION));
+    expect(fresh.serializeSession(SESSION)).toEqual(record);
+  });
+
+  it('compacts a 7,864-event record within the 50 ms budget', () => {
+    const events: ProjectionEvent[] = [];
+    let seq = 1;
+    for (let turn = 1; turn <= 1000; turn += 1) {
+      for (let index = 0; index < 5; index += 1) events.push({ kind: 'call', seq: seq++, turn, callId: 'turn-' + turn + '-call-' + index, name: 'decision_request' });
+      events.push({ kind: 'end', seq: seq++, turn, completed: true });
+    }
+    while (events.length < 7864) events.push({ kind: 'ptc-start', seq: seq++, callId: 'nested-' + seq, rootCallId: 'root', parentCallId: 'root' });
+    const started = performance.now();
+    const compacted = compactQuestionEvents(events);
+    const elapsed = performance.now() - started;
+    expect(events).toHaveLength(7864);
+    expect(compacted).toHaveLength(1000);
+    expect(elapsed).toBeLessThan(50);
   });
 });

@@ -56,6 +56,7 @@ import { registerScriptedHandoffInjection } from './host/scripted-handoff.js';
 import { registerHeldMessageBatch } from './host/held-message-batch.js';
 import { createSessionHistory } from './host/session-history.js';
 import { HubTeamSkills } from './host/hub-skills/mount.js';
+import type { HubSkillEligibilityFacts } from './host/hub-skills/eligibility.js';
 import { resolveHubSkillScope, type HubSkillLineageFacts } from './host/hub-skill-scope.js';
 import { authorizeStandaloneSend, authorizeTranscript, standaloneAffiliation, type ConversationAccessPorts } from './host/conversation-access.js';
 import { registerStageInstructionUpdate } from './host/stage-instruction-update.js';
@@ -91,8 +92,10 @@ export function registerAttentionSignals(ctx:Context,app:Pick<KanbanApp,'session
 }
 
 /** Public native hooks, not a lease: assembly/working-directory recovery precedes both admission boundaries. */
-export function registerTaskExecutionGuards(ctx:Context,locator:Pick<TaskLocator,'bySession'>,app:Pick<KanbanApp,'assertExecutionContext'>):()=>void{
- const taskFor=(id:string)=>locator.bySession(id)?.task;
+export function registerTaskExecutionGuards(ctx:Context,locator:Pick<TaskLocator,'viewBySession'>,app:Pick<KanbanApp,'assertExecutionContext'>):()=>void{
+ // The guards only read the operation phase, so the stored task view is enough and
+ // avoids cloning the Hub on every step and every model request.
+ const taskFor=(id:string)=>locator.viewBySession(id)?.task;
  const changing=(task:ReturnType<typeof taskFor>)=>Boolean(task?.operation&&task.operation.phase!=='waiting'&&task.operation.phase!=='failed');
  const offStep=ctx.on('agent/pre-step',async(payload,next)=>{
   const task=taskFor(payload.agent.id);
@@ -205,10 +208,17 @@ export async function openHubSharing(ctx:Context,hubs:HubRepository,options:HubS
  };
 }
 /** Every stored schedule, with the Hub that owns it, for the coordinator. */
-function scheduleEntries(hubs:HubRepository):ScheduledEntry[]{
+export function scheduleEntries(hubs:Pick<HubRepository,'hubViews'>):ScheduledEntry[]{
  const entries:ScheduledEntry[]=[];
- for(const hub of hubs.list())for(const schedule of hub.schedules??[])entries.push({hubId:hub.id,schedule});
+ for(const hub of hubs.hubViews())for(const schedule of hub.schedules??[])entries.push({hubId:hub.id,schedule});
  return entries;
+}
+/** The Hub-skill eligibility facts, read from cached views without cloning any Hub. */
+export function hubSkillEligibilityFacts(hubs:Pick<HubRepository,'hubViews'>,locator:Pick<TaskLocator,'summaries'>):HubSkillEligibilityFacts{
+ return {
+  hubs:hubs.hubViews().map(hub=>({id:hub.id,projects:hub.projects.map(project=>({...(project.workspaceId===undefined?{}:{workspaceId:project.workspaceId})}))})),
+  tasks:locator.summaries().map(summary=>({hubId:summary.hubId,sessionIds:summary.sessionIds})),
+ };
 }
 /**
  * Mirror the root context as the `ctx.root` property the inlined Typert protocol
@@ -316,10 +326,10 @@ export async function apply(ctx:Context):Promise<void>{
  const conversationWorkspaces=()=>ctx.workspaceRegistry.list().map(workspace=>({id:String(workspace.id),sessionIds:workspace.sessionIds.map(String)}));
  const conversationAccess:ConversationAccessPorts={
   bySession:id=>{const located=app.locator.viewBySession(id);return located===undefined?undefined:{hubId:located.hubId,taskId:located.task.id};},
-  byTask:id=>{const located=app.locator.byTask(id);return located===undefined?undefined:{hubId:located.hubId};},
+  byTask:id=>{const located=app.locator.viewByTask(id);return located===undefined?undefined:{hubId:located.hubId};},
   lineage:hubSkillLineage,
   workspaces:async()=>conversationWorkspaces(),
-  hubs:()=>hubs.list().map(hub=>({id:hub.id,projects:hub.projects.map(project=>({...(project.workspaceId===undefined?{}:{workspaceId:project.workspaceId})}))})),
+  hubs:()=>hubs.hubViews().map(hub=>({id:hub.id,projects:hub.projects.map(project=>({...(project.workspaceId===undefined?{}:{workspaceId:project.workspaceId})}))})),
  };
  const hubSkills=new HubTeamSkills({
   scope:async sessionId=>{
@@ -328,7 +338,7 @@ export async function apply(ctx:Context):Promise<void>{
      locator:{bySession:id=>{const located=app.locator.viewBySession(id);return located===undefined?undefined:{hubId:located.hubId};}},
      lineage:hubSkillLineage,
      workspaces:async()=>ctx.workspaceRegistry.list().map(workspace=>({id:String(workspace.id),sessionIds:workspace.sessionIds.map(String)})),
-     hubs:()=>hubs.list().map(hub=>({id:hub.id,projects:hub.projects.map(project=>({...(project.workspaceId===undefined?{}:{workspaceId:project.workspaceId})}))})),
+     hubs:()=>hubs.hubViews().map(hub=>({id:hub.id,projects:hub.projects.map(project=>({...(project.workspaceId===undefined?{}:{workspaceId:project.workspaceId})}))})),
     },sessionId);
    }catch(error){report(error);return undefined;}
   },
@@ -375,12 +385,12 @@ export async function apply(ctx:Context):Promise<void>{
   ctx.effect(()=>()=>runtimeFiber.dispose(),'kanban.optionalScriptedRuntime');
  }
  const taskMessages=new InterCardMessaging({
-  locateBySession:id=>app.locator.bySession(id),locate:id=>app.locator.byTask(id),
+  locateBySession:id=>app.locator.viewBySession(id),locate:id=>app.locator.viewByTask(id),
   prepare:(id,admit)=>app.prepareMessageConversation(id,admit),
   hold:(taskId,message)=>app.holdMessage(taskId,message),
   agentConversation:(taskId,agent,admit)=>app.conversationForAgent(taskId,agent,admit),
   prepareAgent:(taskId,agent,admit)=>app.prepareAgentMessageConversation(taskId,agent,admit),
-  currentAgentConversation:(taskId,agent)=>{const located=app.locator.byTask(taskId);if(located===undefined)return undefined;return located.task.sessionIds.find(id=>!located.task.closedSessionIds.includes(id)&&located.task.sessionRoles?.[id]?.agent===agent);},
+  currentAgentConversation:(taskId,agent)=>{const located=app.locator.viewByTask(taskId);if(located===undefined)return undefined;return located.task.sessionIds.find(id=>!located.task.closedSessionIds.includes(id)&&located.task.sessionRoles?.[id]?.agent===agent);},
   recordedDelivery:async(sessionIds,requestId)=>{
    for(const id of sessionIds){
     const events=(await history.read(id,{signal:AbortSignal.any([lifetime.signal,AbortSignal.timeout(30_000)])})).events;
@@ -421,11 +431,8 @@ export async function apply(ctx:Context):Promise<void>{
  });
  // Hub skill eligibility reads durable Hub and task state, so a project link
  // change invalidates only the conversations whose resolved Hub changed.
- const hubSkillEligibility=()=>({
-  hubs:hubs.list().map(hub=>({id:hub.id,projects:hub.projects.map(project=>({...(project.workspaceId===undefined?{}:{workspaceId:project.workspaceId})}))})),
-  tasks:app.locator.summaries().map(summary=>({hubId:summary.hubId,sessionIds:summary.sessionIds})),
- });
- const offSchedules=hubs.subscribe(()=>{scheduleCoordinator.sync();void scheduleRuns.pruneHubs(new Set(hubs.list().map(hub=>hub.id))).catch(report);void hubSkills.observeEligibility(hubSkillEligibility());});
+ const hubSkillEligibility=()=>hubSkillEligibilityFacts(hubs,app.locator);
+ const offSchedules=hubs.subscribe(()=>{scheduleCoordinator.sync();void scheduleRuns.pruneHubs(new Set(hubs.hubViews().map(hub=>hub.id))).catch(report);void hubSkills.observeEligibility(hubSkillEligibility());});
  void hubSkills.observeEligibility(hubSkillEligibility());
  // The native Workspace feed observes the same committed records. Invalidate
  // before a fresh selector request can reuse a live chat's previous Hub.
@@ -537,7 +544,7 @@ offTools=registerProductTools(ctx,app,taskMessages,{revisions,images:createWorkf
  offStageUpdate=registerStageInstructionUpdate(ctx,{
   locator:app.locator,durableEvents,flush:flushSession,report,
   clear:async(taskId,entryId,version)=>{
-   const located=app.locator.byTask(taskId);
+   const located=app.locator.viewByTask(taskId);
    if(located===undefined)return;
    await app.hubs.hub(located.hubId).transact(draft=>{
     const task=draft.tasks.find(value=>value.id===taskId);
@@ -549,10 +556,10 @@ offTools=registerProductTools(ctx,app,taskMessages,{revisions,images:createWorkf
  // The agent is told which rounds are open before it plans the step, so it neither repeats
  // them nor treats a steering message as their answer.
  offQuestionNotice=registerQuestionNotice(ctx,{rounds:id=>app.questions.getRounds(id)});
- offHandoff=registerScriptedHandoffInjection(ctx,{locateBySession:id=>app.locator.bySession(id),events:async id=>(await history.read(id)).events,reserve:(taskId,entryId,id)=>app.reserveScriptedHandoff(taskId,entryId,id),accept:(taskId,entryId,id)=>app.acceptScriptedHandoff(taskId,entryId,id),report});
+ offHandoff=registerScriptedHandoffInjection(ctx,{locateBySession:id=>app.locator.viewBySession(id),events:async id=>(await history.read(id)).events,reserve:(taskId,entryId,id)=>app.reserveScriptedHandoff(taskId,entryId,id),accept:(taskId,entryId,id)=>app.acceptScriptedHandoff(taskId,entryId,id),report});
  // Registered last: it joins the held messages of a stage entry to the step that carries
  // its instruction, so it sees the fully composed batch and places them right after it.
- heldBatch=registerHeldMessageBatch(ctx,{locateBySession:id=>app.locator.bySession(id),events:async id=>(await history.read(id,{signal:lifetime.signal})).events,pending:agent=>[...agent.inbox.nextTurn,...agent.inbox.nextStep],release:(taskId,ids)=>app.finalizeHeldMessages(taskId,ids),releaseOthers:(taskId,columnId,sessionId)=>app.releaseSeparately(taskId,columnId,sessionId),retireEntry:(taskId,entryId)=>app.retireInstructionEntry(taskId,entryId),checkpoint:async id=>{const session=ctx.sessions.get(SessionId(id));if(session===undefined)throw new Error('The conversation is not live, so its record cannot be checkpointed.');return await ctx.sessions.flush(session);},report});
+ heldBatch=registerHeldMessageBatch(ctx,{locateBySession:id=>app.locator.viewBySession(id),events:async id=>(await history.read(id,{signal:lifetime.signal})).events,pending:agent=>[...agent.inbox.nextTurn,...agent.inbox.nextStep],release:(taskId,ids)=>app.finalizeHeldMessages(taskId,ids),releaseOthers:(taskId,columnId,sessionId)=>app.releaseSeparately(taskId,columnId,sessionId),retireEntry:(taskId,entryId)=>app.retireInstructionEntry(taskId,entryId),checkpoint:async id=>{const session=ctx.sessions.get(SessionId(id));if(session===undefined)throw new Error('The conversation is not live, so its record cannot be checkpointed.');return await ctx.sessions.flush(session);},report});
  offHeldBatch=()=>{heldBatch?.dispose();heldBatch=undefined;};
  const adopter=new ForkAdopter({
   locate:sessionId=>{const located=app.locator.viewBySession(sessionId);return located===undefined?undefined:{hubId:located.hubId,taskId:located.task.id,effectiveCwd:located.task.effectiveCwd};},

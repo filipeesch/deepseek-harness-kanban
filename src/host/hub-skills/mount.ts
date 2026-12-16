@@ -41,8 +41,10 @@ export interface HubTeamSkillsOptions {
 /** One mounted provider and the plugin's handle on it. */
 interface MountedProvider {
   readonly sessionId: string;
-  fiber: Fiber;
+  fiber?: Fiber;
   control?: SkillProviderControl;
+  /** Set by release() and scope cleanup so in-flight resolutions cannot write back. */
+  released: boolean;
 }
 
 /**
@@ -82,18 +84,29 @@ export class HubTeamSkills {
     // would file it into every conversation's catalog, so it is left alone.
     if (scopeOf(agent.ctx) === undefined) return;
     const sessionId = String(agent.id);
+    // Own the mount record before mounting so every callback closes over one identity
+    // and a release can mark it released even while mount registration is pending.
+    const mounted: MountedProvider = { sessionId, released: false };
+    this.mounted.set(agentKey, mounted);
     try {
       const fiber = agent.ctx.inject(['skills'], (child) => {
+        if (mounted.released || this.disposed) return;
         try {
-          this.mount(agentKey, sessionId, child, agent.ctx);
+          this.mount(agentKey, mounted, sessionId, child, agent.ctx);
         } catch (error) {
           this.options.report?.(error);
         }
       });
-      const mounted = this.mounted.get(agentKey);
-      if (mounted !== undefined) mounted.fiber = fiber;
-      else this.mounted.set(agentKey, { sessionId, fiber });
+      if (mounted.released) {
+        // A release won the race with mount completion; tear down the fiber too.
+        void Promise.resolve(fiber.dispose()).catch((error: unknown) => { this.options.report?.(error); });
+      } else {
+        mounted.fiber = fiber;
+      }
     } catch (error) {
+      mounted.released = true;
+      if (this.mounted.get(agentKey) === mounted) this.mounted.delete(agentKey);
+      this.resolvedHubs.delete(agentKey);
       this.options.report?.(error);
     }
   }
@@ -104,10 +117,14 @@ export class HubTeamSkills {
    * @param agent - the disposed agent that owned the mount.
    */
   async release(agent: object): Promise<void> {
+    // Drop every per-agent record before any early return: a mount torn down by its
+    // own scope first must still not leave the resolved Hub or the agent reachable.
     const mounted = this.mounted.get(agent);
-    if (mounted === undefined) return;
     this.mounted.delete(agent);
     this.resolvedHubs.delete(agent);
+    if (mounted === undefined) return;
+    mounted.released = true;
+    if (mounted.fiber === undefined) return;
     try {
       await mounted.fiber.dispose();
     } catch (error) {
@@ -145,12 +162,19 @@ export class HubTeamSkills {
   async dispose(): Promise<void> {
     this.disposed = true;
     for (const agent of [...this.mounted.keys()]) await this.release(agent);
+    this.mounted.clear();
+    this.resolvedHubs.clear();
     this.watchers.dispose();
   }
 
   /** How many conversations this instance currently serves. */
   mountedCount(): number {
     return this.mounted.size;
+  }
+
+  /** How many per-agent Hub resolutions this instance currently retains. */
+  resolvedCount(): number {
+    return this.resolvedHubs.size;
   }
 
   /** One serialized eligibility pass. */
@@ -168,6 +192,7 @@ export class HubTeamSkills {
         this.options.report?.(error);
         continue;
       }
+      if (this.disposed || mounted.released || this.mounted.get(agentKey) !== mounted) continue;
       if (hubId === this.resolvedHubs.get(agentKey)) continue;
       this.resolvedHubs.set(agentKey, hubId);
       try {
@@ -178,14 +203,18 @@ export class HubTeamSkills {
     }
   }
 
-  private mount(agentKey: object, sessionId: string, child: Context, agentContext: Context): void {
+  private mount(agentKey: object, mounted: MountedProvider, sessionId: string, child: Context, agentContext: Context): void {
     const mountScope = scopeOf(agentContext);
     const source = new HubSkillSource({
       sessionId,
       scope: this.options.scope,
       binding: this.options.binding,
       observed: root => { this.watchers.observe(root); },
-      resolved: hubId => { this.resolvedHubs.set(agentKey, hubId); },
+      resolved: hubId => {
+        // A lookup that finishes after release or scope cleanup must not write back.
+        if (this.disposed || mounted.released || this.mounted.get(agentKey) !== mounted) return;
+        this.resolvedHubs.set(agentKey, hubId);
+      },
       ...(this.options.report === undefined ? {} : { report: this.options.report }),
     });
     const provider = new HubTeamSkillProvider({
@@ -196,9 +225,7 @@ export class HubTeamSkills {
     });
     child.skills.registerProvider((control: SkillProviderControl) => {
       provider.bind(control);
-      const mounted = this.mounted.get(agentKey);
-      if (mounted !== undefined) mounted.control = control;
-      else this.mounted.set(agentKey, { sessionId, fiber: child.fiber, control });
+      if (!mounted.released && this.mounted.get(agentKey) === mounted) mounted.control = control;
       return provider;
     });
     child.on('agent/pre-step', async (_payload, next) => {
@@ -206,7 +233,11 @@ export class HubTeamSkills {
       return next();
     });
     child.effect(() => () => {
-      this.mounted.delete(agentKey);
+      mounted.released = true;
+      if (this.mounted.get(agentKey) === mounted) {
+        this.mounted.delete(agentKey);
+        this.resolvedHubs.delete(agentKey);
+      }
     }, 'kanban.hubSkills.mount');
   }
 

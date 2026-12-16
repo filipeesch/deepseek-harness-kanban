@@ -15,13 +15,14 @@ import {
   type TaskMessagePreparation,
   type TaskMessageResult,
 } from '../shared/task-message.js';
-import type { LocatedTask } from './hub-repository.js';
+import type { LocatedTaskView } from './hub-repository.js';
 import { UNAVAILABLE_TASK_ACTIVITY, type TaskActivity, type TaskActivityScope } from '../domain/task-activity.js';
 
 /** The host reads, preparation, and delivery one task message needs, injected by composition. */
 export interface InterCardMessagingDeps {
-  locateBySession(sessionId: string): LocatedTask | undefined;
-  locate(taskId: string): LocatedTask | undefined;
+  /** Read-only task views; the message paths read them across awaits and never mutate them. */
+  locateBySession(sessionId: string): LocatedTaskView | undefined;
+  locate(taskId: string): LocatedTaskView | undefined;
   /** Prepare a target task's main conversation, creating a worktree when the rules require one. */
   prepare(taskId: string, admit?: () => Promise<void>): Promise<TaskMessagePreparation>;
   /** Find a prior admission in the target's retained native conversations, including closed ones. */
@@ -260,7 +261,7 @@ export class InterCardMessaging {
     return result;
   }
 
-  private async standaloneResult(current: LocatedTask, sessionId: string, requestId: string, prepared?: TaskMessagePreparation): Promise<TaskMessageResult> {
+  private async standaloneResult(current: LocatedTaskView, sessionId: string, requestId: string, prepared?: TaskMessagePreparation): Promise<TaskMessageResult> {
     return {
       delivered: true,
       requestId,
@@ -271,7 +272,7 @@ export class InterCardMessaging {
   }
 
   /** A message within the sending task: an agent conversation, the main one, or a held stage. */
-  private async sendWithinTask(sender: LocatedTask, input: SendTaskMessageInput, body: string): Promise<TaskMessageResult> {
+  private async sendWithinTask(sender: LocatedTaskView, input: SendTaskMessageInput, body: string): Promise<TaskMessageResult> {
     const workflow = sender.board.workflow;
     const agent = input.agent === undefined ? undefined : agentFor(workflow, input.agent);
     invariant(input.agent === undefined || agent !== undefined, 'AGENT_NOT_FOUND', 'The workflow does not declare that agent.');

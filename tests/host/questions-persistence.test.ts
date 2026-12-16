@@ -4,7 +4,7 @@ import { HubRepository } from '../../src/host/hub-repository.js';
 import { KanbanApp } from '../../src/host/app.js';
 import { openQuestionStorage, QuestionSessionRecordSchema, StoredQuestionSessionRecordSchema, type QuestionStore } from '../../src/host/question-storage.js';
 import { QuestionIndex, type QuestionSessionRecord } from '../../src/questions/indexer.js';
-import { MemoryHubStorage, TestGit, TestSessions } from './helpers.js';
+import { fixture, MemoryHubStorage, TestGit, TestSessions } from './helpers.js';
 import { call, end, human, revisionRequest, result } from '../questions/fixtures.js';
 import { questionIdForCall } from '../../src/shared/question-revision.js';
 
@@ -124,7 +124,7 @@ describe('conversation question persistence', () => {
       { kind: 'end', seq: 3, turn: 1, completed: true },
       { kind: 'human', seq: 4 },
     ], dismissedTurns: [1] };
-    const store: QuestionStore = { load: id => id === 's' ? record : undefined, save: async () => {}, remove: async () => false };
+    const store: QuestionStore = { load: id => id === 's' ? record : undefined, save: async () => {}, remove: async () => false, ids: () => [] };
     const app = await appWith(store);
     const rounds = await app.rounds('s');
     expect(rounds[0]?.pages[0]?.page.question).toBe('Stored question');
@@ -135,7 +135,7 @@ describe('conversation question persistence', () => {
 
   it('restores a pending revision after a reload without sending the request again', async () => {
     const saves: QuestionSessionRecord[] = [];
-    const store: QuestionStore = { load: () => undefined, save: async (_id, record) => { saves.push(structuredClone(record)); }, remove: async () => false };
+    const store: QuestionStore = { load: () => undefined, save: async (_id, record) => { saves.push(structuredClone(record)); }, remove: async () => false, ids: () => [] };
     const app = await appWith(store);
     const roundId = 'question-round:s:1';
     for (const event of [call(1, 1, 'page-1'), result(2, 1, 'page-1'), end(3, 1), revisionRequest(4, roundId, questionIdForCall('page-1'))]) app.observe('s', event);
@@ -143,7 +143,7 @@ describe('conversation question persistence', () => {
     await app.close();
     const saved = saves.at(-1)!;
     expect(saved.events.filter(event => event.kind === 'revision-request')).toHaveLength(1);
-    const reopened = await appWith({ load: id => id === 's' ? saved : undefined, save: async () => {}, remove: async () => false });
+    const reopened = await appWith({ load: id => id === 's' ? saved : undefined, save: async () => {}, remove: async () => false, ids: () => [] });
     const rounds = await reopened.rounds('s');
     expect(rounds[0]!.revision).toMatchObject({ status: 'pending', questionId: questionIdForCall('page-1') });
     expect(await reopened.openQuestionRevisions('s')).toHaveLength(1);
@@ -155,7 +155,7 @@ describe('conversation question persistence', () => {
   it('debounces accepted events into one write and flushes on close', async () => {
     vi.useFakeTimers();
     const saves: string[] = [];
-    const store: QuestionStore = { load: () => undefined, save: async id => { saves.push(id); }, remove: async () => false };
+    const store: QuestionStore = { load: () => undefined, save: async id => { saves.push(id); }, remove: async () => false, ids: () => [] };
     const app = await appWith(store);
     app.observe('s', call(1, 1, 'c'));
     app.observe('s', result(2, 1, 'c'));
@@ -171,7 +171,7 @@ describe('conversation question persistence', () => {
   it('persists an inert event admitted after a round without rebuilding or notifying the feed', async () => {
     vi.useFakeTimers();
     const saves: QuestionSessionRecord[] = [];
-    const store: QuestionStore = { load: () => undefined, save: async (_id, record) => { saves.push(structuredClone(record)); }, remove: async () => false };
+    const store: QuestionStore = { load: () => undefined, save: async (_id, record) => { saves.push(structuredClone(record)); }, remove: async () => false, ids: () => [] };
     const app = await appWith(store);
     app.observe('s', call(1, 1, 'a'));
     app.observe('s', result(2, 1, 'a'));
@@ -195,7 +195,7 @@ describe('conversation question persistence', () => {
   it('reports a write failure and keeps the in-memory round available', async () => {
     vi.useFakeTimers();
     const report = vi.fn();
-    const store: QuestionStore = { load: () => undefined, save: async () => { throw new Error('write failed'); }, remove: async () => false };
+    const store: QuestionStore = { load: () => undefined, save: async () => { throw new Error('write failed'); }, remove: async () => false, ids: () => [] };
     const app = await appWith(store, { report });
     app.observe('s', call(1, 1, 'c'));
     app.observe('s', result(2, 1, 'c'));
@@ -208,7 +208,7 @@ describe('conversation question persistence', () => {
 
   it('dismisses only the chosen round, persists immediately, and keeps the others', async () => {
     const saves: QuestionSessionRecord[] = [];
-    const store: QuestionStore = { load: () => undefined, save: async (_id, record) => { saves.push(structuredClone(record)); }, remove: async () => false };
+    const store: QuestionStore = { load: () => undefined, save: async (_id, record) => { saves.push(structuredClone(record)); }, remove: async () => false, ids: () => [] };
     const app = await appWith(store);
     app.observe('s', call(1, 1, 'a'));
     app.observe('s', result(2, 1, 'a'));
@@ -259,7 +259,7 @@ describe('conversation question persistence', () => {
       { kind: 'end', seq: 3, turn: 1, completed: true },
       { kind: 'human', seq: 4 },
     ] };
-    const store: QuestionStore = { load: id => id === 's' ? record : undefined, save: async () => {}, remove: async () => false };
+    const store: QuestionStore = { load: id => id === 's' ? record : undefined, save: async () => {}, remove: async () => false, ids: () => [] };
     const app = await appWith(store);
     const rounds = await app.rounds('s');
     expect(rounds).toHaveLength(1);
@@ -277,7 +277,7 @@ describe('conversation question persistence', () => {
     const store: QuestionStore = {
       load: () => undefined,
       save: async () => { started(); await gate; throw new Error('disk full'); },
-      remove: async () => false,
+      remove: async () => false, ids: () => [],
     };
     const app = await appWith(store, { report });
     app.observe('s', call(1, 1, 'a'));
@@ -306,7 +306,7 @@ describe('conversation question persistence', () => {
     const store: QuestionStore = {
       load: () => undefined,
       save: async (_id, record) => { saves.push(record); await new Promise<void>(resolve => gates.push(resolve)); },
-      remove: async () => false,
+      remove: async () => false, ids: () => [],
     };
     const until = async (check: () => boolean): Promise<void> => {
       for (let attempt = 0; attempt < 400; attempt += 1) {
@@ -336,7 +336,7 @@ describe('conversation question persistence', () => {
     const reloaded = await appWith({
       load: sessionId => sessionId === 's' ? saves.at(-1) : undefined,
       save: async () => {},
-      remove: async () => false,
+      remove: async () => false, ids: () => [],
     });
     expect((await reloaded.rounds('s')).filter(value => !value.answered)).toHaveLength(0);
     await app.close();
@@ -352,7 +352,7 @@ describe('conversation question persistence', () => {
       { kind: 'human', seq: 4 },
     ] };
     let saved: QuestionSessionRecord | undefined;
-    const store: QuestionStore = { load: id => id === 's' ? record : undefined, save: async (_id, value) => { saved = structuredClone(value); }, remove: async () => false };
+    const store: QuestionStore = { load: id => id === 's' ? record : undefined, save: async (_id, value) => { saved = structuredClone(value); }, remove: async () => false, ids: () => [] };
     const reply = { type: 'user/message', seq: 5, data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '### 1. Ship it?\n\nAnswer: yes' }] } };
     const app = await appWith(store, { history: async () => [reply] });
     const rounds = await app.rounds('s');
@@ -370,7 +370,7 @@ describe('conversation question persistence', () => {
       { kind: 'end', seq: 3, turn: 1, completed: true },
       { kind: 'human', seq: 4 },
     ] };
-    const store: QuestionStore = { load: id => id === 's' ? record : undefined, save: async () => {}, remove: async () => false };
+    const store: QuestionStore = { load: id => id === 's' ? record : undefined, save: async () => {}, remove: async () => false, ids: () => [] };
     const steering = { type: 'user/message', seq: 5, data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Continue with the next step.' }] } };
     const app = await appWith(store, { history: async () => [steering] });
     expect((await app.rounds('s')).filter(value => !value.answered)).toHaveLength(1);
@@ -383,7 +383,7 @@ describe('conversation question persistence', () => {
       { kind: 'native-page', seq: 2, turn: 1, callId: 'c', page: { question: 'Ship it?', type: 'freetext' } },
       { kind: 'end', seq: 3, turn: 1, completed: true },
     ] };
-    const store: QuestionStore = { load: id => id === 's' ? record : undefined, save: async () => {}, remove: async () => false };
+    const store: QuestionStore = { load: id => id === 's' ? record : undefined, save: async () => {}, remove: async () => false, ids: () => [] };
     const context = { type: 'user/message', seq: 5, data: { role: 'user', source: { kind: 'runtime-context' }, content: [{ type: 'text', text: '### 1. Ship it?\n\nAnswer: yes' }] } };
     const app = await appWith(store, { history: async () => [context] });
     expect((await app.rounds('s')).filter(value => !value.answered)).toHaveLength(1);
@@ -392,7 +392,7 @@ describe('conversation question persistence', () => {
 
   it('records an admitted answer durably and never presents the round again', async () => {
     let saved: QuestionSessionRecord | undefined;
-    const store: QuestionStore = { load: id => id === 's' ? saved : undefined, save: async (_id, record) => { saved = structuredClone(record); }, remove: async () => false };
+    const store: QuestionStore = { load: id => id === 's' ? saved : undefined, save: async (_id, record) => { saved = structuredClone(record); }, remove: async () => false, ids: () => [] };
     const first = await appWith(store);
     first.observe('s', call(1, 1, 'a'));
     first.observe('s', result(2, 1, 'a'));
@@ -412,7 +412,7 @@ describe('conversation question persistence', () => {
 
   it('rolls back the recorded answer when the durable write fails', async () => {
     const report = vi.fn();
-    const store: QuestionStore = { load: () => undefined, save: async () => { throw new Error('disk full'); }, remove: async () => false };
+    const store: QuestionStore = { load: () => undefined, save: async () => { throw new Error('disk full'); }, remove: async () => false, ids: () => [] };
     const app = await appWith(store, { report });
     app.observe('s', call(1, 1, 'a'));
     app.observe('s', result(2, 1, 'a'));
@@ -443,7 +443,7 @@ describe('conversation question persistence', () => {
 
   it('rolls back the dismissal and rejects when the durable write fails', async () => {
     const report = vi.fn();
-    const store: QuestionStore = { load: () => undefined, save: async () => { throw new Error('disk full'); }, remove: async () => false };
+    const store: QuestionStore = { load: () => undefined, save: async () => { throw new Error('disk full'); }, remove: async () => false, ids: () => [] };
     const app = await appWith(store, { report });
     app.observe('s', call(1, 1, 'a'));
     app.observe('s', result(2, 1, 'a'));
@@ -458,7 +458,7 @@ describe('conversation question persistence', () => {
 
   it('keeps the round retired when the app and transcript are reconstructed', async () => {
     let saved: QuestionSessionRecord | undefined;
-    const store: QuestionStore = { load: id => id === 's' ? saved : undefined, save: async (_id, record) => { saved = structuredClone(record); }, remove: async () => false };
+    const store: QuestionStore = { load: id => id === 's' ? saved : undefined, save: async (_id, record) => { saved = structuredClone(record); }, remove: async () => false, ids: () => [] };
     const first = await appWith(store);
     first.observe('s', call(1, 1, 'a'));
     first.observe('s', result(2, 1, 'a'));
@@ -495,6 +495,214 @@ describe('conversation question persistence', () => {
     await app.dismissQuestions(sessionId, round.id);
     const attention = (await app.snapshot({refreshSessionIds:[sessionId]})).conversations[sessionId];
     expect(attention?.pending.kinds).toEqual([]);
+    await app.close();
+  });
+});
+
+describe('question projection compaction at startup', () => {
+  const endedCall = (sessionId: string): QuestionSessionRecord => ({
+    version: 1,
+    sessionId,
+    events: [
+      { kind: 'call', seq: 1, turn: 1, callId: 'unused', name: 'decision_request' },
+      { kind: 'end', seq: 2, turn: 1, completed: true },
+      { kind: 'call', seq: 3, turn: 2, callId: 'pending', name: 'decision_request' },
+    ],
+  });
+
+  it('rewrites stored full records compactly and removes records left empty', async () => {
+    const records = new Map<string, QuestionSessionRecord>([
+      ['compact', endedCall('compact')],
+      ['empty', { version: 1, sessionId: 'empty', events: [{ kind: 'ptc-start', seq: 1, callId: 'nested', rootCallId: 'root', parentCallId: 'root' }] }],
+      ['minimal', { version: 1, sessionId: 'minimal', events: [{ kind: 'human', seq: 1 }] }],
+    ]);
+    const saves: string[] = [];
+    const removals: string[] = [];
+    const store: QuestionStore = {
+      load: id => records.get(id) === undefined ? undefined : structuredClone(records.get(id)!),
+      save: async (id, record) => { saves.push(id); records.set(id, structuredClone(record)); },
+      remove: async id => { removals.push(id); return records.delete(id); },
+      ids: () => [...records.keys()],
+    };
+    const app = await appWith(store);
+    await app.initialize();
+    await app.whenSettled();
+    expect(saves).toEqual(['compact']);
+    expect(removals).toEqual(['empty']);
+    expect(records.has('empty')).toBe(false);
+    const compacted = records.get('compact')!;
+    expect(compacted.events.some(event => event.kind === 'call' && event.callId === 'unused')).toBe(false);
+    expect(compacted.events.some(event => event.kind === 'call' && event.callId === 'pending')).toBe(true);
+    expect(records.get('minimal')?.events).toEqual([{ kind: 'human', seq: 1 }]);
+    await app.close();
+  });
+
+  it('keeps the original record when a rewrite fails and continues with the next one', async () => {
+    const records = new Map<string, QuestionSessionRecord>([
+      ['bad', endedCall('bad')],
+      ['good', endedCall('good')],
+    ]);
+    const saves: string[] = [];
+    const report = vi.fn();
+    const store: QuestionStore = {
+      load: id => records.get(id) === undefined ? undefined : structuredClone(records.get(id)!),
+      save: async (id, record) => {
+        if (id === 'bad') throw new Error('disk full');
+        saves.push(id);
+        records.set(id, structuredClone(record));
+      },
+      remove: async () => false,
+      ids: () => [...records.keys()],
+    };
+    const app = await appWith(store, { report });
+    await app.initialize();
+    await app.whenSettled();
+    expect(records.get('bad')?.events).toEqual(endedCall('bad').events);
+    expect(records.get('good')?.events.some(event => event.kind === 'call' && event.callId === 'unused')).toBe(false);
+    expect(saves).toEqual(['good']);
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ message: 'disk full' }));
+    await app.close();
+  });
+
+  it('a live persist queued behind startup compaction keeps its newer events', async () => {
+    const records = new Map<string, QuestionSessionRecord>([['s', endedCall('s')]]);
+    let releaseSave!: () => void;
+    let startedSave!: () => void;
+    const gate = new Promise<void>(resolve => { releaseSave = resolve; });
+    const started = new Promise<void>(resolve => { startedSave = resolve; });
+    const saves: string[] = [];
+    const savedRecords: QuestionSessionRecord[] = [];
+    let firstSave = true;
+    const store: QuestionStore = {
+      load: id => records.get(id) === undefined ? undefined : structuredClone(records.get(id)!),
+      save: async (id, record) => {
+        saves.push(id);
+        if (firstSave) { firstSave = false; startedSave(); await gate; }
+        savedRecords.push(structuredClone(record));
+        records.set(id, structuredClone(record));
+      },
+      remove: async id => records.delete(id),
+      ids: () => [...records.keys()],
+    };
+    const f = await fixture({ questionStore: store });
+    try {
+      const task = await f.store.createTask({ projectId: f.project.id, boardId: f.board.id, title: 'Live', description: '' });
+      await f.store.addSession(task.id, 's');
+      await f.app.initialize();
+      await started;
+      f.app.observe('s', call(4, 2, 'live'));
+      f.app.observe('s', result(5, 2, 'live'));
+      await new Promise(resolve => setTimeout(resolve, 320));
+      releaseSave();
+      const until = async (check: () => boolean): Promise<void> => {
+        for (let attempt = 0; attempt < 400; attempt += 1) {
+          if (check()) return;
+          await new Promise(resolve => setTimeout(resolve, 5));
+        }
+        throw new Error('condition not reached');
+      };
+      await until(() => records.get('s')?.events.some(event => event.kind === 'native-page' && event.callId === 'live') === true);
+      const final = records.get('s')!;
+      expect(final.events.some(event => event.kind === 'native-page' && event.callId === 'live')).toBe(true);
+      // Compaction saves the old record first; the live persist runs after it on the
+      // same lane and carries the in-memory-only page missing from the stored record.
+      expect(saves.length).toBeGreaterThanOrEqual(2);
+      expect(savedRecords[0]!.events.some(event => event.kind === 'native-page' && event.callId === 'live')).toBe(false);
+      expect(savedRecords.at(-1)!.events.some(event => event.kind === 'native-page' && event.callId === 'live')).toBe(true);
+    } finally {
+      releaseSave();
+      await f.close();
+    }
+  });
+
+
+  it('does not let a compaction loaded before an in-flight live save overwrite newer events', async () => {
+    const records = new Map<string, QuestionSessionRecord>([['s', endedCall('s')]]);
+    let releaseSave!: () => void;
+    let startedSave!: () => void;
+    const gate = new Promise<void>(resolve => { releaseSave = resolve; });
+    const started = new Promise<void>(resolve => { startedSave = resolve; });
+    const saved: QuestionSessionRecord[] = [];
+    let first = true;
+    const store: QuestionStore = {
+      load: id => records.get(id) === undefined ? undefined : structuredClone(records.get(id)!),
+      save: async (id, record) => {
+        if (first) { first = false; startedSave(); await gate; }
+        saved.push(structuredClone(record));
+        records.set(id, structuredClone(record));
+      },
+      remove: async id => records.delete(id),
+      ids: () => ['s'],
+    };
+    const app = await appWith(store);
+    try {
+      app.observe('s', call(4, 2, 'live'));
+      app.observe('s', result(5, 2, 'live'));
+      await new Promise(resolve => setTimeout(resolve, 320));
+      await started;
+      const internal = app as unknown as { compactStoredQuestions(): Promise<void> };
+      // The live save is already in flight on the lane; compaction must load only
+      // after that save settles, inside its own queued job.
+      const compacting = internal.compactStoredQuestions();
+      releaseSave();
+      await compacting;
+      const final = records.get('s')!;
+      expect(final.events.some(event => event.kind === 'native-page' && event.callId === 'live')).toBe(true);
+      expect(saved.at(-1)!.events.some(event => event.kind === 'native-page' && event.callId === 'live')).toBe(true);
+    } finally {
+      releaseSave();
+      await app.close();
+    }
+  });
+
+  it('removes a projection deleted while a compaction save is in flight', async () => {
+    const records = new Map<string, QuestionSessionRecord>([['s', endedCall('s')]]);
+    const removals: string[] = [];
+    let releaseSave!: () => void;
+    let startedSave!: () => void;
+    const gate = new Promise<void>(resolve => { releaseSave = resolve; });
+    const started = new Promise<void>(resolve => { startedSave = resolve; });
+    const store: QuestionStore = {
+      load: id => records.get(id) === undefined ? undefined : structuredClone(records.get(id)!),
+      save: async (id, record) => {
+        startedSave();
+        await gate;
+        records.set(id, structuredClone(record));
+      },
+      remove: async id => { removals.push(id); return records.delete(id); },
+      ids: () => [...records.keys()],
+    };
+    const app = await appWith(store);
+    try {
+      await app.initialize();
+      await started;
+      const internal = app as unknown as { removeConversationQuestionState(sessionIds: readonly string[]): Promise<void> };
+      const removal = internal.removeConversationQuestionState(['s']);
+      await Promise.resolve();
+      releaseSave();
+      await app.whenSettled();
+      await removal;
+      expect(removals).toEqual(['s']);
+      expect(records.has('s')).toBe(false);
+    } finally {
+      releaseSave();
+      await app.close();
+    }
+  });
+
+  it('removes a durable record when compaction leaves nothing to store', async () => {
+    vi.useFakeTimers();
+    const removals: string[] = [];
+    const store: QuestionStore = {
+      load: () => undefined,
+      save: async () => {},
+      remove: async id => { removals.push(id); return true; },
+      ids: () => [],
+    };
+    const app = await appWith(store);
+    app.observe('s', { seq: 1, type: 'tool/ptc-dispatch-start', data: { rootCallId: 'root', parentCallId: 'root', subCallId: 'nested', name: 'decision_request', arguments: {} } });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(removals).toEqual(['s']);
     await app.close();
   });
 });

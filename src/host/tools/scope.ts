@@ -3,7 +3,7 @@ import type { Board, HubState } from '../../shared/types.js';
 import { KanbanError, invariant } from '../../shared/errors.js';
 import { ownedSessionIds } from '../../domain/session-lineage.js';
 import type { KanbanApp } from '../app.js';
-import type { LocatedTask } from '../hub-repository.js';
+import type { LocatedTask, LocatedTaskView } from '../hub-repository.js';
 
 export interface ToolArgs { board_id?: string; hub_id?: string; task_id?: string }
 
@@ -12,10 +12,29 @@ export interface ToolArgs { board_id?: string; hub_id?: string; task_id?: string
  * depend on the lookup and the one operation it uses instead of the whole app.
  */
 export interface TaskScopeSource {
-  readonly locator: { bySession(sessionId: string): LocatedTask | undefined };
-  readonly hubs: { findTask(taskId: string): LocatedTask | undefined };
+  readonly locator: {
+    /** Detached copy for write tools that keep the resolved value across an admission await. */
+    bySession(sessionId: string): LocatedTask | undefined;
+    /** Copy-free read-only lookup for hot read paths. */
+    viewBySession(sessionId: string): LocatedTaskView | undefined;
+  };
+  readonly hubs: {
+    /** Detached copy for write tools that keep the resolved value across an admission await. */
+    findTask(taskId: string): LocatedTask | undefined;
+    /** Copy-free read-only lookup for hot read paths. */
+    findTaskView(taskId: string): LocatedTaskView | undefined;
+  };
 }
 
+/** Read-only task lookup for tool paths that only read the card, without cloning its Hub. */
+export function taskContextView(source:TaskScopeSource,exec:ToolRunContext):LocatedTaskView|undefined{return exec.agent?source.locator.viewBySession(exec.agent.id):undefined;}
+
+/**
+ * Copy-based scope helpers stay for the write tools (deletion, transition, pause):
+ * they report the card resolved before admission after awaiting it, so they keep
+ * the detached-copy contract. Tool calls are not on the measured per-step hot path;
+ * read-only hot paths use taskContextView and the repository views.
+ */
 export function taskContext(source:TaskScopeSource,exec:ToolRunContext):LocatedTask|undefined{return exec.agent?source.locator.bySession(exec.agent.id):undefined;}
 
 export function requireTask(source:TaskScopeSource,args:ToolArgs,exec:ToolRunContext):LocatedTask{

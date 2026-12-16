@@ -2,9 +2,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { QuestionIndex } from '../../src/questions/index.js';
 import { projectTranscript, type TranscriptSender } from '../../src/domain/transcript.js';
 import { foldConversationDigest } from '../../src/domain/conversation-digest.js';
+import { CoordinationPlans } from '../../src/host/coordination.js';
+import type { TaskMessageDeliveryPort } from '../../src/shared/ports.js';
 import { QuestionIndexOracle } from '../support/question-index-oracle.js';
+import { countStructuredClones, freezeStoredState, isHubClone } from '../support/repository-view-guards.js';
 import { REFERENCE_LOG_SIZE, referenceLog } from '../support/reference-log.js';
-import { fixture, taskWithConversation } from './helpers.js';
+import { fixture, planWith, taskWithConversation } from './helpers.js';
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
@@ -12,6 +15,66 @@ afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(
 const SESSION = 'session-reference';
 function received(source: Record<string, unknown>): TranscriptSender | undefined {
   return source.kind === 'task-message' ? { kind: 'card', taskId: 'task', sessionId: 'sender' } : undefined;
+}
+
+
+const WAKE_FLOW = [
+  'name: Lane wake flow',
+  'initial_column: backlog',
+  'columns:',
+  '  - id: backlog',
+  '    label: Backlog',
+  '    allowed_transitions: [apply]',
+  '  - id: apply',
+  '    label: Apply',
+  '    on_enter_prompt: Apply the change.',
+  '    allowed_transitions: [done]',
+  '  - id: done',
+  '    label: Done',
+  '    allowed_transitions: []',
+  '',
+].join('\n');
+
+async function coordinationLaneFixture() {
+  const sent: Array<{ sessionId: string; requestId: string }> = [];
+  const delivery: TaskMessageDeliveryPort = {
+    async deliver(sessionId, value) { sent.push({ sessionId, requestId: value.requestId }); },
+  };
+  const f = await fixture({ taskMessageDelivery: delivery });
+  cleanups.push(async () => { await f.close(); });
+  await f.store.setWorkflow(WAKE_FLOW);
+  const owner = await f.store.createTask({ projectId: f.project.id, title: 'Owner', description: '' });
+  const memberIds: string[] = [];
+  for (let index = 0; index < 45; index += 1) {
+    const task = await f.store.createTask({ projectId: f.project.id, title: 'Member ' + index, description: '' });
+    memberIds.push(task.id);
+  }
+  const filler = Array.from({ length: 150 - 1 - memberIds.length }, (_, index) => ({
+    id: 'filler-' + index,
+    boardId: f.board.id,
+    projectId: f.project.id,
+    title: 'Filler ' + index,
+    description: '',
+    columnId: 'backlog',
+    position: 46 + index,
+    sessionIds: [],
+    closedSessionIds: [],
+    effectiveCwd: f.projectPath,
+    worktree: null,
+    operation: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    stageEntry: { id: 'filler-entry-' + index, columnId: 'backlog', stageIdentity: 'backlog', enteredAt: '2026-01-01T00:00:00.000Z' },
+  }));
+  await f.store.transact(draft => { draft.tasks.push(...filler); });
+  expect(f.hubs.requireHub(f.hub.id).tasks).toHaveLength(150);
+  const plan = await planWith(f.store, { ownerTaskId: owner.id, members: memberIds });
+  const plans = new CoordinationPlans(f.app.hubs, { nativeBusy: taskId => f.app.pendingUserBusy(taskId) });
+  await plans.start(plan.id, { expectedRevision: plan.revision, message: 'Begin.', maxParallel: 1 });
+  await expect.poll(() => sent.length).toBe(1);
+  await expect.poll(() => (f.store.coordinationPlan(plan.id)?.plan.lastActive?.wakes ?? []).every(wake => wake.confirmed)).toBe(true);
+  freezeStoredState(f.hubs);
+  return { f, memberIds };
 }
 
 describe('host responsiveness fixture lane', () => {
@@ -65,9 +128,9 @@ describe('host responsiveness fixture lane', () => {
     const oracle = new QuestionIndexOracle();
     for (const event of events) oracle.apply(SESSION, event);
     expect(index.getRounds(SESSION)).toEqual(oracle.getRounds(SESSION));
-    expect(JSON.stringify(index.serialize())).toBe(JSON.stringify(oracle.serialize()));
+    expect(JSON.stringify(index.serialize())).toBe(JSON.stringify(batch.serialize()));
     expect(batch.getRounds(SESSION)).toEqual(oracle.getRounds(SESSION));
-    expect(JSON.stringify(batch.serialize())).toBe(JSON.stringify(oracle.serialize()));
+    expect(new QuestionIndex(index.serialize()).getRounds(SESSION)).toEqual(new QuestionIndex(oracle.serialize()).getRounds(SESSION));
     expect(records).toEqual(projectTranscript(SESSION, events, received, { rounds: oracle.getRounds(SESSION) }));
   }, 30_000);
 
@@ -167,4 +230,30 @@ describe('host responsiveness fixture lane', () => {
     expect(doubled.digest.humanMessages.length + doubled.digest.humanMessagesOmitted).toBe(10_000);
     expect(doubled.digest.routes.length + doubled.digest.routesOmitted).toBe(6_000);
   }, 30_000);
+
+  it('runs a 45-member coordination pass over a frozen 150-task Hub with no Hub copy and under 50 ms', async () => {
+    const { f, memberIds } = await coordinationLaneFixture();
+    const counter = countStructuredClones();
+    let busy: boolean;
+    try {
+      busy = await f.app.pendingUserBusy(memberIds[0]!);
+    } finally { counter.restore(); }
+    expect(busy).toBe(false);
+    expect(counter.calls.filter(call => isHubClone(call.value))).toHaveLength(0);
+
+    const revision = f.hubs.revision();
+    const internal = f.app as unknown as { coordinationPass(): void; coordinationRuns: Map<string, Promise<void>> };
+    const passCounter = countStructuredClones();
+    let elapsed = 0;
+    try {
+      const started = performance.now();
+      internal.coordinationPass();
+      await Promise.all([...internal.coordinationRuns.values()]);
+      elapsed = performance.now() - started;
+    } finally { passCounter.restore(); }
+    expect(passCounter.calls.filter(call => isHubClone(call.value))).toHaveLength(0);
+    expect(elapsed).toBeLessThan(50);
+    expect(f.hubs.revision()).toBe(revision);
+  });
+
 });

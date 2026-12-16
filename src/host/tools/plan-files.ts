@@ -14,8 +14,8 @@ import type { PlanFilePort } from '../../shared/ports.js';
 import { invariant } from '../../shared/errors.js';
 import { planFileName, planRelativePath, planSegment } from '../../domain/plan-path.js';
 import { normal, text } from './support.js';
-import { taskContext, type TaskScopeSource, type ToolArgs } from './scope.js';
-import type { LocatedTask } from '../hub-repository.js';
+import { taskContextView, type TaskScopeSource, type ToolArgs } from './scope.js';
+import type { LocatedTaskView } from '../hub-repository.js';
 
 /** What the plan tools need: the card lookup, the port, and nothing else. */
 export interface PlanToolDeps {
@@ -46,13 +46,13 @@ const FILE_NAME_ARGUMENT = 'Bare plan file name ending in .md. The directory is 
  * @param exec - the calling execution.
  * @returns the owning task, or undefined for a session with no task ancestor.
  */
-function ancestryTask(deps: PlanToolDeps, exec: ToolRunContext): LocatedTask | undefined {
+function ancestryTask(deps: PlanToolDeps, exec: ToolRunContext): LocatedTaskView | undefined {
   let parentId = deps.parentOf(exec.agent?.session);
   // A bounded walk keeps a corrupt lineage from looping forever. Every identifier
   // comes from the immutable parent link, so the walk does not depend on a live
   // session being loaded.
   for (let depth = 0; depth < 32 && parentId !== undefined; depth += 1) {
-    const located = deps.source.locator.bySession(parentId);
+    const located = deps.source.locator.viewBySession(parentId);
     if (located !== undefined) return located;
     const next = deps.sessionById?.(parentId);
     parentId = next === undefined ? undefined : deps.parentOf(next);
@@ -65,7 +65,7 @@ function segmentOf(deps: PlanToolDeps, args: ToolArgs & { project?: string }, ex
   // found by walking verified parent links. Without this the child would fall through
   // to the declared-name branch and could write a sibling segment its task parent
   // cannot target, which is an authorization expansion rather than a naming choice.
-  const direct = taskContext(deps.source, exec);
+  const direct = taskContextView(deps.source, exec);
   const located = direct ?? ancestryTask(deps, exec);
   // A session that HAS a parent is a delegated descendant, so its owning card must be
   // resolvable. Falling back to a declared name there would let a child choose a

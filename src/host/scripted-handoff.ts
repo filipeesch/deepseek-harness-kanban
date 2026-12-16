@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { boundContextSummary, createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm';
 import type { ScriptedHandoff } from '../shared/scripted.js';
-import type { LocatedTask } from './hub-repository.js';
+import type { LocatedTaskView } from './hub-repository.js';
 import { scriptedHandoffBlock } from './stage-message.js';
 
 export const SCRIPTED_HANDOFF_SOURCE = 'scripted-handoff';
@@ -16,7 +16,8 @@ declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap { 'scripted-handoff': ScriptedHandoffSource }
 }
 export interface HandoffInjectionPorts {
-  locateBySession(sessionId: string): LocatedTask | undefined;
+  /** Read-only task view for a conversation; the fields are read across awaits, never mutated. */
+  locateBySession(sessionId: string): LocatedTaskView | undefined;
   events(sessionId: string): Promise<readonly unknown[]>;
   reserve(taskId: string, entryId: string, deliveryId: string): () => void;
   accept(taskId: string, entryId: string, deliveryId: string): Promise<void>;
@@ -53,27 +54,33 @@ export function registerScriptedHandoffInjection(ctx: Context, ports: HandoffInj
     const task = located?.task; const handoff = task?.scriptedHandoff;
     if (!task || !handoff || handoff.instruction || handoff.acceptedAt || task.scripted || task.stageEntry?.id !== handoff.entryId) return decision;
     if (decision.messages.some(message => sourceMatches(message, handoff.id))) return decision;
+    // Views are stale across an await: copy the few scalars the log reads loop over.
+    const taskId = task.id;
+    const entryId = handoff.entryId;
+    const handoffId = handoff.id;
+    const sessionIds = [...task.sessionIds];
     let unlock: (() => void) | undefined;
     while (!unlock) {
       // Read every owned conversation: one logical handoff must not repeat in another tab.
-      for (const id of task.sessionIds) {
-        if (recorded(await ports.events(id), handoff.id)) {
-          await ports.accept(task.id, handoff.entryId, handoff.id); return decision;
+      for (const id of sessionIds) {
+        if (recorded(await ports.events(id), handoffId)) {
+          await ports.accept(taskId, entryId, handoffId); return decision;
         }
       }
       payload.signal.throwIfAborted();
       const live = ports.locateBySession(sessionId)?.task;
-      if (live?.stageEntry?.id !== handoff.entryId || live.scriptedHandoff?.id !== handoff.id || live.scriptedHandoff.acceptedAt || live.scripted) return decision;
+      if (live?.stageEntry?.id !== entryId || live.scriptedHandoff?.id !== handoffId || live.scriptedHandoff.acceptedAt || live.scripted) return decision;
       // Another conversation may have won admission during our log reads.
-      const concurrent = admissions.get(task.id);
+      const concurrent = admissions.get(taskId);
       if (concurrent) { await concurrent.done; continue; }
-      unlock = ports.reserve(task.id, handoff.entryId, handoff.id);
+      unlock = ports.reserve(taskId, entryId, handoffId);
     }
     const releaseReservation = unlock;
+    const reservationTaskId = taskId;
     let resolve!: () => void;
     const done = new Promise<void>(ready => { resolve = ready; });
-    const release = () => { if (admissions.get(task.id)?.done === done) { admissions.delete(task.id); releaseReservation(); resolve(); } payload.signal.removeEventListener('abort', release); };
-    admissions.set(task.id, { taskId: task.id, sessionId, entryId: handoff.entryId, deliveryId: handoff.id, done, release });
+    const release = () => { if (admissions.get(reservationTaskId)?.done === done) { admissions.delete(reservationTaskId); releaseReservation(); resolve(); } payload.signal.removeEventListener('abort', release); };
+    admissions.set(reservationTaskId, { taskId: reservationTaskId, sessionId, entryId, deliveryId: handoffId, done, release });
     payload.signal.addEventListener('abort', release, { once: true });
     // Reservation is held through final native admission, not merely through this middleware return.
     return { ...decision, messages: [createScriptedHandoffMessage(handoff), ...decision.messages] };

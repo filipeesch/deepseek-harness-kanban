@@ -115,6 +115,35 @@ describe('HubRepository read-only task views', () => {
     expect(hubs.revision()).toBeGreaterThan(beforeImport);
   });
 
+  it('serves stored Hub views sorted like list and replaces them on commit', async () => {
+    const { hubs, store, first } = await seeded();
+    const stored = hubs.requireHub('hub');
+    const views = hubs.hubViews();
+    expect(views).toHaveLength(1);
+    expect(views[0]).toBe(stored);
+    expect(hubs.viewHub('hub')).toBe(stored);
+    expect(hubs.viewHub('missing')).toBeUndefined();
+    expect(hubs.hubViews()[0]).toBe(stored);
+    expect(hubs.list()[0]).not.toBe(stored);
+    expect(hubs.list()[0]).toEqual(stored);
+    expect(hubs.get('hub')).not.toBe(stored);
+    const copy = hubs.get('hub')!;
+    copy.name = 'Mutated copy';
+    expect(hubs.requireHub('hub').name).toBe('Hub');
+    const listCopy = hubs.list();
+    listCopy[0]!.name = 'Mutated list';
+    expect(hubs.requireHub('hub').name).toBe('Hub');
+    await store.editTask(first.id, { title: 'Edited' });
+    const commit = hubs.requireHub('hub');
+    expect(commit).not.toBe(stored);
+    expect(hubs.viewHub('hub')).toBe(commit);
+    expect(hubs.hubViews()).not.toBe(views);
+    expect(hubs.hubViews()[0]).toBe(commit);
+    const created = await hubs.createHub('Second');
+    expect(hubs.hubViews().map(hub => hub.id)).toEqual(hubs.list().map(hub => hub.id));
+    expect(hubs.viewHub(created.id)).toBe(hubs.requireHub(created.id));
+  });
+
   it('changes revision when an exceptional finalization is replaced from storage', async () => {
     const storage = new MemoryHubStorage();
     const now = '2026-01-01T00:00:00.000Z';

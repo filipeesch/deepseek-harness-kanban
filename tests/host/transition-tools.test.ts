@@ -189,8 +189,8 @@ describe('transition tools', () => {
     const located = (): LocatedTask => ({ hubId: 'hub', hub: {} as HubState, board, project, task });
     const writes: Array<{ taskId: string; write: unknown }> = [];
     const port: TaskRoutingPort = {
-      locator: { bySession: sessionId => sessionId === 's1' ? located() : undefined },
-      hubs: { findTask: taskId => taskId === 'task' ? located() : undefined },
+      locator: { bySession: sessionId => sessionId === 's1' ? located() : undefined, viewBySession: sessionId => sessionId === 's1' ? located() : undefined },
+      hubs: { findTask: taskId => taskId === 'task' ? located() : undefined, findTaskView: taskId => taskId === 'task' ? located() : undefined },
       recordTransition: async (taskId, write) => { writes.push({ taskId, write }); return located(); },
     };
     const tools = transitionTools(port);

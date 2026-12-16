@@ -141,7 +141,7 @@ interface Told {
  * its batch, is confirmed against the log once before the next decision, and a message
  * the log never recorded is announced again. The log is not read at any other time.
  */
-export function registerStageNotice(ctx: Context, locator: Pick<TaskLocator, 'bySession'>, options: StageNoticeOptions = {}): () => void {
+export function registerStageNotice(ctx: Context, locator: Pick<TaskLocator, 'viewBySession'>, options: StageNoticeOptions = {}): () => void {
   const history = options.history ?? createSessionHistory(ctx);
   const report = options.report ?? ((error: unknown) => {
     try { ctx.logger?.warn?.(`Kanban stage notice failed: ${error instanceof Error ? error.message : String(error)}`); }
@@ -153,7 +153,7 @@ export function registerStageNotice(ctx: Context, locator: Pick<TaskLocator, 'by
     reset: agent => { told.delete(agent); },
     async select({ agent, messages, signal }) {
       // Only a task conversation is told anything, and only it costs a read.
-      if (!locator.bySession(agent.id)) return undefined;
+      if (!locator.viewBySession(agent.id)) return undefined;
 
       let state = told.get(agent);
       if (state === undefined || state.unconfirmed) {
@@ -169,7 +169,7 @@ export function registerStageNotice(ctx: Context, locator: Pick<TaskLocator, 'by
       }
 
       // The read can outlive a move or a workflow edit, so the task is resolved again after it.
-      const located = locator.bySession(agent.id);
+      const located = locator.viewBySession(agent.id);
       const entry = located?.task.stageEntry;
       if (located === undefined || entry === undefined) return undefined;
       // The batch is tentative until the log shows it, whichever entry its messages name and whether or not

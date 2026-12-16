@@ -145,6 +145,7 @@ export class HubRepository {
   private summaries: readonly TaskSummary[] | undefined;
   private bindings: readonly WorktreeBinding[] | undefined;
   private projectSummaryCache: readonly ProjectSummary[] | undefined;
+  private hubViewCache: readonly Readonly<HubState>[] | undefined;
   /** Monotonic token identifying the committed state; bumped by every change. */
   private revisionToken = 0;
   private meta: KanbanMeta;
@@ -290,6 +291,7 @@ export class HubRepository {
     this.summaries = undefined;
     this.bindings = undefined;
     this.projectSummaryCache = undefined;
+    this.hubViewCache = undefined;
     for (const listener of [...this.listeners]) {
       try { listener(); } catch { /* An observer cannot roll back or poison a durable commit. */ }
     }
@@ -301,10 +303,29 @@ export class HubRepository {
     return () => { this.listeners.delete(listener); };
   }
 
+  /**
+   * Every Hub as detached copies, for callers that retain or mutate the value.
+   * Read-only callers use hubViews() instead.
+   */
   list(): HubState[] {
+    return this.sortedHubs().map(hub => structuredClone(hub) as HubState);
+  }
+
+  /** One stored Hub without cloning it. Treat the result as read-only. */
+  viewHub(hubId: string): Readonly<HubState> | undefined {
+    return this.hubs.get(hubId);
+  }
+
+  /** Every stored Hub in list() order, without cloning. Treat the results as read-only. */
+  hubViews(): readonly Readonly<HubState>[] {
+    if (this.hubViewCache !== undefined) return this.hubViewCache;
+    this.hubViewCache = this.sortedHubs();
+    return this.hubViewCache;
+  }
+
+  private sortedHubs(): Readonly<HubState>[] {
     return [...this.hubs.values()]
-      .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id))
-      .map(hub => structuredClone(hub));
+      .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id));
   }
 
   snapshot(): KanbanState {
@@ -318,6 +339,7 @@ export class HubRepository {
     return this.meta.worktreeBasePath ? { worktreeBasePath: this.meta.worktreeBasePath } : {};
   }
 
+  /** One Hub as a detached copy, for callers that retain or mutate it; read-only callers use viewHub(). */
   get(hubId: string): HubState | undefined {
     const hub = this.hubs.get(hubId);
     return hub ? structuredClone(hub) : undefined;
@@ -352,6 +374,7 @@ export class HubRepository {
     return found;
   }
 
+  /** One task as detached copies, for callers that retain or mutate it; read-only callers use findTaskView(). */
   findTask(taskId: string): LocatedTask | undefined {
     for (const hub of this.hubs.values()) {
       const task = hub.tasks.find(value => value.id === taskId);
@@ -428,6 +451,7 @@ export class HubRepository {
     return ids;
   }
 
+  /** One project as detached copies, for callers that retain or mutate it. */
   findProject(projectId: string): { hubId: string; hub: HubState; project: Project } | undefined {
     for (const hub of this.hubs.values()) {
       const project = hub.projects.find(value => value.id === projectId);
@@ -447,6 +471,7 @@ export class HubRepository {
     return summaries;
   }
 
+  /** One board as detached copies, for callers that retain or mutate it. */
   findBoard(boardId: string): { hubId: string; hub: HubState; board: Board } | undefined {
     for (const hub of this.hubs.values()) {
       const board = hub.boards.find(value => value.id === boardId);
@@ -463,6 +488,7 @@ export class HubRepository {
     return false;
   }
 
+  /** One conversation's task as detached copies, for callers that retain or mutate it; read-only callers use findTaskViewBySession(). */
   findTaskBySession(sessionId: string): LocatedTask | undefined {
     for (const hub of this.hubs.values()) {
       const task = hub.tasks.find(value => value.sessionIds.includes(sessionId));
@@ -488,6 +514,7 @@ export class HubRepository {
     return undefined;
   }
 
+  /** Every task as detached copies, for callers that retain or mutate them; read-only callers use allTaskViews(). */
   allTasks(): LocatedTask[] {
     const result: LocatedTask[] = [];
     for (const hub of this.hubs.values()) {

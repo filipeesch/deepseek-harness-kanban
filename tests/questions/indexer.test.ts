@@ -180,7 +180,8 @@ describe('QuestionIndex canonical events', () => {
     const record = index.serializeSession('a')!;
     expect(record.dismissedTurns).toEqual([2]);
     expect(record.events.some(event => event.kind === 'native-page' && event.turn === 2)).toBe(false);
-    expect(record.events.some(event => event.kind === 'call' && event.turn === 2)).toBe(true);
+    // The retired turn's page is gone, so its ended call has no page referring to it.
+    expect(record.events.some(event => event.kind === 'call' && event.turn === 2)).toBe(false);
     expect(record.events.some(event => event.kind === 'end' && event.turn === 2)).toBe(true);
     const restored = new QuestionIndex();
     restored.restoreSession(record);
@@ -219,8 +220,9 @@ describe('QuestionIndex canonical events', () => {
     index.dismiss('a', [index.getRounds('a')[0]!.id]);
     const record = index.serializeSession('a')!;
     expect(record.events.some(event => event.kind === 'ptc-page')).toBe(false);
-    expect(record.events.some(event => event.kind === 'call' && event.callId === 'root')).toBe(true);
-    expect(record.events.some(event => event.kind === 'ptc-start')).toBe(true);
+    // The dismissed page was the only evidence naming the root call and nested start.
+    expect(record.events.some(event => event.kind === 'call' && event.callId === 'root')).toBe(false);
+    expect(record.events.some(event => event.kind === 'ptc-start')).toBe(false);
     expect(record.events.some(event => event.kind === 'end' && event.turn === 9)).toBe(true);
     expect(record.dismissedTurns).toEqual([9]);
   });

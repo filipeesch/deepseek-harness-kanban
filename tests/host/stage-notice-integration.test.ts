@@ -27,7 +27,7 @@ const kinds = (messages: readonly UserMessage[]) => messages.map(message => mess
 function setup(readAndMove: (call: number) => { events: readonly unknown[]; moveTo?: HubTask }) {
   const ctx = new Context();
   const state = { task: taskIn('plan', 'e1') };
-  const locator = { bySession: (id: string) => id === 'session-1' ? { hubId: 'hub', hub: hubOf(state.task), board, project, task: state.task } as never : undefined };
+  const locator = { viewBySession: (id: string) => id === 'session-1' ? { hubId: 'hub', hub: hubOf(state.task), board, project, task: state.task } as never : undefined };
   let calls = 0;
   const read = vi.fn(async () => {
     const outcome = readAndMove(++calls);

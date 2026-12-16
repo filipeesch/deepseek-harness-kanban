@@ -37,7 +37,7 @@ function setup(options: { events?: readonly unknown[]; read?: () => Promise<{ ev
   const read = vi.fn(options.read ?? (async () => ({ events: state.events })));
   const report = vi.fn();
   const usedBoard: Board = options.workflow === undefined ? board : { ...board, workflow: options.workflow };
-  const locator = { bySession: (id: string) => (id === 'session-1' || id === 'session-2') ? { hubId: 'hub', hub: { name: 'Hub' }, board: usedBoard, project: {}, task: state.task } as never : undefined };
+  const locator = { viewBySession: (id: string) => (id === 'session-1' || id === 'session-2') ? { hubId: 'hub', hub: { name: 'Hub' }, board: usedBoard, project: {}, task: state.task } as never : undefined };
   const dispose = registerStageNotice(ctx, locator, { history: { read }, report });
   const step = (agent: Agent, messages: UserMessage[], signal = new AbortController().signal) =>
     ctx.waterfall('agent/pre-step', { agent, turn: 1, step: 1, modelSelection: { provider: 'fixture', model: 'fixture' }, signal, messages }, enter(messages));
