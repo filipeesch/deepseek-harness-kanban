@@ -62,7 +62,7 @@ export function noticeFor(task: HubTask, workflow: Workflow): InstructionUpdateN
 }
 
 export interface StageInstructionUpdateProviderDeps {
-  readonly locator: Pick<TaskLocator, 'bySession'>;
+  readonly locator: Pick<TaskLocator, 'viewBySession'>;
 }
 
 /** One in-process publication: the notice and the admission signal that received it. */
@@ -101,7 +101,7 @@ export function createInstructionUpdateProvider(deps: StageInstructionUpdateProv
     const raw = context.agent?.id;
     if (raw === undefined) return '';
     const sessionId = String(raw);
-    const located = deps.locator.bySession(sessionId);
+    const located = deps.locator.viewBySession(sessionId);
     if (located === undefined) { rendered.delete(sessionId); return ''; }
     const entryId = located.task.stageEntry?.id;
     if (entryId === undefined || ownerConversationId(located.task, located.board.workflow) !== sessionId) {
@@ -234,7 +234,7 @@ export function registerStageInstructionUpdate(ctx: Context, deps: StageInstruct
   // observer, which prefers memory. A failed or absent checkpoint keeps the version
   // pending while the observed append keeps the live lifecycle from repeating it.
   const reconcile = async (sessionId: string): Promise<void> => {
-    const located = deps.locator.bySession(sessionId);
+    const located = deps.locator.viewBySession(sessionId);
     if (located === undefined) return;
     const pending = located.task.instructionUpdate;
     if (pending === undefined) { provider.forget(sessionId); return; }
@@ -250,7 +250,11 @@ export function registerStageInstructionUpdate(ctx: Context, deps: StageInstruct
     try { events = (await reader.read(sessionId)).events; }
     catch (error) { report(error); return; }
     if (!exactRecorded(events, pending)) return;
-    await deps.clear(located.task.id, pending.entryId, pending.version).catch(report);
+    // Views are stale across an await: re-read the stored task before acknowledging.
+    const latest = deps.locator.viewBySession(sessionId);
+    const current = latest?.task.instructionUpdate;
+    if (latest === undefined || current?.entryId !== pending.entryId || current.version !== pending.version) return;
+    await deps.clear(latest.task.id, pending.entryId, pending.version).catch(report);
   };
   const offEvent = ctx.on('session/event', (session, event) => {
     if (!record(event)) return;
@@ -271,7 +275,7 @@ export function registerStageInstructionUpdate(ctx: Context, deps: StageInstruct
     // A replacement lifecycle must not inherit suppression from an unflushed append.
     provider.forget(sessionId);
     if (source !== 'resume' && source !== 'compact') return undefined;
-    const located = deps.locator.bySession(sessionId);
+    const located = deps.locator.viewBySession(sessionId);
     if (located === undefined) return undefined;
     const pending = located.task.instructionUpdate;
     if (pending === undefined) return undefined;
@@ -283,7 +287,11 @@ export function registerStageInstructionUpdate(ctx: Context, deps: StageInstruct
     catch { return undefined; }
     if (!exactRecorded(events, pending)) return undefined;
     provider.observe(sessionId, pending.entryId, pending.version);
-    await deps.clear(located.task.id, pending.entryId, pending.version).catch(report);
+    // Views are stale across an await: re-read the stored task before acknowledging.
+    const latest = deps.locator.viewBySession(sessionId);
+    const current = latest?.task.instructionUpdate;
+    if (latest === undefined || current?.entryId !== pending.entryId || current.version !== pending.version) return undefined;
+    await deps.clear(latest.task.id, pending.entryId, pending.version).catch(report);
     return undefined;
   });
   const offDisposed = ctx.on('agent/disposed', ({ agent }) => {

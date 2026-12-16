@@ -45,6 +45,7 @@ function memoryProjectionStore(initial: readonly string[] = [], overrides: Parti
     load: sessionId => records.has(sessionId) ? structuredClone(records.get(sessionId)!) : undefined,
     save: async (sessionId, record) => { records.set(sessionId, structuredClone(record)); },
     remove: async sessionId => { removals.push(sessionId); return records.delete(sessionId); },
+    ids: () => [...records.keys()],
     ...overrides,
   };
   return { records, removals, store };

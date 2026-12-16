@@ -85,12 +85,15 @@ describe('Hub skill eligibility fingerprint', () => {
 });
 
 describe('Hub eligibility changes refresh a fresh native list', () => {
-  async function harness(): Promise<{
+  type ScopeResult = Awaited<ReturnType<typeof resolveHubSkillScope>>;
+  async function harness(options: {
+    scope?: (sessionId: string, resolve: (sessionId: string) => Promise<ScopeResult>) => Promise<ScopeResult>;
+  } = {}): Promise<{
     ctx: Context;
     mounted: HubTeamSkills;
     state: DurableState;
     changes: () => number;
-    mountAgent: (sessionId: string) => { key: ScopeKey; agent: object };
+    mountAgent: (sessionId: string) => { key: ScopeKey; agent: object; disposeScope: () => Promise<void> };
     cleanup: () => Promise<void>;
   }> {
     const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'dsh-kanban-hub-eligibility-')));
@@ -118,8 +121,9 @@ describe('Hub eligibility changes refresh a fresh native list', () => {
     const preset = createScope(ctx, { preset: true });
     const presetKey = scopeOf(preset.ctx) as ScopeKey;
     preset.ctx.inject(['skills'], child => { child.skills.registerProvider(() => ordinary('review', 'Project review skill', 'project-skills')); });
+    const resolveScope = (sessionId: string) => resolveHubSkillScope(ports, sessionId);
     const mounted = new HubTeamSkills({
-      scope: sessionId => resolveHubSkillScope(ports, sessionId),
+      scope: options.scope === undefined ? resolveScope : sessionId => options.scope!(sessionId, resolveScope),
       binding: hubId => hubId === 'hub-a'
         ? { store: new DirectoryTeamFileStore(new TeamFileDirectory(path.join(folder, 'team-files'))), provider: 'local-folder', label: 'Local folder', address: folder }
         : undefined,
@@ -130,7 +134,7 @@ describe('Hub eligibility changes refresh a fresh native list', () => {
       const scope = createScope(ctx, key, { parent: presetKey });
       const agent = { id: sessionId, ctx: scope.ctx };
       mounted.attach(agent);
-      return { key, agent };
+      return { key, agent, disposeScope: async () => { await scope.dispose(); } };
     };
     return { ctx, mounted, state, changes: () => changes, mountAgent, cleanup: async () => { await mounted.dispose(); } };
   }
@@ -187,4 +191,156 @@ describe('Hub eligibility changes refresh a fresh native list', () => {
       await built.cleanup();
     }
   });
+
+  it('drops every per-agent record on release then scope disposal', async () => {
+    const built = await harness();
+    try {
+      const mounted = built.mountAgent('chat-1');
+      await built.mounted.observeEligibility(factsOf(built.state));
+      expect(built.mounted.mountedCount()).toBe(1);
+      expect(built.mounted.resolvedCount()).toBe(1);
+      await built.mounted.release(mounted.agent);
+      expect(built.mounted.mountedCount()).toBe(0);
+      expect(built.mounted.resolvedCount()).toBe(0);
+      await mounted.disposeScope();
+      expect(built.mounted.mountedCount()).toBe(0);
+      expect(built.mounted.resolvedCount()).toBe(0);
+    } finally {
+      await built.cleanup();
+    }
+  });
+
+  it('drops every per-agent record when scope disposal precedes release', async () => {
+    const built = await harness();
+    try {
+      const mounted = built.mountAgent('chat-1');
+      await built.mounted.observeEligibility(factsOf(built.state));
+      expect(built.mounted.resolvedCount()).toBe(1);
+      await mounted.disposeScope();
+      expect(built.mounted.mountedCount()).toBe(0);
+      expect(built.mounted.resolvedCount()).toBe(0);
+      await expect(built.mounted.release(mounted.agent)).resolves.toBeUndefined();
+      expect(built.mounted.mountedCount()).toBe(0);
+      expect(built.mounted.resolvedCount()).toBe(0);
+    } finally {
+      await built.cleanup();
+    }
+  });
+
+  it('treats a repeated release as a no-op and clears a release before mount completes', async () => {
+    const built = await harness();
+    try {
+      const first = built.mountAgent('chat-1');
+      await built.mounted.observeEligibility(factsOf(built.state));
+      await built.mounted.release(first.agent);
+      await expect(built.mounted.release(first.agent)).resolves.toBeUndefined();
+      expect(built.mounted.mountedCount()).toBe(0);
+      expect(built.mounted.resolvedCount()).toBe(0);
+      const second = built.mountAgent('chat-1');
+      await built.mounted.release(second.agent);
+      expect(built.mounted.mountedCount()).toBe(0);
+      expect(built.mounted.resolvedCount()).toBe(0);
+      await second.disposeScope();
+    } finally {
+      await built.cleanup();
+    }
+  });
+
+  it('ends every attach/release cycle at zero after disposing many cycles', async () => {
+    const built = await harness();
+    try {
+      for (let index = 0; index < 40; index += 1) {
+        const mounted = built.mountAgent('chat-1');
+        await built.ctx.skills.list({ scope: mounted.key, cwd: '/work' });
+        expect(built.mounted.resolvedCount()).toBe(1);
+        await built.mounted.release(mounted.agent);
+        await mounted.disposeScope();
+        expect(built.mounted.mountedCount()).toBe(0);
+        expect(built.mounted.resolvedCount()).toBe(0);
+      }
+    } finally {
+      await built.cleanup();
+    }
+  });
+
+
+  it('awaits and passes when a scope lookup resolves while the agent is still mounted', async () => {
+    const built = await harness();
+    try {
+      const mounted = built.mountAgent('chat-1');
+      const lookup = { scope: mounted.key, cwd: '/work' };
+      await built.ctx.skills.list(lookup);
+      expect(built.mounted.resolvedCount()).toBe(1);
+      await built.mounted.observeEligibility(factsOf(built.state));
+      expect(built.mounted.resolvedCount()).toBe(1);
+      const stable = built.changes();
+      await built.mounted.observeEligibility(factsOf(built.state));
+      expect(built.changes()).toBe(stable);
+      built.state.workspaces = [];
+      built.state.tasks = [];
+      await built.mounted.observeEligibility(factsOf(built.state));
+      expect(built.changes()).toBeGreaterThan(stable);
+      expect(built.mounted.resolvedCount()).toBe(1);
+    } finally {
+      await built.cleanup();
+    }
+  });
+
+  it('ignores an eligibility result that resolves after release', async () => {
+    let releaseScope!: () => void;
+    let scopeStarted!: () => void;
+    const gate = new Promise<void>(resolve => { releaseScope = resolve; });
+    const started = new Promise<void>(resolve => { scopeStarted = resolve; });
+    const built = await harness({
+      scope: async (sessionId, resolve) => {
+        scopeStarted();
+        await gate;
+        return resolve(sessionId);
+      },
+    });
+    try {
+      const mounted = built.mountAgent('chat-1');
+      const pass = built.mounted.observeEligibility(factsOf(built.state));
+      await started;
+      await built.mounted.release(mounted.agent);
+      const afterRelease = built.changes();
+      releaseScope();
+      await pass;
+      expect(built.mounted.mountedCount()).toBe(0);
+      expect(built.mounted.resolvedCount()).toBe(0);
+      expect(built.changes()).toBe(afterRelease);
+    } finally {
+      await built.cleanup();
+    }
+  });
+
+  it('ignores a skill lookup result that resolves after release and scope disposal', async () => {
+    let releaseScope!: () => void;
+    let scopeStarted!: () => void;
+    const gate = new Promise<void>(resolve => { releaseScope = resolve; });
+    const started = new Promise<void>(resolve => { scopeStarted = resolve; });
+    const built = await harness({
+      scope: async (sessionId, resolve) => {
+        scopeStarted();
+        await gate;
+        return resolve(sessionId);
+      },
+    });
+    try {
+      const mounted = built.mountAgent('chat-1');
+      const listing = built.ctx.skills.list({ scope: mounted.key, cwd: '/work' }).catch(() => []);
+      await started;
+      await built.mounted.release(mounted.agent);
+      await mounted.disposeScope();
+      const afterDispose = built.changes();
+      releaseScope();
+      await listing;
+      expect(built.mounted.mountedCount()).toBe(0);
+      expect(built.mounted.resolvedCount()).toBe(0);
+      expect(built.changes()).toBe(afterDispose);
+    } finally {
+      await built.cleanup();
+    }
+  });
+
 });

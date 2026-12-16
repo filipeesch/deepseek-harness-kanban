@@ -109,6 +109,31 @@ describe('snapshot clone cost guard', () => {
     } finally { unfreeze(); }
   });
 
+  it('serves the new Hub and task views over a 150-task frozen Hub without any copy', async () => {
+    const f = await largeFixture();
+    const unfreeze = freezeStoredState(f.hubs);
+    try {
+      const stored = f.hubs.requireHub(f.hub.id);
+      const counter = countStructuredClones();
+      let views: readonly Readonly<typeof stored>[];
+      let byId: Readonly<typeof stored> | undefined;
+      let tasks: ReturnType<typeof f.hubs.allTaskViews>;
+      let one: ReturnType<typeof f.hubs.findTaskView>;
+      try {
+        views = f.hubs.hubViews();
+        byId = f.hubs.viewHub(f.hub.id);
+        tasks = f.hubs.allTaskViews();
+        one = f.hubs.findTaskView(stored.tasks[0]!.id);
+      } finally { counter.restore(); }
+      expect(counter.count()).toBe(0);
+      expect(counter.calls.filter(call => isHubClone(call.value))).toHaveLength(0);
+      expect(views[0]).toBe(stored);
+      expect(byId).toBe(stored);
+      expect(tasks).toHaveLength(TASKS);
+      expect(one?.task).toBe(stored.tasks[0]);
+    } finally { unfreeze(); }
+  });
+
   it('snapshots a 150-task frozen Hub without per-task Hub copies and matches the previous content', async () => {
     const f = await largeFixture();
     const unfreeze = freezeStoredState(f.hubs);

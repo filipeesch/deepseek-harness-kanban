@@ -11,21 +11,29 @@ export interface LocatedProject { hubId: string; hub: HubState; project: Project
 export class TaskLocator {
   constructor(private readonly hubs: HubRepository) {}
 
+  /** Detached copy for callers that retain or mutate the task; read-only lookups use viewByTask(). */
   byTask(taskId: string): LocatedTask | undefined { return this.hubs.findTask(taskId); }
+  /** Detached copy for callers that retain or mutate the task; read-only lookups use viewBySession(). */
   bySession(sessionId: string): LocatedTask | undefined { return this.hubs.findTaskBySession(sessionId); }
   /** Read-only view of one task without cloning its Hub. */
   viewByTask(taskId: string): LocatedTaskView | undefined { return this.hubs.findTaskView(taskId); }
   /** Read-only view of one conversation's task without cloning its Hub. */
   viewBySession(sessionId: string): LocatedTaskView | undefined { return this.hubs.findTaskViewBySession(sessionId); }
   hasSession(sessionId: string): boolean { return this.hubs.hasTaskSession(sessionId); }
+  /** Detached copies for callers that retain or mutate them; read-only callers use allViews(). */
   all(): LocatedTask[] { return this.hubs.allTasks(); }
   /** Read-only views of every task without cloning any Hub. */
   allViews(): LocatedTaskView[] { return this.hubs.allTaskViews(); }
+  /** Read-only view of one Hub without cloning it. */
+  viewHub(hubId: string): Readonly<HubState> | undefined { return this.hubs.viewHub(hubId); }
+  /** Every Hub in list() order, without cloning. */
+  viewHubs(): readonly Readonly<HubState>[] { return this.hubs.hubViews(); }
   /** Lightweight identity and conversation ids for the hot read paths. */
   summaries(): readonly TaskSummary[] { return this.hubs.taskSummaries(); }
 
+  /** One project's stored Hub and project references; callers only read them. */
   project(projectId: string): LocatedProject | undefined {
-    for (const hub of this.hubs.list()) {
+    for (const hub of this.hubs.hubViews()) {
       const project = hub.projects.find(value => value.id === projectId);
       if (project) return { hubId: hub.id, hub, project };
     }

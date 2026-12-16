@@ -109,7 +109,7 @@ describe('admission-only notice rendering', () => {
   });
   function providerWith(card: HubTask) {
     return createInstructionUpdateContext({
-      locator: { bySession: (id: string) => id === 'session' ? { hubId: 'hub', hub: { name: 'Hub' }, board, project: {} as never, task: card } as never : undefined },
+      locator: { viewBySession: (id: string) => id === 'session' ? { hubId: 'hub', hub: { name: 'Hub' }, board, project: {} as never, task: card } as never : undefined },
     });
   }
 
@@ -136,7 +136,7 @@ describe('admission-only notice rendering', () => {
   it('renders until the native append is observed, and replaces on a newer version', () => {
     const card = pendingTask();
     const provider = createInstructionUpdateProvider({
-      locator: { bySession: (id: string) => id === 'session' ? { hubId: 'hub', hub: { name: 'Hub' }, board, project: {} as never, task: card } as never : undefined },
+      locator: { viewBySession: (id: string) => id === 'session' ? { hubId: 'hub', hub: { name: 'Hub' }, board, project: {} as never, task: card } as never : undefined },
     });
     const shown = provider.text({ agent: { id: 'session' } });
     expect(shown).toContain('version 7');

@@ -411,6 +411,39 @@ function changedPages(round: BuiltRound, changed: ReadonlyMap<string, boolean>):
     });
 }
 
+/**
+ * Keep only the events a round derives from. Revision evidence is kept whole: a record
+ * with a revision request keeps every event, because the legacy lastTurnBefore fallback
+ * derives the response turn from the first event of each turn and no revision may lose a
+ * call event. Otherwise every non-call event is kept; a call or nested-call start named
+ * by a kept page is kept; and a call of a turn with no later end is kept. Calls of ended
+ * turns that no page names are dropped. Events must be seq-ordered and already free of
+ * dismissed-turn pages.
+ */
+export function compactQuestionEvents(events: readonly ProjectionEvent[]): ProjectionEvent[] {
+  if (events.some(event => event.kind === 'revision-request')) return [...events];
+  const named = new Set<string>();
+  const lastEnd = new Map<number, number>();
+  for (const event of events) {
+    if (event.kind === 'native-page' || event.kind === 'revision-page') {
+      named.add(event.callId);
+    } else if (event.kind === 'ptc-page' || event.kind === 'revision-ptc-page') {
+      named.add(event.rootCallId);
+      named.add(event.callId);
+    } else if (event.kind === 'end') {
+      const current = lastEnd.get(event.turn);
+      if (current === undefined || event.seq > current) lastEnd.set(event.turn, event.seq);
+    }
+  }
+  return events.filter(event => {
+    if (event.kind !== 'call' && event.kind !== 'ptc-start') return true;
+    if (named.has(event.callId)) return true;
+    if (event.kind !== 'call') return false;
+    const end = lastEnd.get(event.turn);
+    return end === undefined || end <= event.seq;
+  });
+}
+
 /** Canonical-event projection independent of native registration, storage, and presentation. */
 export class QuestionIndex {
   private events = new Map<string, Map<number, ProjectionEvent>>();
@@ -606,33 +639,40 @@ export class QuestionIndex {
     const extra = new Set(retiring.filter(turn => Number.isSafeInteger(turn) && turn >= 0));
     if ((!events || events.size === 0) && (!dismissedTurns || dismissedTurns.size === 0) && extra.size === 0) return undefined;
     const merged = new Set([...(dismissedTurns ?? []), ...extra]);
+    const serialized = this.serializeEvents(sessionId, [...extra]);
+    // Nothing left to store: the caller removes the durable record instead of saving an empty one.
+    if (serialized.length === 0 && merged.size === 0) return undefined;
     return {
       version: 1,
       sessionId,
-      events: this.serializeEvents(sessionId, [...extra]),
+      events: serialized,
       ...(merged.size > 0 ? { dismissedTurns: [...merged].sort((a, b) => a - b) } : {}),
     };
   }
 
   /** Drop stored question-page payloads for dismissed turns while retaining call/end/human evidence. */
+  /** Drop stored question-page payloads for dismissed turns, then compact the remaining evidence. */
   private serializeEvents(sessionId: string, retiring: readonly number[] = []): ProjectionEvent[] {
     const events = [...(this.events.get(sessionId)?.values() ?? [])].sort((a, b) => a.seq - b.seq);
     const dismissedTurns = new Set([...(this.dismissed.get(sessionId) ?? []), ...retiring]);
-    if (dismissedTurns.size === 0) return events.map(event => copyEvent(event));
-    const index = indexEvents(events);
-    const ownsDismissedTurn = (turn: number): boolean => dismissedTurns.has(turn);
-    return events.filter(event => {
-      if (event.kind === 'native-page' || event.kind === 'revision-page') return !ownsDismissedTurn(event.turn);
-      if (event.kind === 'ptc-page' || event.kind === 'revision-ptc-page') {
-        const root = index.lastCallsByCallId.get(event.rootCallId);
-        return root === undefined || !ownsDismissedTurn(root.turn);
-      }
-      if (event.kind === 'revision-request') {
-        const turn = turnOfRoundId(sessionId, event.roundId);
-        return turn === undefined || !ownsDismissedTurn(turn);
-      }
-      return true;
-    }).map(event => copyEvent(event));
+    let retaining = events;
+    if (dismissedTurns.size > 0) {
+      const index = indexEvents(events);
+      const ownsDismissedTurn = (turn: number): boolean => dismissedTurns.has(turn);
+      retaining = events.filter(event => {
+        if (event.kind === 'native-page' || event.kind === 'revision-page') return !ownsDismissedTurn(event.turn);
+        if (event.kind === 'ptc-page' || event.kind === 'revision-ptc-page') {
+          const root = index.lastCallsByCallId.get(event.rootCallId);
+          return root === undefined || !ownsDismissedTurn(root.turn);
+        }
+        if (event.kind === 'revision-request') {
+          const turn = turnOfRoundId(sessionId, event.roundId);
+          return turn === undefined || !ownsDismissedTurn(turn);
+        }
+        return true;
+      });
+    }
+    return compactQuestionEvents(retaining).map(event => copyEvent(event));
   }
 
   /**

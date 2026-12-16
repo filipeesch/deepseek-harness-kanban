@@ -36,6 +36,9 @@ describe('TaskLocator read-only views', () => {
     expect(locator.viewBySession('session-second')).toEqual(locator.bySession('session-second'));
     expect(locator.viewByTask('missing')).toBeUndefined();
     expect(locator.viewBySession('missing')).toBeUndefined();
+    expect(locator.viewHub('hub')).toBe(stored);
+    expect(locator.viewHubs()[0]).toBe(stored);
+    expect(locator.viewHub('missing')).toBeUndefined();
   });
 
   it('keeps the copying methods detached from stored state', async () => {

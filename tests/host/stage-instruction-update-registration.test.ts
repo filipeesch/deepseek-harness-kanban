@@ -41,7 +41,7 @@ function setup(options: { historyEvents?: readonly unknown[] } = {}) {
   const clear = vi.fn(async (_taskId: string, _entryId: string, _version: number) => {});
   const durableEvents = { read: vi.fn(async () => ({ events: options.historyEvents ?? [] })) };
   const flush = vi.fn(async () => true);
-  const locator = { bySession: (id: string) => id === 'session' ? { hubId: 'hub', hub: { name: 'Hub' }, board, project: {} as never, task } as never : undefined };
+  const locator = { viewBySession: (id: string) => id === 'session' ? { hubId: 'hub', hub: { name: 'Hub' }, board, project: {} as never, task } as never : undefined };
   const dispose = registerStageInstructionUpdate(ctx, { locator, durableEvents, flush, clear });
   return { ctx, task, clear, durableEvents, flush, registered, dispose };
 }
@@ -136,7 +136,7 @@ describe('stage instruction update registration', () => {
     const ctx = new Context();
     const clear = vi.fn(async () => {});
     expect(() => registerStageInstructionUpdate(ctx, {
-      locator: { bySession: () => undefined },
+      locator: { viewBySession: () => undefined },
       clear,
     })).not.toThrow();
   });

@@ -8,11 +8,12 @@ import { KanbanError, invariant } from '../shared/errors.js';
 import type { AdvanceOrigin, Column, HubState, PendingTransition, PendingUserWork, Task, Workflow } from '../shared/types.js';
 import { ownsStage } from '../domain/conversation-role.js';
 import { currentStageIdentity, evaluateCoordinationEntry } from '../domain/coordination-plan.js';
-import type { LocatedTask } from './hub-repository.js';
+import type { LocatedTaskView } from './hub-repository.js';
 
 /** The task scope and the ports one advance admission needs. */
 export interface AdvanceAdmissionDeps {
-  locate(taskId: string): LocatedTask;
+  /** Read-only task view; the admission only reads it and re-reads after the pending-work await. */
+  locate(taskId: string): LocatedTaskView;
   transact(hubId: string, change: (draft: HubState) => void): Promise<unknown>;
   /** Pending user work across every conversation of the task, read fresh. */
   pending(task: Task): Promise<PendingUserWork>;
@@ -25,7 +26,7 @@ export interface AdvanceAdmissionDeps {
  * longer armed the way the admitted origin requires. A turn that ended before the
  * user disabled auto mode, or before the declaration was cleared, is dropped here.
  */
-function blocked(located: LocatedTask, origin: AdvanceOrigin): boolean {
+function blocked(located: LocatedTaskView, origin: AdvanceOrigin): boolean {
   return blocksAdvance(located.task) || !advanceArmedFor(origin, located.board.workflow, located.task);
 }
 
@@ -42,7 +43,7 @@ function requireRoute(destination: Column, workflow: Workflow, task: Task): void
     'INVALID_TARGET', 'The automatic advance destination changed. Review the workflow before retrying.');
 }
 
-function requireSameDestination(located: LocatedTask, plan: AutoAdvancePlan): void {
+function requireSameDestination(located: LocatedTaskView, plan: AutoAdvancePlan): void {
   invariant(plan.destination !== undefined, 'INVALID_TARGET', 'The automatic advance has no destination.');
   requireRoute(plan.destination, located.board.workflow, located.task);
 }
@@ -86,13 +87,9 @@ export async function admitTurnAdvance(deps: AdvanceAdmissionDeps, taskId: strin
   const latest = deps.locate(taskId);
   if (!isCurrent() || blocked(latest, origin) || latest.task.columnId !== plan.fromColumnId) return;
   requireSameDestination(latest, plan);
-  // The settle evaluation and the durable decision are different observations:
-  // a question, approval, or queued prompt admitted in between stops the advance.
-  // An unreadable wait state is not idle either, and is a hold rather than a failure.
-  let waitState: PendingUserWork;
-  try { waitState = await deps.pending(latest.task); }
-  catch (error) { deps.report(error); return; }
-  if (!isCurrent() || hasPendingUserWork(waitState)) return;
+  // Finish reading the view before the pending-work await: the transaction below
+  // revalidates the mutable conditions against its draft and throws the matching
+  // conflict, while a task that stopped resolving returns quietly before it.
   // The reason belongs to the destination, not to the origin: an auto-mode task
   // that declared its route still carries the justification into the next stage.
   const reason = declaredTransitionReason(latest.board.workflow, latest.task);
@@ -108,8 +105,16 @@ export async function admitTurnAdvance(deps: AdvanceAdmissionDeps, taskId: strin
     ...(parameters === undefined ? {} : { parameters: { ...parameters } }),
     ...(instruction !== undefined ? { text: instruction } : {}),
   };
+  const hubId = latest.hubId;
+  // The settle evaluation and the durable decision are different observations:
+  // a question, approval, or queued prompt admitted in between stops the advance.
+  // An unreadable wait state is not idle either, and is a hold rather than a failure.
+  let waitState: PendingUserWork;
+  try { waitState = await deps.pending(latest.task); }
+  catch (error) { deps.report(error); return; }
+  if (!isCurrent() || hasPendingUserWork(waitState)) return;
   let accepted = false;
-  await deps.transact(latest.hubId, draft => {
+  await deps.transact(hubId, draft => {
     if (!isCurrent()) return;
     const value = draft.tasks.find(candidate => candidate.id === taskId)!;
     invariant(!value.operation && !value.pendingTransition, 'REVISION_CONFLICT', 'Task changed before the automatic advance could be admitted.');

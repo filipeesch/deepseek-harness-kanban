@@ -74,7 +74,7 @@ import { addressedConversationId, agentConversationId, conversationAgent, mainCo
 import { addHeldMessage, dropHeldMessages, heldMessagesFor, recordReleased, takeHeldMessage, wasReleased } from '../domain/held-message.js';
 import type { LocatedTask, TaskSummary } from './hub-repository.js';
 import { RepositoryWorktreeStore, TaskLocator } from './task-locator.js';
-import { QuestionIndex } from '../questions/indexer.js';
+import { QuestionIndex, compactQuestionEvents, type QuestionSessionRecord } from '../questions/indexer.js';
 import type { HumanReply } from '../questions/answer-reply.js';
 import * as operations from '../domain/hub-operations.js';
 import type { HubSharingService } from './sharing/service.js';
@@ -682,13 +682,15 @@ export class KanbanApp {
   await this.migrateScriptedCaptures();
   await this.reconcileRevisionLogs();
   this.initialized=true;this.scriptedRuntime?.start();
+  // The app is up: compact existing question projections in the background.
+  this.startup.run([() => this.compactStoredQuestions()]);
   await this.dispatchScriptedHandoffs();
  }
  /** Append a recovery revision for every board whose log no longer describes its document. */
  private async reconcileRevisionLogs():Promise<void>{
   const revisions=this.options.revisions;
   if(revisions?.reconcile===undefined)return;
-  for(const hub of this.hubs.list())for(const board of hub.boards){
+  for(const hub of this.hubs.hubViews())for(const board of hub.boards){
    try{await revisions.reconcile({hubId:hub.id,boardId:board.id,storedText:board.workflowYaml,storedPresetMode:board.defaultPresetMode});}
    catch(error){this.options.report?.(error);}
   }
@@ -819,9 +821,49 @@ export class KanbanApp {
   const store=this.options.questionStore;if(!store||this.forgottenSessions.has(sessionId))return;
   await this.enqueuePersist(sessionId,async()=>{
    if(this.forgottenSessions.has(sessionId))return;
-   const record=this.questions.serializeSession(sessionId);if(record===undefined)return;
-   try{await store.save(sessionId,record);}catch(error){this.options.report?.(error);}
+   const record=this.questions.serializeSession(sessionId);
+   try{
+    if(record===undefined)await store.remove(sessionId);
+    else await store.save(sessionId,record);
+   }catch(error){this.options.report?.(error);}
   });
+ }
+ /**
+  * Rewrite every stored question projection compactly after startup, one record at a
+  * time on its conversation's persist lane. A record is written only when strictly
+  * smaller and removed only when nothing remains; a failed write keeps the original.
+  * The loop yields between records and stops on shutdown or abort.
+  */
+ private async compactStoredQuestions():Promise<void>{
+  const store=this.options.questionStore;if(!store)return;
+  const signal=this.options.signal;
+  let ids:string[];
+  try{ids=store.ids();}catch(error){this.options.report?.(error);return;}
+  for(const sessionId of ids){
+   if(this.disposed||this.closing||signal?.aborted)return;
+   try{
+    await this.enqueuePersist(sessionId,async()=>{
+     if(this.disposed||this.closing||signal?.aborted||this.forgottenSessions.has(sessionId))return;
+     const record=store.load(sessionId);if(record===undefined)return;
+     if(this.forgottenSessions.has(sessionId))return;
+     const events=compactQuestionEvents(record.events);
+     const dismissedTurns=record.dismissedTurns;
+     if(events.length===0&&(dismissedTurns===undefined||dismissedTurns.length===0)){
+      if(this.forgottenSessions.has(sessionId))return;
+      // The record would be empty, so it is removed instead of saved.
+      await store.remove(sessionId);
+      return;
+     }
+     if(events.length>=record.events.length)return;
+     if(this.forgottenSessions.has(sessionId))return;
+     const compacted:QuestionSessionRecord={version:1,sessionId,events,...(dismissedTurns===undefined?{}:{dismissedTurns})};
+     await store.save(sessionId,compacted);
+    });
+   }catch(error){this.options.report?.(error);}
+   if(this.disposed||this.closing||signal?.aborted)return;
+   // Yield between records so each record's synchronous compaction stays within budget.
+   await new Promise<void>(resolve=>{setImmediate(resolve);});
+  }
  }
  private async flushQuestions():Promise<void>{
   const ids=[...this.saveTimers.keys()];
@@ -1107,7 +1149,8 @@ export class KanbanApp {
      await this.enqueuePersist(sessionId,async()=>{
       if(this.forgottenSessions.has(sessionId))throw new KanbanError('QUESTION_CONVERSATION_GONE','The conversation no longer exists.');
       const record=this.questions.serializeSession(sessionId,[turn]);
-      if(record!==undefined)await store.save(sessionId,record);
+      if(record===undefined)await store.remove(sessionId);
+      else await store.save(sessionId,record);
       // Applying the retirement inside the lane job means every job queued behind it
       // serializes the retired state; no autosave can write the open round back.
       this.questions.dismiss(sessionId,[roundId]);
@@ -1351,7 +1394,13 @@ export class KanbanApp {
     await drafts.remove(sessionId);
     await this.reclaimDraftBytes(sessionId,discarded?.drafts??{},{});
    });}catch(error){this.options.report?.(error);}}
-   if(projections){try{await projections.remove(sessionId);}catch(error){this.options.report?.(error);}}
+   if(projections){
+    try{
+     // Delete on the same lane as compaction and live saves so a queued job cannot
+     // resurrect the record after removal.
+     await this.enqueuePersist(sessionId,async()=>{await projections.remove(sessionId);});
+    }catch(error){this.options.report?.(error);}
+   }
   }
  }
  /** Drain queued draft writes before shutdown, like the projection flush. */
@@ -1480,7 +1529,7 @@ export class KanbanApp {
   * than borrowed from another tab or task.
   */
  private async reconcileStoredReleases():Promise<void>{
-  for(const hub of this.hubs.list()){
+  for(const hub of this.hubs.hubViews()){
    for(const release of hub.coordination?.releases??[]){
     if((release.outcome!=='pending'&&release.outcome!=='unconfirmed')||release.requestId===undefined||release.sessionId===undefined)continue;
     const evidence=await this.classifyStageDelivery(release.sessionId,release.requestId);
@@ -2368,7 +2417,7 @@ export class KanbanApp {
   invariant(!this.disposed,'PLUGIN_DISPOSED','The Kanban plugin is shutting down.');
   let hubId:string;let hub:HubState;let project:Project|undefined;let boardId=input.boardId;
   if(input.hubId){hubId=this.hubs.resolveHubId(input.hubId);hub=this.hubs.requireHub(hubId);project=hub.projects.find(value=>value.id===input.projectId);invariant(project,'PROJECT_NOT_FOUND','Project does not exist in the selected Hub.');}
-  else if(input.boardId){const found=this.hubs.list().find(value=>value.boards.some(board=>board.id===input.boardId));invariant(found,'BOARD_NOT_FOUND','Board does not exist.');hubId=found.id;hub=found;project=hub.projects.find(value=>value.id===input.projectId);invariant(project,'PROJECT_NOT_FOUND','Project does not exist in the board Hub.');}
+  else if(input.boardId){const found=this.hubs.hubViews().find(value=>value.boards.some(board=>board.id===input.boardId));invariant(found,'BOARD_NOT_FOUND','Board does not exist.');hubId=found.id;hub=found;project=hub.projects.find(value=>value.id===input.projectId);invariant(project,'PROJECT_NOT_FOUND','Project does not exist in the board Hub.');}
   else{const located=this.locator.project(input.projectId);invariant(located,'PROJECT_NOT_FOUND','Project does not exist.');hubId=located.hubId;hub=located.hub;project=located.project;}
   boardId??=hub.boards[0]?.id;invariant(boardId,'BOARD_NOT_FOUND','The Hub has no board.');invariant(hub.boards.some(board=>board.id===boardId),'BOARD_NOT_FOUND','Board does not exist in the selected Hub.');
   // The creation contract is checked before any attachment byte is staged, so an
@@ -3033,17 +3082,19 @@ export class KanbanApp {
  }
    /** Whether one card currently has pending user work: the fact that prevents a wake. */
   async pendingUserBusy(taskId:string):Promise<boolean>{
-   const located=this.locator.byTask(taskId);
+   const located=this.locator.viewByTask(taskId);
    if(located===undefined)return false;
+   // Copy the conversation ids before awaiting: the view belongs to the snapshot read here.
+   const sessionIds=[...located.task.sessionIds];
    try{
-    const facts=await Promise.all(located.task.sessionIds.map(id=>this.factsSource.read(id)));
+    const facts=await Promise.all(sessionIds.map(id=>this.factsSource.read(id)));
     return hasPendingUserWork(mergePendingUserWork(facts.map(value=>value.pending)));
    }catch(error){this.options.report?.(error);return true;}
   }
   /** One wake and halt reconciliation pass for every plan with committed work or an active activation. */
   private coordinationPass():void{
    if(this.disposed)return;
-   for(const hub of this.hubs.list()){
+   for(const hub of this.hubs.hubViews()){
     for(const plan of hub.coordination?.plans??[]){
      const unconfirmed=(plan.lastActive?.wakes??[]).some(wake=>!wake.confirmed)||(plan.halts??[]).some(halt=>!halt.confirmed);
      const active=plan.state==='active'&&plan.lastActive?.activation!==undefined;
@@ -3057,7 +3108,7 @@ export class KanbanApp {
   }
   /** The conversation a coordination message lands in: the stage owner for in-progress work, the main conversation for a backlog member. */
   private async coordinationConversation(taskId:string):Promise<string>{
-   const located=this.locator.byTask(taskId);
+   const located=this.locator.viewByTask(taskId);
    invariant(located!==undefined,'TASK_NOT_FOUND','The target task no longer exists.');
    const task=located.task;const board=located.board;
    if(task.columnId!==board.workflow.initialColumnId){
@@ -3075,17 +3126,30 @@ export class KanbanApp {
   }
   /** Deliver one committed wake once, then confirm its record. */
   private async deliverCoordinationWake(hubId:string,planId:string,activationId:string,taskId:string):Promise<boolean>{
-   const hub=this.hubs.get(hubId);const plan=hub?.coordination?.plans.find(value=>value.id===planId);
-   const activation=plan?.lastActive?.activation;
-   const wake=activation?.id===activationId?plan?.lastActive?.wakes?.find(value=>value.taskId===taskId):undefined;
-   if(hub===undefined||plan===undefined||activation===undefined||wake===undefined||wake.confirmed)return false;
-   if(plan.finished?.[taskId]!==undefined){await this.hubs.hub(hubId).transact(d=>dropCoordinationWake(d,planId,activationId,taskId));return false;}
+   const read=()=>{
+    const hub=this.hubs.viewHub(hubId);
+    const plan=hub?.coordination?.plans.find(value=>value.id===planId);
+    const activation=plan?.lastActive?.activation;
+    const wake=activation?.id===activationId?plan?.lastActive?.wakes?.find(value=>value.taskId===taskId):undefined;
+    return {hub,plan,activation,wake};
+   };
+   let state=read();
+   if(state.hub===undefined||state.plan===undefined||state.activation===undefined||state.wake===undefined||state.wake.confirmed)return false;
+   if(state.plan.finished?.[taskId]!==undefined){await this.hubs.hub(hubId).transact(d=>dropCoordinationWake(d,planId,activationId,taskId));return false;}
    if(await this.pendingUserBusy(taskId))return false;
-   const located=this.locator.byTask(taskId);
+   // Views are stale across an await: re-read before using the wake facts.
+   state=read();
+   if(state.hub===undefined||state.plan===undefined||state.activation===undefined||state.wake===undefined||state.wake.confirmed)return false;
+   if(state.plan.finished?.[taskId]!==undefined){await this.hubs.hub(hubId).transact(d=>dropCoordinationWake(d,planId,activationId,taskId));return false;}
+   const located=this.locator.viewByTask(taskId);
    if(located===undefined||located.hubId!==hubId)return false;
    const deliveryPort=this.options.taskMessageDelivery;
    invariant(deliveryPort!==undefined,'MESSAGE_DELIVERY_UNAVAILABLE','This host cannot deliver a coordination wake message.');
    const sessionId=await this.coordinationConversation(taskId);
+   state=read();
+   if(state.hub===undefined||state.plan===undefined||state.activation===undefined||state.wake===undefined||state.wake.confirmed)return false;
+   if(state.plan.finished?.[taskId]!==undefined){await this.hubs.hub(hubId).transact(d=>dropCoordinationWake(d,planId,activationId,taskId));return false;}
+   const {hub,plan,activation,wake}=state;
    const gates=plan.lastActive?.gates??plan.gates;
    const paragraphs=wake.gateIdsDelivered.map(id=>gates.find(gate=>gate.id===id)?.unlockContext).filter((value):value is string=>value!==undefined&&value.length>0);
    const body=[activation.message,...paragraphs].join('\n\n');
@@ -3097,15 +3161,25 @@ export class KanbanApp {
   }
   /** Deliver one committed Stop halt once, then confirm its record. */
   private async deliverCoordinationHalt(hubId:string,planId:string,stopId:string,taskId:string):Promise<boolean>{
-   const hub=this.hubs.get(hubId);const plan=hub?.coordination?.plans.find(value=>value.id===planId);
-   const halt=plan?.halts?.find(value=>value.stopId===stopId&&value.taskId===taskId);
-   if(hub===undefined||plan===undefined||halt===undefined||halt.confirmed)return false;
-   if(plan.finished?.[taskId]!==undefined){await this.hubs.hub(hubId).transact(d=>dropCoordinationHalt(d,planId,stopId,taskId));return false;}
-   const located=this.locator.byTask(taskId);
+   const read=()=>{
+    const hub=this.hubs.viewHub(hubId);
+    const plan=hub?.coordination?.plans.find(value=>value.id===planId);
+    const halt=plan?.halts?.find(value=>value.stopId===stopId&&value.taskId===taskId);
+    return {hub,plan,halt};
+   };
+   let state=read();
+   if(state.hub===undefined||state.plan===undefined||state.halt===undefined||state.halt.confirmed)return false;
+   if(state.plan.finished?.[taskId]!==undefined){await this.hubs.hub(hubId).transact(d=>dropCoordinationHalt(d,planId,stopId,taskId));return false;}
+   const located=this.locator.viewByTask(taskId);
    if(located===undefined||located.hubId!==hubId)return false;
    const deliveryPort=this.options.taskMessageDelivery;
    invariant(deliveryPort!==undefined,'MESSAGE_DELIVERY_UNAVAILABLE','This host cannot deliver a coordination halt message.');
    const sessionId=await this.coordinationConversation(taskId);
+   // Views are stale across an await: re-read before using the halt facts.
+   state=read();
+   if(state.hub===undefined||state.plan===undefined||state.halt===undefined||state.halt.confirmed)return false;
+   if(state.plan.finished?.[taskId]!==undefined){await this.hubs.hub(hubId).transact(d=>dropCoordinationHalt(d,planId,stopId,taskId));return false;}
+   const {hub,plan,halt}=state;
    const composed=this.coordinationMessage(plan,hub,halt.message);
    const delivery:TaskMessageDelivery={requestId:'coordination-halt:'+plan.id+':'+stopId+':'+taskId,senderSessionId:composed.senderSessionId,senderTaskId:composed.senderTaskId,senderKind:'card',text:composed.text,summary:composed.summary};
    await deliveryPort.deliver(sessionId,delivery);
@@ -3117,7 +3191,7 @@ export class KanbanApp {
    const attempted=new Set<string>();
    for(let attempt=0;attempt<1000;attempt++){
     if(this.disposed)return;
-    const hub=this.hubs.get(hubId);if(hub===undefined)return;
+    const hub=this.hubs.viewHub(hubId);if(hub===undefined)return;
     const plan=(hub.coordination?.plans??[]).find(value=>value.id===planId);if(plan===undefined)return;
     let progress=false;
     const activation=plan.lastActive?.activation;
@@ -3140,15 +3214,20 @@ export class KanbanApp {
      catch(error){this.options.report?.(error);}
     }
     if(plan.state==='active'&&activation!==undefined){
-     const fresh=this.hubs.get(hubId);
+     const fresh=this.hubs.viewHub(hubId);
      const current=fresh?.coordination?.plans.find(value=>value.id===planId);
      if(fresh!==undefined&&current?.lastActive?.activation?.id===activation.id){
       const busy=new Set<string>();
-      for(const member of current.members){if(await this.pendingUserBusy(member))busy.add(member);}
-      const preliminary=wakeAnalysis(fresh,current,{maxParallel:activation.maxParallel,activationId:activation.id,nativeBusy:id=>busy.has(id)});
-      if(preliminary.wakeable.length>0){
-       const added=await this.hubs.hub(hubId).transact(draft=>recordCoordinationWakes(draft,planId,{nativeBusy:id=>busy.has(id)},this.hubs.operationDeps()));
-       if(added.length>0)progress=true;
+      for(const member of [...current.members]){if(await this.pendingUserBusy(member))busy.add(member);}
+      // Views are stale across the pending-work awaits: wake from the current snapshot.
+      const latest=this.hubs.viewHub(hubId);
+      const currentPlan=latest?.coordination?.plans.find(value=>value.id===planId);
+      if(latest!==undefined&&currentPlan?.lastActive?.activation?.id===activation.id){
+       const preliminary=wakeAnalysis(latest,currentPlan,{maxParallel:activation.maxParallel,activationId:activation.id,nativeBusy:id=>busy.has(id)});
+       if(preliminary.wakeable.length>0){
+        const added=await this.hubs.hub(hubId).transact(draft=>recordCoordinationWakes(draft,planId,{nativeBusy:id=>busy.has(id)},this.hubs.operationDeps()));
+        if(added.length>0)progress=true;
+       }
       }
      }
     }
@@ -3244,7 +3323,7 @@ export class KanbanApp {
  /** The serialized adapter around the one turn-end advance admission path. */
  private admitTurnAdvanceNow(taskId:string,plan:AutoAdvancePlan,origin:AdvanceOrigin,isCurrent:()=>boolean,ownerSessions:readonly string[]):Promise<void>{
   return admitTurnAdvance({
-   locate:taskId=>this.locatedTask(taskId),
+   locate:taskId=>{const located=this.locator.viewByTask(taskId);invariant(located,'TASK_NOT_FOUND','Task does not exist.');return located;},
    transact:(hubId,change)=>this.hubs.hub(hubId).transact(change),
    pending:task=>readPendingUserWork(this.factsSource,task.sessionIds),
    dispatch:()=>this.dispatchPending(),
