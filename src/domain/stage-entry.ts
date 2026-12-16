@@ -12,6 +12,15 @@ export function hasUnresolvedEntry(task: Pick<Task, 'columnId' | 'instructionPen
   return task.instructionPending?.columnId === columnId;
 }
 
+/**
+ * A Coordination Plan holds this stage's entry: the card already sits in it, but its
+ * instruction is delivered only when the plan releases it. The run action and the
+ * automatic countdown must not offer or arm a delivery the host would refuse.
+ */
+export function entryHeldByPlan(task: Pick<Task, 'columnId'> & Partial<Pick<Task, 'heldEntry'>>, columnId: string = task.columnId): boolean {
+  return task.heldEntry !== undefined && task.heldEntry.columnId === columnId;
+}
+
 let lastEnteredAt = 0;
 
 /** Strictly increasing millisecond identity, even when two entries land in the same clock tick. */

@@ -1,6 +1,6 @@
 import React, { useCallback, useRef, type ReactNode } from 'react';
 import type { BoardState, Column, Command, KanbanSnapshot, Task } from '../shared/types.js';
-import { entryInstruction, hasUnresolvedEntry } from '../domain/stage-entry.js';
+import { entryHeldByPlan, entryInstruction, hasUnresolvedEntry } from '../domain/stage-entry.js';
 import { normalizeSnapshot } from './snapshot-normalize.js';
 import { useCardDrag, type CardDragState } from './useCardDrag.js';
 import { useMoveRequest, type MoveIntent, type OptimisticMove } from './useMoveRequest.js';
@@ -61,7 +61,8 @@ export function useBoardMoves({ state, run, autoRun, selectionMode, prepare, com
     const movedBoard = moved ? normalized.state.hubs.flatMap(hub => hub.boards).find(value => value.id === moved.boardId) : undefined;
     const destination = movedBoard?.workflow.columns.find(value => value.id === column.id);
     const instruction = entryInstruction(destination);
-    if (!moved || !destination || instruction === undefined || !hasUnresolvedEntry(moved, destination.id)) return;
+    // A plan that holds the entry delivers the instruction itself on release: nothing to arm here.
+    if (!moved || !destination || instruction === undefined || !hasUnresolvedEntry(moved, destination.id) || entryHeldByPlan(moved, destination.id)) return;
     const input: AutoRunInput = { taskId: moved.id, columnId: destination.id, enteredAt: moved.instructionPending!.enteredAt, instruction };
     // Without a first conversation the countdown cannot target anything, so the run
     // creates it first; a task that already has one arms right away.

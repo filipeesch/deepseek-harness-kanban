@@ -19,9 +19,14 @@ export type CoordinationReleaseOutcome = (typeof COORDINATION_RELEASE_OUTCOMES)[
 export const COORDINATION_LIMITS = {
   plansPerHub: 20,
   membersPerPlan: 100,
-  gatesPerPlan: 200,
+  /** One gate per member and reachable stage must fit in a plan of the largest size. */
+  gatesPerPlan: 400,
   prerequisitesPerGate: 20,
-  paragraphLength: 4000,
+  /** The write limit of one gate context: one short sentence. Stored longer text still loads and delivers. */
+  paragraphLength: 300,
+  /** The write limit of the general Start message; the per-card action lives in the gate context. */
+  startMessageLength: 300,
+  /** The write limit of the Stop halt message. */
   messageLength: 2000,
   gateReasonLength: 200,
   releasesPerPlan: 100,
@@ -150,6 +155,8 @@ export interface CoordinationPlan {
   gates: CoordinationGate[];
   /** Members that declared their plan work finished, mapped to the recorded time. */
   finished?: Record<string, string>;
+  /** Members already woken by this plan, mapped to the time; a later Start never wakes them again unless reopened. */
+  woken?: Record<string, string>;
   /** The once-only delivery ledger: member id -> gate id -> where its paragraph was delivered. */
   delivered?: Record<string, Record<string, 'wake' | 'entry'>>;
   /** Committed Stop halt messages, kept until delivered. */
@@ -346,9 +353,13 @@ export interface CoordinationBoardMemberView {
   readonly gated?: boolean;
   /** The member actually retains a request right now. */
   readonly held?: boolean;
-  /** Woken in the current activation and still in its initial stage. */
+  /** Woken in the current activation and still in the stage it was woken in. */
   readonly woken?: boolean;
   readonly wokenAt?: string;
+  /** Woken and has not left the stage it was woken in: the wake was not acted on yet. */
+  readonly notMoved?: boolean;
+  /** The entry the plan holds in this member's stage, and why. */
+  readonly heldEntry?: { readonly reason: 'waiting-for-milestone' | 'waiting-for-slot'; readonly since: string };
   /** Finished in its plan. */
   readonly finished?: boolean;
   readonly finishedAt?: string;
@@ -447,6 +458,14 @@ export interface CoordinationPlanMemberView {
   readonly boardName?: string;
   readonly stageName?: string;
   readonly woken?: boolean;
+  /** When the member was woken, so a reader can tell how long it has not moved. */
+  readonly wokenAt?: string;
+  /** Since when the member has been in its current stage, read from its stage entry. */
+  readonly inStageSince?: string;
+  /** Woken, and still in the stage it was woken in: the wake has not been acted on. */
+  readonly notMoved?: boolean;
+  /** The entry the plan holds in this member's stage, and why. */
+  readonly heldEntry?: { readonly reason: 'waiting-for-milestone' | 'waiting-for-slot'; readonly since: string };
   readonly finished?: boolean;
   readonly waitingForSlot?: boolean;
   readonly gates: readonly CoordinationBoardGateView[];

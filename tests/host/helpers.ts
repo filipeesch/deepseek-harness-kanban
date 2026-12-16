@@ -14,6 +14,7 @@ import type { TurnBoundaryPort } from '../../src/host/turn-identity.js';
 import { KanbanError } from '../../src/shared/errors.js';
 import { isGitProject } from '../../src/shared/project.js';
 import { hasOnwardRoute } from '../../src/domain/transitions.js';
+import { fillMissingContext } from '../support/coordination-context.js';
 import { createScriptedLease } from '../../src/host/scripted/index.js';
 import type { HubSharingService } from '../../src/host/sharing/service.js';
 import type { TeamFiles } from '../../src/host/team-files/service.js';
@@ -188,6 +189,11 @@ export async function startPlan<T = any>(store: any, planId: string, expectedRev
   try {
     return await start();
   } catch (error) {
+    if (error instanceof Error && error.message.includes('has no gate context for the stage')) {
+      // Tests whose subject is not the context rule complete the context and start again.
+      await store.transact((draft: any) => { fillMissingContext(draft, planId); });
+      return await start();
+    }
     if (!(error instanceof Error) || !error.message.includes('No member of this plan can be woken')) throw error;
     // Guard-focused tests start plans whose only gated member is intentionally blocked.
     // Add an ungated wakeable member so Start can activate the guard under the new rule.
@@ -203,9 +209,11 @@ export async function startPlan<T = any>(store: any, planId: string, expectedRev
       if (board === undefined || task === undefined) return;
       const initial = board.workflow.columns.find((column: any) => column.id === board.workflow.initialColumnId);
       const canWake = (column: any) => column !== undefined && column.scripted === undefined && hasOnwardRoute(board.workflow, column.id);
-      if (canWake(initial)) return;
-      const target = board.workflow.columns.find((column: any) => column.id !== board.workflow.initialColumnId && canWake(column));
-      if (target !== undefined) task.columnId = target.id;
+      if (!canWake(initial)) {
+        const target = board.workflow.columns.find((column: any) => column.id !== board.workflow.initialColumnId && canWake(column));
+        if (target !== undefined) task.columnId = target.id;
+      }
+      fillMissingContext(draft, planId);
     });
     return start();
   }

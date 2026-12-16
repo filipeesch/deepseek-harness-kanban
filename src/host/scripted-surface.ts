@@ -137,6 +137,8 @@ export class ScriptedSurface {
     for (const { task } of this.ports.all()) {
       const handoff = task.scriptedHandoff;
       if (!handoff?.instruction || handoff.acceptedAt || handoff.error || task.stageEntry?.id !== handoff.entryId || task.operation || this.reservations.has(task.id)) continue;
+      // A plan holds this entry: the handoff is delivered when the entry is released.
+      if (task.heldEntry?.entryId === handoff.entryId) continue;
       const existing = this.deliveries.get(task.id);
       if (existing !== undefined) { jobs.push(existing); continue; }
       const done = Promise.resolve().then(async () => {

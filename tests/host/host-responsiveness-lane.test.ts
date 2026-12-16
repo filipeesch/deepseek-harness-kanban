@@ -8,6 +8,8 @@ import { QuestionIndexOracle } from '../support/question-index-oracle.js';
 import { countStructuredClones, freezeStoredState, isHubClone } from '../support/repository-view-guards.js';
 import { REFERENCE_LOG_SIZE, referenceLog } from '../support/reference-log.js';
 import { fixture, planWith, taskWithConversation } from './helpers.js';
+import { fillMissingContext } from '../support/coordination-context.js';
+import * as operations from '../../src/domain/hub-operations.js';
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
@@ -35,7 +37,7 @@ const WAKE_FLOW = [
   '',
 ].join('\n');
 
-async function coordinationLaneFixture() {
+async function coordinationLaneFixture(size = 45, held = 0, hubSize = 150) {
   const sent: Array<{ sessionId: string; requestId: string }> = [];
   const delivery: TaskMessageDeliveryPort = {
     async deliver(sessionId, value) { sent.push({ sessionId, requestId: value.requestId }); },
@@ -45,18 +47,18 @@ async function coordinationLaneFixture() {
   await f.store.setWorkflow(WAKE_FLOW);
   const owner = await f.store.createTask({ projectId: f.project.id, title: 'Owner', description: '' });
   const memberIds: string[] = [];
-  for (let index = 0; index < 45; index += 1) {
+  for (let index = 0; index < size; index += 1) {
     const task = await f.store.createTask({ projectId: f.project.id, title: 'Member ' + index, description: '' });
     memberIds.push(task.id);
   }
-  const filler = Array.from({ length: 150 - 1 - memberIds.length }, (_, index) => ({
+  const filler = Array.from({ length: hubSize - 1 - memberIds.length }, (_, index) => ({
     id: 'filler-' + index,
     boardId: f.board.id,
     projectId: f.project.id,
     title: 'Filler ' + index,
     description: '',
     columnId: 'backlog',
-    position: 46 + index,
+    position: size + 1 + index,
     sessionIds: [],
     closedSessionIds: [],
     effectiveCwd: f.projectPath,
@@ -67,12 +69,28 @@ async function coordinationLaneFixture() {
     stageEntry: { id: 'filler-entry-' + index, columnId: 'backlog', stageIdentity: 'backlog', enteredAt: '2026-01-01T00:00:00.000Z' },
   }));
   await f.store.transact(draft => { draft.tasks.push(...filler); });
-  expect(f.hubs.requireHub(f.hub.id).tasks).toHaveLength(150);
+  expect(f.hubs.requireHub(f.hub.id).tasks).toHaveLength(hubSize);
   const plan = await planWith(f.store, { ownerTaskId: owner.id, members: memberIds });
+  // Start requires the context of every reachable agent stage, so the lane plan carries one.
+  await f.store.transact(draft => { fillMissingContext(draft, plan.id); });
   const plans = new CoordinationPlans(f.app.hubs, { nativeBusy: taskId => f.app.pendingUserBusy(taskId) });
   await plans.start(plan.id, { expectedRevision: plan.revision, message: 'Begin.', maxParallel: 1 });
   await expect.poll(() => sent.length).toBe(1);
   await expect.poll(() => (f.store.coordinationPlan(plan.id)?.plan.lastActive?.wakes ?? []).every(wake => wake.confirmed)).toBe(true);
+  // The first `held` members already sit in a later stage while the plan holds their entry there,
+  // each with its own gate: the pass has to look at every one of them on each Hub change.
+  if (held > 0) {
+    await f.store.transact(draft => {
+      for (const memberId of memberIds.slice(0, held)) {
+        const task = draft.tasks.find(value => value.id === memberId)!;
+        const at = new Date().toISOString();
+        operations.placeTask(draft, task.id, 'apply', 'start', Date.now(), { at });
+        // The hold states exactly what the evaluator reports for this entry, as a settled plan would.
+        const gate = draft.coordination!.plans.find(value => value.id === plan.id)!.gates.find(value => value.taskId === task.id && value.stage.columnId === 'apply');
+        task.heldEntry = { entryId: task.stageEntry!.id, columnId: 'apply', hold: { planId: plan.id, ...(gate === undefined ? {} : { gateId: gate.id }), planRevision: plan.revision, planState: 'active', missing: [], reason: 'waiting-for-slot', at }, mode: 'move', since: at };
+      }
+    });
+  }
   freezeStoredState(f.hubs);
   return { f, memberIds };
 }
@@ -253,6 +271,43 @@ describe('host responsiveness fixture lane', () => {
     } finally { passCounter.restore(); }
     expect(passCounter.calls.filter(call => isHubClone(call.value))).toHaveLength(0);
     expect(elapsed).toBeLessThan(50);
+    expect(f.hubs.revision()).toBe(revision);
+  });
+
+  it('runs a 100-member coordination pass with 20 held entries over a frozen 250-task Hub with no Hub copy and under 50 ms', async () => {
+    const { f } = await coordinationLaneFixture(100, 20, 250);
+    const stored = f.hubs.requireHub(f.hub.id);
+    expect(stored.tasks.filter(task => task.heldEntry !== undefined)).toHaveLength(20);
+    // The measurement starts from a settled Hub: the reconciliation the setup itself triggered is
+    // finished, so what the passes below do is only what a Hub change costs once nothing is owed.
+    let previous = -1;
+    for (let attempt = 0; attempt < 40 && f.hubs.revision() !== previous; attempt += 1) { previous = f.hubs.revision(); await new Promise(resolve => setTimeout(resolve, 100)); }
+    // Settling may legitimately release the head of the queue; what is left is the held set to read.
+    const heldBefore = f.hubs.requireHub(f.hub.id).tasks.filter(task => task.heldEntry !== undefined).map(task => task.id).sort();
+    expect(heldBefore.length).toBeGreaterThanOrEqual(19);
+    const revision = f.hubs.revision();
+    const internal = f.app as unknown as { coordinationPass(): void; coordinationRuns: Map<string, Promise<void>>; heldEntryReleasePass(): void; heldReleases: Map<string, Promise<void>>; deferredReleasePass(): void; deferredStarts: Map<string, Promise<void>> };
+    const counter = countStructuredClones();
+    const durations: number[] = [];
+    try {
+      for (let run = 0; run < 3; run += 1) {
+        const started = performance.now();
+        // Every Hub change runs all three: the first-start release pass must skip a held entry
+        // without copying the Hub for it, as the other two read in place.
+        internal.deferredReleasePass();
+        internal.coordinationPass();
+        internal.heldEntryReleasePass();
+        await Promise.all([...internal.coordinationRuns.values(), ...internal.heldReleases.values(), ...internal.deferredStarts.values()]);
+        durations.push(performance.now() - started);
+      }
+    } finally { counter.restore(); }
+    // The pass reads Hub state in place: no run copies the Hub, and none reaches the budget.
+    expect(counter.calls.filter(call => isHubClone(call.value))).toHaveLength(0);
+    for (const elapsed of durations) expect(elapsed).toBeLessThan(50);
+    // A settled hold is read, never rewritten: the passes made no transaction at all.
+    expect(f.hubs.revision()).toBe(revision);
+    // The passes released nothing and rewrote nothing: the held set is exactly what it was.
+    expect(f.hubs.requireHub(f.hub.id).tasks.filter(task => task.heldEntry !== undefined).map(task => task.id).sort()).toEqual(heldBefore);
     expect(f.hubs.revision()).toBe(revision);
   });
 

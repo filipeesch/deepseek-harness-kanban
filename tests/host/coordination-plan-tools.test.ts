@@ -5,6 +5,7 @@ import { CoordinationPlans } from '../../src/host/coordination.js';
 import { COORDINATION_PLAN_TOOLS, productToolDefinitions, registerProductTools } from '../../src/host/tools.js';
 import { PRODUCT_TOOL_NAMES } from '../../src/host/tools/names.js';
 import { fixture, taskWithConversation } from './helpers.js';
+import * as operations from '../../src/domain/hub-operations.js';
 
 const active: Array<Awaited<ReturnType<typeof fixture>>> = [];
 afterEach(async () => { for (const f of active.splice(0).reverse()) await f.close(); });
@@ -91,7 +92,7 @@ describe('coordination plan writes and receipts', () => {
     expect(created).toMatchObject({ state: 'draft', revision: 1 });
     expect(created.members).toBeUndefined();
     expect(created.gates).toBeUndefined();
-    const afterCreate = await f.run('get_coordination_plan', { plan_id: created.planId }) as { members: string[]; gates: unknown[] };
+    const afterCreate = await f.run('get_coordination_plan', { plan_id: created.planId, include: 'full' }) as { members: string[]; gates: unknown[] };
     expect(afterCreate.members).toEqual([]);
     expect(afterCreate.gates).toEqual([]);
 
@@ -129,7 +130,7 @@ describe('coordination plan writes and receipts', () => {
     for (let index = 0; index < 40; index += 1) members.push(await f.store.createTask({ projectId: f.project.id, title: 'Member ' + index, description: '' }));
     const gates = members.map(member => ({ task_id: member.id, column_id: 'done', prerequisites: [], unlock_context: 'Deliver the context for ' + member.title + '.' }));
     await f.run('patch_coordination_plan', { plan_id: plan.planId, expected_revision: 1, upsert_gates: gates });
-    const read = await f.run('get_coordination_plan', { plan_id: plan.planId }) as { gates: Array<{ id: string; taskId: string }> };
+    const read = await f.run('get_coordination_plan', { plan_id: plan.planId, include: 'full' }) as { gates: Array<{ id: string; taskId: string }> };
     expect(read.gates).toHaveLength(40);
     const firstGate = read.gates[0]!;
     await new Promise(resolve => setTimeout(resolve, 5));
@@ -145,9 +146,9 @@ describe('coordination plan writes and receipts', () => {
     const started = await f.run('start_coordination_plan', { plan_id: plan.planId, expected_revision: 3, message: 'Begin work.', max_parallel: 4 }) as { woken: Array<{ taskId: string }> };
     expect(started.woken).toHaveLength(4);
     const wokenId = started.woken[0]!.taskId;
-    const before = JSON.stringify((await f.run('get_coordination_plan', { plan_id: plan.planId }) as { gates: unknown[] }).gates);
+    const before = JSON.stringify((await f.run('get_coordination_plan', { plan_id: plan.planId, include: 'full' }) as { gates: unknown[] }).gates);
     await expect(f.run('patch_coordination_plan', { plan_id: plan.planId, expected_revision: 3, remove_members: [wokenId] })).rejects.toMatchObject({ code: 'MEMBER_STARTED' });
-    expect(JSON.stringify((await f.run('get_coordination_plan', { plan_id: plan.planId }) as { gates: unknown[] }).gates)).toBe(before);
+    expect(JSON.stringify((await f.run('get_coordination_plan', { plan_id: plan.planId, include: 'full' }) as { gates: unknown[] }).gates)).toBe(before);
     // An unstarted gate of the active plan is still editable live and refreshes the active revision.
     const otherGate = read.gates.find(gate => gate.taskId !== wokenId)!;
     const live = await f.run('patch_coordination_plan', {
@@ -172,7 +173,7 @@ describe('coordination plan writes and receipts', () => {
         { task_id: other.id, column_id: 'done', unlock_context: 'Other paragraph.' },
       ],
     });
-    const whole = await f.run('get_coordination_plan', { plan_id: created.planId }) as { gates: Array<{ taskId: string; paragraph: string; wake?: unknown; releases: unknown[] }>; wakes: unknown[]; members: string[] };
+    const whole = await f.run('get_coordination_plan', { plan_id: created.planId, include: 'full' }) as { gates: Array<{ taskId: string; paragraph: string; wake?: unknown; releases: unknown[] }>; wakes: unknown[]; members: string[] };
     expect(whole.gates).toHaveLength(2);
     expect(whole.gates[0]!.paragraph).toBeDefined();
     const sliced = await f.run('get_coordination_plan', { plan_id: created.planId, task_id: member.id }) as { gates: Array<{ taskId: string; paragraph: string; wake?: unknown; releases: unknown[] }>; wakes: Array<{ taskId: string }> };
@@ -186,7 +187,7 @@ describe('coordination plan writes and receipts', () => {
       upsert_gates: [{ gate_id: (whole.gates.find(gate => gate.taskId === other.id) as unknown as { id: string }).id, task_id: other.id, column_id: 'done', unlock_context: 'Other revised.' }],
     }) as { revision: number };
     expect(afterPatch.revision).toBe(3);
-    const full = await f.run('get_coordination_plan', { plan_id: created.planId }) as { gates: Array<{ taskId: string; updatedAt?: string }> };
+    const full = await f.run('get_coordination_plan', { plan_id: created.planId, include: 'full' }) as { gates: Array<{ taskId: string; updatedAt?: string }> };
     const changedAt = full.gates.find(gate => gate.taskId === other.id)!.updatedAt!;
     const since = await f.run('get_coordination_plan', { plan_id: created.planId, updated_since: changedAt }) as { gates: Array<{ taskId: string }> };
     expect(since.gates.map(gate => gate.taskId)).toEqual([other.id]);
@@ -206,7 +207,7 @@ describe('coordination plan writes and receipts', () => {
     await f.run('patch_coordination_plan', {
       plan_id: created.planId,
       expected_revision: 2,
-      upsert_gates: [{ gate_id: (await f.run('get_coordination_plan', { plan_id: created.planId }) as { gates: Array<{ id: string }> }).gates[0]!.id, task_id: member.id, column_id: 'done', prerequisites: [], unlock_context: 'Ready.' }],
+      upsert_gates: [{ gate_id: (await f.run('get_coordination_plan', { plan_id: created.planId, include: 'full' }) as { gates: Array<{ id: string }> }).gates[0]!.id, task_id: member.id, column_id: 'done', prerequisites: [], unlock_context: 'Ready.' }],
     });
     await expect(f.run('start_coordination_plan', { plan_id: created.planId, expected_revision: 3, message: 'Go.' })).resolves.toMatchObject({ woken: [expect.objectContaining({ taskId: member.id })] });
     await expect(f.run('start_coordination_plan', { plan_id: created.planId, expected_revision: 3, message: 'Again.' })).rejects.toMatchObject({ code: 'PLAN_ACTIVE' });
@@ -233,6 +234,111 @@ describe('coordination plan writes and receipts', () => {
     await expect(f.run('mark_coordination_work_done', {}, f.store.requireTask(outsider.id).sessionIds[0]!)).rejects.toMatchObject({ code: 'NOT_A_PLAN_MEMBER' });
     // Reopen through the leader's patch restores eligibility and the receipt lists the member.
     await f.run('stop_coordination_plan', { plan_id: created.planId }).catch(() => undefined);
+  });
+});
+
+describe('the Start contract: context, message length, and refusal', () => {
+  const FLOW = ['name: Flow', 'initial_column: queue', 'columns:', '  - id: queue', '    label: Queue', '    allowed_transitions: [work]', '  - id: work', '    label: Work', '    on_enter_prompt: |', '      Do the work.', '    allowed_transitions: [done]', '  - id: done', '    label: Done', '    allowed_transitions: []', ''].join('\n');
+
+  it('refuses Start naming the member and the stage, lists the same finding in validation, and starts once the context exists', async () => {
+    const f = await setup();
+    await f.store.saveBoardWorkflow(f.board.id, FLOW);
+    const { owner, member } = await cards(f);
+    const created = await f.run('create_coordination_plan', { owner_task_id: owner.id }) as { planId: string };
+    await f.run('patch_coordination_plan', { plan_id: created.planId, expected_revision: 1, add_members: [member.id] });
+    const validation = await f.run('validate_coordination_plan', { plan_id: created.planId }) as { ok: boolean; findings: Array<{ code: string; message: string; taskId?: string; columnId?: string }> };
+    expect(validation.ok).toBe(false);
+    expect(validation.findings.find(finding => finding.code === 'missing-context')).toMatchObject({ taskId: member.id, columnId: 'work' });
+    const refusal = await f.run('start_coordination_plan', { plan_id: created.planId, expected_revision: 2, message: 'Start your work.' }).catch(error => error as Error);
+    expect(refusal).toBeInstanceOf(Error);
+    expect((refusal as Error).message).toContain('Member card');
+    expect((refusal as Error).message).toContain('Work (work)');
+    expect(f.store.coordinationPlan(created.planId)!.plan.state).toBe('draft');
+
+    await f.run('patch_coordination_plan', { plan_id: created.planId, expected_revision: 2, upsert_gates: [{ task_id: member.id, column_id: 'work', prerequisites: [], unlock_context: 'Read the spec, then do the work.' }] });
+    const started = await f.run('start_coordination_plan', { plan_id: created.planId, expected_revision: 3, message: 'Start your work.' }) as { woken: unknown[]; plan?: unknown; gates?: unknown };
+    expect(started.woken).toHaveLength(1);
+    expect(started.gates).toBeUndefined();
+    expect(Buffer.byteLength(JSON.stringify(started))).toBeLessThanOrEqual(2048);
+  });
+
+  it('refuses a Start message and a gate context above 300 characters, and says so in the declarations', async () => {
+    const f = await setup();
+    const { owner, member } = await cards(f);
+    const created = await f.run('create_coordination_plan', { owner_task_id: owner.id }) as { planId: string };
+    await expect(f.run('patch_coordination_plan', { plan_id: created.planId, expected_revision: 1, add_members: [member.id], upsert_gates: [{ task_id: member.id, column_id: 'done', prerequisites: [], unlock_context: 'c'.repeat(301) }] })).rejects.toThrow(/at most 300 characters/);
+    await f.run('patch_coordination_plan', { plan_id: created.planId, expected_revision: 1, add_members: [member.id], upsert_gates: [{ task_id: member.id, column_id: 'done', prerequisites: [], unlock_context: 'c'.repeat(300) }] });
+    await expect(f.run('start_coordination_plan', { plan_id: created.planId, expected_revision: 2, message: 'm'.repeat(301) })).rejects.toThrow(/at most 300 characters/);
+    expect(f.store.coordinationPlan(created.planId)!.plan.state).toBe('draft');
+    const start = JSON.stringify(named(f.tools, 'start_coordination_plan').parameters);
+    expect(start).toContain('300');
+    expect(start).toContain('gate context');
+    expect(JSON.stringify(named(f.tools, 'patch_coordination_plan').parameters)).toContain('300');
+  });
+});
+
+describe('the summary read of a plan', () => {
+  const FLOW = ['name: Flow', 'initial_column: queue', 'columns:', '  - id: queue', '    label: Queue', '    allowed_transitions: [work]', '  - id: work', '    label: Work', '    on_enter_prompt: |', '      Do the work.', '    allowed_transitions: [done]', '  - id: done', '    label: Done', '    allowed_transitions: []', ''].join('\n');
+
+  it('declares include in the tool schema so a model can ask for the full plan', async () => {
+    const f = await setup();
+    const schema = JSON.stringify(named(f.tools, 'get_coordination_plan').parameters);
+    expect(schema).toContain('include');
+    expect(schema).toContain('full');
+    const description = named(f.tools, 'get_coordination_plan').description;
+    expect(description).toContain('summary');
+    expect(description).toContain('wakeReport');
+    expect(description).toContain('send_task_message');
+  });
+
+  it('returns ids in members, the wake report apart, no paragraph, and a size that does not grow with the paragraphs', async () => {
+    const f = await setup();
+    await f.store.saveBoardWorkflow(f.board.id, FLOW);
+    const owner = await f.store.createTask({ projectId: f.project.id, title: 'Plan owner', description: '' });
+    const created = await f.run('create_coordination_plan', { owner_task_id: owner.id }) as { planId: string };
+    const members: Array<{ id: string }> = [];
+    for (let index = 0; index < 44; index += 1) members.push(await f.store.createTask({ projectId: f.project.id, title: 'Member ' + index, description: '' }));
+    await f.run('patch_coordination_plan', { plan_id: created.planId, expected_revision: 1, add_members: members.map(member => member.id), upsert_gates: members.map(member => ({ task_id: member.id, column_id: 'work', prerequisites: [], unlock_context: 'Do the work for ' + member.id + '.' })) });
+    const summary = await f.run('get_coordination_plan', { plan_id: created.planId }) as { members: unknown[]; memberLines: Array<{ taskId: string; state: string }>; wakeReport?: Array<{ taskId: string; wakeable: boolean }>; counts: { members: number; gates: number }; gates?: unknown };
+    // "members" is always the identifiers; the eligibility report is a separate field.
+    expect(summary.members).toHaveLength(44);
+    expect(summary.members.every(value => typeof value === 'string')).toBe(true);
+    expect(summary.wakeReport?.every(entry => typeof entry.taskId === 'string' && typeof entry.wakeable === 'boolean')).toBe(true);
+    expect(summary.counts).toMatchObject({ members: 44, gates: 44 });
+    expect(summary.gates).toBeUndefined();
+    expect(JSON.stringify(summary)).not.toContain('Do the work for');
+    expect(summary.memberLines).toHaveLength(44);
+    const full = await f.run('get_coordination_plan', { plan_id: created.planId, include: 'full' }) as { gates: unknown[] };
+    expect(full.gates).toHaveLength(44);
+    // The summary grows with the member lines only: 44 members stay near 7 KB, while a plan with
+    // long paragraphs would make the full read grow without bound.
+    expect(Buffer.byteLength(JSON.stringify(summary))).toBeLessThan(8 * 1024);
+    expect(Buffer.byteLength(JSON.stringify(summary))).toBeLessThan(Buffer.byteLength(JSON.stringify(full)));
+  });
+
+  it('reports a woken member that has not moved, with how long, and a held entry with its reason', async () => {
+    const f = await setup();
+    await f.store.saveBoardWorkflow(f.board.id, FLOW);
+    const { owner, member, milestone } = await cards(f);
+    const created = await f.run('create_coordination_plan', { owner_task_id: owner.id }) as { planId: string };
+    await f.run('patch_coordination_plan', { plan_id: created.planId, expected_revision: 1, add_members: [member.id], upsert_gates: [{ task_id: member.id, column_id: 'work', prerequisites: [], unlock_context: 'Start the work.' }, { task_id: member.id, column_id: 'done', prerequisites: [{ task_id: milestone.id, column_id: 'done' }], unlock_context: 'Finish after the milestone.' }] });
+    await f.run('start_coordination_plan', { plan_id: created.planId, expected_revision: 2, message: 'Start your work.' });
+    const woken = await f.run('get_coordination_plan', { plan_id: created.planId }) as { memberLines: Array<{ taskId: string; state: string; wokenAt?: string; notMovedSince?: string }>; counts: { woken: number; notMoved: number } };
+    const line = woken.memberLines.find(entry => entry.taskId === member.id)!;
+    expect(line.state).toBe('woken-not-moved');
+    expect(typeof line.wokenAt).toBe('string');
+    expect(typeof line.notMovedSince).toBe('string');
+    expect(woken.counts).toMatchObject({ woken: 1, notMoved: 1 });
+    // The card moves into a gated stage: its entry is held and the line says why.
+    await f.store.transact(draft => {
+      const task = draft.tasks.find(value => value.id === member.id)!;
+      const at = new Date().toISOString();
+      operations.placeTask(draft, task.id, 'done', 'start', Date.now(), { at });
+      task.heldEntry = { entryId: task.stageEntry!.id, columnId: 'done', hold: { planId: created.planId, planRevision: 3, planState: 'active', missing: [], at }, mode: 'move', since: at };
+    });
+    const held = await f.run('get_coordination_plan', { plan_id: created.planId }) as { memberLines: Array<{ taskId: string; state: string; heldSince?: string }>; counts: { waiting: number } };
+    expect(held.memberLines.find(entry => entry.taskId === member.id)).toMatchObject({ state: 'waiting-for-milestone' });
+    expect(held.counts.waiting).toBe(1);
   });
 });
 

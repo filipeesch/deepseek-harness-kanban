@@ -48,7 +48,7 @@ The record lives inside the task's auto-mode field of the local Hub document. Ta
 
 ### Downgrade preparation
 
-Before selecting an older plugin build, resume every paused task, clear every declared transition, and stop every active script. The pause record and the declaration's reason live in the local Hub document, and a build older than the release that introduced them rejects the Hub instead of reading it. [Scripted steps](../user/scripted-steps.md) owns the scripted-state rollback.
+Before selecting an older plugin build, resume every paused task, clear every declared transition, and stop every active script. A Coordination Plan that was ever started also stores which members it woke, and a card whose entry a plan holds stores that hold; a build older than the release that introduced them rejects the Hub, and no step above removes them, so restore the Hub snapshot taken before the upgrade instead of running the older build on the upgraded Hub. The pause record and the declaration's reason live in the local Hub document, and a build older than the release that introduced them rejects the Hub instead of reading it. [Scripted steps](../user/scripted-steps.md) owns the scripted-state rollback.
 
 ## Legacy confirmed transitions
 

@@ -65,6 +65,15 @@ function actualHolds(hub: Pick<HubState, 'coordination' | 'tasks'>, plan: Coordi
         ...(pending.reason === 'waiting-for-slot' ? { waitingForSlot: true } : {}),
       });
     }
+    // A held entry: the card already sits in its destination and the plan holds what it is owed there.
+    const heldEntry = task.heldEntry;
+    if (heldEntry !== undefined && heldEntry.hold.planId === plan.id) {
+      holds.set(task.id, {
+        kind: 'entry', planId: heldEntry.hold.planId, gateId: heldEntry.hold.gateId,
+        stageColumnId: heldEntry.columnId,
+        ...(heldEntry.hold.reason === 'waiting-for-slot' ? { waitingForSlot: true } : {}),
+      });
+    }
     const scripted = task.scripted?.hold;
     if (scripted?.code === 'coordination-gate' && scripted.coordination?.planId === plan.id) {
       holds.set(task.id, { kind: 'scripted', planId: scripted.coordination.planId, gateId: scripted.coordination.gateId, stageColumnId: task.columnId });
@@ -197,6 +206,8 @@ function memberStatuses(hub: Pick<HubState, 'tasks' | 'boards' | 'coordination'>
     const finishedAt = plan.finished?.[memberId];
     const wake = wakeByTask.get(memberId);
     const stillInWakeStage = wake !== undefined && task !== undefined && task.columnId === wake.stageAtWake;
+    // A request retained at its source before the upgrade is the only other queued form; a
+    // held entry reports its own reason on the member row, so it is not repeated here.
     const queued = task?.pendingTransition?.coordination?.reason === 'waiting-for-slot';
     const reserved = activation !== undefined ? coordinationReservedSet(hub as HubState, plan, activation.id) : new Set<string>();
     const woken = wake !== undefined && (stillInWakeStage || reserved.has(memberId));
@@ -232,6 +243,8 @@ function memberViews(hub: Pick<HubState, 'tasks' | 'boards' | 'coordination'>, p
       gated: gates.some(gate => gate.taskId === taskId),
       held: holds.has(taskId),
       ...(status?.woken === true ? { woken: true, ...(status.wokenAt === undefined ? {} : { wokenAt: status.wokenAt }) } : {}),
+      ...(status?.woken === true && task !== undefined && plan.lastActive?.wakes?.find(wake => wake.taskId === taskId)?.stageAtWake === task.columnId && task.heldEntry === undefined ? { notMoved: true } : {}),
+      ...(task?.heldEntry === undefined ? {} : { heldEntry: { reason: task.heldEntry.hold.reason === 'waiting-for-slot' ? 'waiting-for-slot' as const : 'waiting-for-milestone' as const, since: task.heldEntry.since } }),
       ...(status?.waitingForSlot === true ? { waitingForSlot: true } : {}),
       ...(status?.finished === true ? { finished: true, ...(status.finishedAt === undefined ? {} : { finishedAt: status.finishedAt }) } : {}),
     };
@@ -385,8 +398,14 @@ export function planCoordinationDetail(hub: HubState, plan: CoordinationPlan): C
       ...(board === undefined ? {} : { boardName: board.name }),
       ...(stage === undefined ? {} : { stageName: stage.name }),
       ...(view?.woken === true ? { woken: true } : {}),
+      ...(view?.woken === true && view.wokenAt !== undefined ? { wokenAt: view.wokenAt } : {}),
+      ...(task?.stageEntry === undefined ? {} : { inStageSince: new Date(task.stageEntry.enteredAt).toISOString() }),
+      // The wake has not been acted on while the card still sits in the stage it was woken in.
+      ...(view?.woken === true && task !== undefined && plan.lastActive?.wakes?.find(wake => wake.taskId === taskId)?.stageAtWake === task.columnId ? { notMoved: true } : {}),
+      // A held entry, including a resumed card waiting for a slot, is a hold the person can read.
+      ...(task?.heldEntry === undefined ? {} : { heldEntry: { reason: task.heldEntry.hold.reason === 'waiting-for-slot' ? 'waiting-for-slot' as const : 'waiting-for-milestone' as const, since: task.heldEntry.since } }),
       ...(view?.finished === true ? { finished: true } : {}),
-      ...(view?.waitingForSlot === true ? { waitingForSlot: true } : {}),
+      ...(view?.waitingForSlot === true || task?.heldEntry?.hold.reason === 'waiting-for-slot' ? { waitingForSlot: true } : {}),
       gates: gates.filter(gate => gate.taskId === taskId).map(gate => gateView(hub, plan, gate, achievable, holds)),
     };
   });

@@ -17,6 +17,7 @@ import { parseWorkflow } from '../../src/domain/workflow.js';
 import { HubStateSchema } from '../../src/domain/hub-schema.js';
 import type { HubState, HubTask } from '../../src/shared/types.js';
 import { operationDeps, sampleHub } from './hub-helpers.js';
+import { fillMissingContext } from '../support/coordination-context.js';
 
 const FLOW = [
   'name: Flow',
@@ -82,11 +83,16 @@ function startPlanDomain(hub: HubState, planId: string, expectedRevision: number
   try {
     return start();
   } catch (error) {
+    if (error instanceof Error && error.message.includes('has no gate context for the stage')) {
+      fillMissingContext(hub, planId);
+      return start();
+    }
     if (!(error instanceof Error) || !error.message.includes('No member of this plan can be woken') || error.message.includes('can never be satisfied')) throw error;
     const plan = hub.coordination!.plans.find(value => value.id === planId)!;
     const owner = hub.tasks.find(task => task.id === plan.ownerTaskId)!;
     const driver = addTask(hub, deps, 'Wake driver ' + planId);
     plan.members.push(driver.id);
+    fillMissingContext(hub, planId);
     return start();
   }
 }

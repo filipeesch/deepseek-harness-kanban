@@ -26,6 +26,8 @@ export interface StageReferencingTask {
   pendingTransition?: { fromColumnId: string; columnId: string };
   recordedTransition?: { fromColumnId: string; columnId: string };
   instructionPending?: { columnId: string };
+  /** The entry a Coordination Plan holds; a rename carries its stage reference like every other. */
+  heldEntry?: { columnId: string };
   /** The task's flow record; its stage references follow the rename like every other one. */
   history?: TaskHistoryEntry[];
 }
@@ -51,6 +53,7 @@ export function renameTaskStage(task: StageReferencingTask, from: string, to: st
     if (task.recordedTransition.columnId === from) { task.recordedTransition.columnId = to; changed = true; }
   }
   if (task.instructionPending !== undefined && task.instructionPending.columnId === from) { task.instructionPending.columnId = to; changed = true; }
+  if (task.heldEntry !== undefined && task.heldEntry.columnId === from) { task.heldEntry.columnId = to; changed = true; }
   if (task.history !== undefined) {
     let renamed = false;
     const history = task.history.map(entry => {

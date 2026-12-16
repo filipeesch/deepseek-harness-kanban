@@ -68,11 +68,9 @@ export async function admitExceptionalTurnAdvance(
       if (!task || !board || !isObserved() || blocksAdvance(task)) return;
       if (!ownsStage(task, board.workflow, task.columnId, expected.sessionId)) return;
       if (!matches(task, board.workflow)) return;
-      // The gate is checked when the authorized request is prepared, so a held
-      // exceptional request never becomes dispatchable before Start.
-      const coordination = evaluateCoordinationEntry(draft, board, taskId, expected.columnId);
-      if (coordination.kind === 'hold') transition.coordination = coordination.hold;
-      else delete transition.coordination;
+      // The drain evaluates the gate once the request is finalized: a held entry places
+      // the card and waits there, so preparing records only the authorized request.
+      delete transition.coordination;
       task.pendingTransition = transition;
       prepared = true;
     });

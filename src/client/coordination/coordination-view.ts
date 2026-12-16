@@ -50,7 +50,7 @@ export interface CoordinationIndexRow {
   readonly boardName?: string;
   /** The read-only member state: woken, waiting for a slot, or finished. */
   readonly statusLabel?: string;
-  readonly statusKind?: 'woken' | 'waiting-for-slot' | 'finished';
+  readonly statusKind?: 'woken' | 'waiting-for-slot' | 'waiting-for-milestone' | 'finished';
   readonly tone: CoordinationRowTone;
 }
 
@@ -303,12 +303,15 @@ function memberRows(plan: CoordinationBoardPlanView, gatesByTask: CoordinationOv
     const navigable = task !== undefined || targetBoardId !== undefined;
     const origin = member?.stageName ?? currentStage(task, columns);
     const cardBoardName = member?.boardName ?? hold?.boardName;
+    // A held entry reads as what it waits for; a woken card that has not moved reads as that.
     const statusKind = member?.finished === true ? 'finished' as const
-      : member?.woken === true ? 'woken' as const
-        : member?.waitingForSlot === true ? 'waiting-for-slot' as const : undefined;
+      : member?.heldEntry?.reason === 'waiting-for-milestone' ? 'waiting-for-milestone' as const
+        : member?.waitingForSlot === true || member?.heldEntry?.reason === 'waiting-for-slot' ? 'waiting-for-slot' as const
+          : member?.woken === true ? 'woken' as const : undefined;
     const statusLabel = statusKind === 'finished' ? 'Finished'
-      : statusKind === 'woken' ? (member?.wokenAt === undefined ? 'Woken, not yet moved' : 'Woken at ' + member.wokenAt + ' · not yet moved')
-        : statusKind === 'waiting-for-slot' ? 'Waiting for a free slot' : undefined;
+      : statusKind === 'waiting-for-milestone' ? 'Waiting for a milestone'
+        : statusKind === 'waiting-for-slot' ? 'Waiting for a free slot'
+          : statusKind === 'woken' ? (member?.notMoved === false ? 'Woken at ' + member.wokenAt : member?.wokenAt === undefined ? 'Woken, not yet moved' : 'Woken at ' + member.wokenAt + ' · not yet moved') : undefined;
     rows.push({
       key: 'member:' + taskId,
       ...(navigable ? { taskId } : {}),
@@ -536,6 +539,18 @@ function taskCoordinationHold(task: Task): TaskCoordinationHold | undefined {
       planId: scripted.coordination.planId,
       gateId: scripted.coordination.gateId,
       planState: scripted.coordination.planState,
+    };
+  }
+  // A held entry is the live form: the card already sits in its destination.
+  const held = task.heldEntry;
+  if (held !== undefined) {
+    return {
+      kind: 'entry',
+      planId: held.hold.planId,
+      gateId: held.hold.gateId,
+      destinationColumnId: held.columnId,
+      planState: held.hold.planState,
+      ...(held.hold.reason === 'waiting-for-slot' ? { waitingForSlot: true } : {}),
     };
   }
   const pending = task.pendingTransition?.coordination;

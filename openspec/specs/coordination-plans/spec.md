@@ -31,10 +31,10 @@ A planning card SHALL own at most one plan. A plan SHALL be local to its Hub: it
 - **AND** removing a gate can release its still-valid request under the reviewed revision without delivering the former gate's paragraph
 
 ### Requirement: Stage-specific gates and verified milestones
-A gate SHALL target one member card and one stable destination stage resolved on that card's own board, carry its own nonblank context paragraph, and require all of its declared source milestones. A milestone SHALL mean a verified entry of a named card into a stable stage. A card SHALL support multiple distinct gates. Conflicting gates for the same card and destination SHALL be refused.
+A gate SHALL target one member card and one stable destination stage resolved on that card's own board, carry its own nonblank context paragraph of at most 300 characters, and require all of its declared source milestones. A milestone SHALL mean a verified, released entry of a named card into a stable stage: arriving in the column while the entry is still held proves nothing. A card SHALL support multiple distinct gates. Conflicting gates for the same card and destination SHALL be refused.
 
 #### Scenario: Accumulate distinct prerequisites
-- **WHEN** a source card enters a required stage and later leaves it
+- **WHEN** a source card's entry into a required stage is released and it later leaves the stage
 - **THEN** its recorded entry still satisfies the milestone
 - **AND** a skipped stage, same-stage reorder, or an ambiguous historical column label does not prove a milestone
 - **AND** a second prerequisite remains unsatisfied until its own stage entry is proven
@@ -49,31 +49,46 @@ A gate SHALL target one member card and one stable destination stage resolved on
 - **THEN** a pending gate depending on it reports an issue rather than silently dropping the prerequisite or matching a reused name
 - **AND** a legitimate rename of the same stable stage keeps the reference
 
+#### Scenario: Arrival without release proves nothing
+- **GIVEN** a source card that reached a required stage while its own gate still holds that entry
+- **WHEN** a dependent gate checks the milestone
+- **THEN** the milestone is not proven until that entry is released
+
 ### Requirement: Preserve and release the authorized entry
-The host SHALL enforce a matching active or stopped gate before committing a stage entry. It SHALL retain the authorized request durably while held, including its source entry, destination and route data. It SHALL revalidate and release the same request when eligible, without selecting another route, requiring another source turn, or bypassing existing guards.
+The host SHALL enforce a matching active or stopped gate before delivering a stage entry. An authorized transition SHALL place the card in its destination at once, from any source stage. While the gate or a slot holds the entry, the host SHALL withhold the destination instruction, held messages, plan context, and script run, keep the entry durably, and release it once when eligible, without another route, a source turn, or bypassing guards.
 
 #### Scenario: Hold two entries of the same card independently
 - **GIVEN** a card has independent gates for two destinations
 - **WHEN** the first authorized entry becomes eligible and the card later asks to enter the second destination after a completed turn
 - **THEN** passing the first gate does not pass the second
-- **AND** each held request leaves the card at its actual source with zero destination entries and zero destination sends until eligible
-- **AND** each release records one destination entry and requires no new source turn
+- **AND** each held entry places the card in its destination with zero destination instructions, messages, and context sent until eligible
+- **AND** each release delivers its instruction and context once and requires no new source turn
+
+#### Scenario: Same behavior from every stage
+- **GIVEN** one card in its board's initial stage and one in a later stage, each with a held entry
+- **WHEN** each is observed
+- **THEN** both sit in their destination with the entry held, and no rule treats the initial stage differently by name or position
 
 #### Scenario: Apply the gate across entry paths
 - **WHEN** a configured declaration, automatic route, confirmed manual move, human decision, or authorized scripted result targets a gated entry
-- **THEN** the gate is checked before placement and destination execution
+- **THEN** the gate is checked before the entry is delivered
 - **AND** the plan cannot invent a decision, authorize a restricted route, or modify script parameters or trust
-- **AND** an unfinalized exceptional declaration never becomes a durable release request merely because it names a gate
+- **AND** an unfinalized exceptional declaration never becomes a durable held entry merely because it names a gate
 
 #### Scenario: Reconcile a held request
-- **WHEN** the host restarts, the last milestone arrives, or a stopped plan starts
-- **THEN** the same pending request is reconsidered without relying on a client or coordinator agent
-- **AND** an obsolete request or now-ineligible native context is not silently overridden or sent to a different stage
+- **WHEN** the host restarts, the last milestone arrives, a slot frees, or a stopped plan starts
+- **THEN** the same held entry is reconsidered without relying on a client or coordinator agent
+- **AND** an obsolete entry or now-ineligible native context is not silently overridden or sent to a different stage
 
 #### Scenario: Serialize Stop and release
 - **WHEN** Stop races with a release
 - **THEN** a release committed before Stop keeps its outcome and delivery ownership
-- **AND** a request not yet committed remains held even if all milestones are met
+- **AND** an entry not yet released remains held even if all milestones are met
+
+#### Scenario: Entry held before the upgrade
+- **GIVEN** a request retained at its source stage before the upgrade
+- **WHEN** the host starts
+- **THEN** it keeps the former retained behavior until it releases and is never moved or duplicated
 
 ### Requirement: Per-entry context and delivery outcome
 The host SHALL freeze the releasing revision and paragraph with the entry. It SHALL deliver each gate's paragraph to one card at most once, either with the wake or with the destination entry, in the destination's normal agent context, or record it without a synthetic turn when no agent turn is designated. Entry and delivery SHALL have separately readable outcomes.
@@ -123,13 +138,13 @@ The member card's drawer SHALL expose its gates by destination, current stage, n
 - **AND** live updates do not steal focus or reset the view
 
 ### Requirement: Workflow indication for actual holds
-The workflow SHALL identify only actually retained cards with a neutral gray indication and visible text naming the destination and reason in the source stage. It SHALL preserve independent error, approval, and activity signals and SHALL NOT depend solely on color or hover.
+The workflow SHALL identify only actually retained cards with a neutral gray indication and visible text naming the reason in the stage where it sits, which for a held entry is the destination. It SHALL preserve independent error, approval, and activity signals and SHALL NOT depend solely on color or hover.
 
 #### Scenario: Observe held, working, and released cards
 - **WHEN** a card is held, released, and held again for a later entry alongside a working member
-- **THEN** only an actual hold shows the coordination marker
+- **THEN** only an actual hold, including a held entry placed in its destination, shows the coordination marker
 - **AND** missing or invalid milestones and waiting for Start are distinguishable
-- **AND** the marker clears on entry even if delivery is pending
+- **AND** the marker clears on release even if delivery is pending
 
 #### Scenario: Review at narrow and desktop sizes
 - **WHEN** the workflow and drawers are exercised with keyboard at 390 and 1280 CSS pixels in light and dark themes
@@ -145,21 +160,30 @@ Upgrade SHALL preserve existing typed links in an installation-local, inert copy
 - **AND** no historical relation tool, payload, epic roll-up, or drawer section is exposed
 - **AND** repeating the migration creates no coordination state or activity
 
-### Requirement: In-progress definition
-A member SHALL count as in progress when its current stage is neither its board's initial stage nor a terminal stage, or when an admitted transition is pending toward such a stage.
+### Requirement: Slot occupancy
+A member SHALL occupy a slot only while it has a released entry or wake in a stage that is not terminal and has an onward route, and it is not paused, held by the person or an agent, waiting for the person, finished, or held by a gate or a slot. A member whose entry is held SHALL NOT occupy a slot. Occupancy SHALL be computed from current state, so a member that stops working frees its slot at once.
 
 #### Scenario: Count members
-- **GIVEN** members in backlog, in an active stage, in done, and one with a pending transition toward an active stage
-- **WHEN** the in-progress count is computed
-- **THEN** only the active-stage member and the pending-transition member count
+- **GIVEN** members with a released entry in an active stage, one paused in an active stage, one waiting for the person's answer, one held on a milestone in its destination, and one in a terminal stage
+- **WHEN** occupancy is computed
+- **THEN** only the member with a released entry that is working counts
+
+#### Scenario: Pause frees the slot
+- **GIVEN** a limit of four with four working members
+- **WHEN** the person pauses one of them
+- **THEN** its slot frees and the plan can wake or release the next member in the queue
+
+#### Scenario: Waiting for the person frees the slot
+- **WHEN** a member has a pending question or approval for the person
+- **THEN** it does not occupy a slot while it waits
 
 ### Requirement: Start wakes free cards
-Start SHALL activate the reviewed revision and send the start message to every member that is free, recording one wake per member for that activation. The host SHALL NOT move a card because of Start. The woken card SHALL decide and declare its own transition, which an existing gate or slot hold governs.
+Start SHALL activate the reviewed revision and send the start message to every member that is free, recording one wake per member for that activation, together with the context of the stage the member is in. The host SHALL NOT move a card because of Start. The woken card SHALL decide and declare its own transition, which an existing gate or slot hold governs.
 
 #### Scenario: Wake and let the card decide
-- **GIVEN** an inactive plan with a free backlog member whose first transition has no pending gate and a free slot
+- **GIVEN** an inactive plan with a free member whose stage has a context and a free slot
 - **WHEN** the planner starts it with a message
-- **THEN** the member receives the start message once, in its own conversation
+- **THEN** the member receives the start message and its stage context once, in its own conversation
 - **AND** the member stays in its stage until it declares a transition
 - **AND** the receipt lists only that member's identifier, title, and current stage
 
@@ -174,18 +198,18 @@ Start SHALL activate the reviewed revision and send the start message to every m
 - **THEN** Start is refused with a reason per member and the plan stays inactive
 
 ### Requirement: Wake eligibility
-A member SHALL be woken only when it is free. A member in its board's initial stage SHALL be free only when no gate toward a stage reachable by one configured route is pending and a slot is free. A member in progress SHALL be free regardless of a gate on its next transition.
+A member SHALL be woken only when it is free. A member with no released entry, such as one in its board's initial stage, SHALL be free only when no gate toward a stage reachable by one configured route is pending and a slot is free. A member with a released entry SHALL be free regardless of a gate on its next transition, unless it is paused, held, or waiting for the person.
 
 #### Scenario: Initial-stage member behind a gate
-- **GIVEN** a backlog member whose gate toward its next stage has an unproven milestone
+- **GIVEN** a member in its initial stage whose gate toward its next stage has an unproven milestone
 - **WHEN** the plan starts
 - **THEN** the member is not woken and its reason is reported by validation
 
 #### Scenario: In-progress member behind a gate
 - **GIVEN** a member in an active stage whose gate toward a later stage is unsatisfied
 - **WHEN** the plan starts
-- **THEN** the member receives the start message
-- **AND** the gate holds only the member's later transition
+- **THEN** the member receives the start message and its stage context
+- **AND** the gate holds only the member's later entry
 
 ### Requirement: Members never woken
 A finished member, a member in a terminal or scripted stage, a member with an operation or pending transition, a paused member, a member with a pending user question or approval, and a member whose project is relocating SHALL NOT be woken, and each SHALL be reported with its reason by validation.
@@ -196,23 +220,23 @@ A finished member, a member in a terminal or scripted stage, a member with an op
 - **AND** a member with a running turn is woken and receives the message at its next step
 
 ### Requirement: Start message and parallelism limit
-Start SHALL accept one start message, sent to every woken member on every Start in addition to that member's gate context, and a parallelism limit, an integer from 1 to 20 with default 6, frozen with the activation. The host SHALL reuse the last start message for members woken later in the same activation.
+Start SHALL accept one general start message of at most 300 characters, sent to every woken member on every Start in addition to that member's stage context, and a parallelism limit, an integer from 1 to 20 with default 6, frozen with the activation. The host SHALL reuse the last start message for members woken later in the same activation.
 
 #### Scenario: Reuse the message for a later wake
 - **GIVEN** an active plan whose start message was "start your work"
-- **WHEN** a milestone is proven and a waiting backlog member becomes free
+- **WHEN** a milestone is proven and a waiting member becomes free
 - **THEN** that member is woken with the same message in the same activation
 
 #### Scenario: Invalid limit
-- **WHEN** Start receives a limit outside 1 to 20 or a non-integer
+- **WHEN** Start receives a limit outside 1 to 20, a non-integer, or a message above 300 characters
 - **THEN** it is refused and the plan stays inactive
 
 ### Requirement: Gate context delivered once
-Each gate SHALL deliver its paragraph to one card exactly once: with the wake when the gate guards the transition from the initial stage the member is waking from, and with the destination entry in every other case. The paragraph SHALL be frozen with the plan revision that delivered it, and a member without a gate SHALL receive only the start message.
+Each gate SHALL deliver its paragraph to one card exactly once: with the wake when the gate guards the stage the member is in when it is woken, and with the released destination entry in every other case. The paragraph SHALL be frozen with the plan revision that delivered it, and a member without a gate SHALL receive only the start message.
 
 #### Scenario: Context at wake and not again at entry
-- **GIVEN** a backlog member with a satisfied gate toward explore
-- **WHEN** it is woken and later enters explore
+- **GIVEN** a member with a satisfied gate for the stage it is in
+- **WHEN** it is woken and later its entry into that stage is released
 - **THEN** the paragraph arrived once with the wake and the entry delivers no second copy
 
 #### Scenario: Context at a later entry
@@ -220,32 +244,37 @@ Each gate SHALL deliver its paragraph to one card exactly once: with the wake wh
 - **WHEN** the member enters that stage after the gate is satisfied
 - **THEN** the paragraph arrives once with the entry
 
-### Requirement: Parallelism holds the initial-stage exit
-An active plan SHALL hold a member's transition out of its board's initial stage while the members in progress meet or exceed the limit. A woken member still in the initial stage SHALL reserve a slot. The limit SHALL NOT block or move transitions made from a later stage by a person, the Manager, or an agent.
+### Requirement: Parallelism admits released entries
+An active plan SHALL hold the release of an entry, and the wake of a free member, while the members occupying a slot meet or exceed the limit. A member woken and not yet moved SHALL reserve a slot. Lowering the limit SHALL change only admission: it SHALL NOT interrupt a turn, move a card, or revoke a released entry.
 
 #### Scenario: Limit one with three ready members
-- **GIVEN** a limit of 1 and three satisfied initial-stage members
+- **GIVEN** a limit of 1 and three satisfied members
 - **WHEN** the plan starts
-- **THEN** exactly one member is woken and in progress count never exceeds 1 at a committed state
-- **AND** when that member reaches a terminal stage or is marked finished, the member proven earliest is woken next
+- **THEN** exactly one member is woken and occupancy never exceeds 1 at a committed state
+- **AND** when that member reaches a terminal stage, is marked finished, or stops occupying, the member proven earliest is woken next
 
 #### Scenario: Count above the limit
-- **GIVEN** more members in progress than the limit
+- **GIVEN** more members occupying slots than the limit
 - **WHEN** the plan starts or reconciles
-- **THEN** no further member is woken and nobody is moved back
+- **THEN** no further member is woken or released and nobody is moved back or interrupted
 
 #### Scenario: Declared exit without a slot
-- **WHEN** an initial-stage member declares a transition while no slot is free
-- **THEN** its request is held waiting for a slot, visible with the hold marker and reason
-- **AND** it enters its destination, once, when its turn in the queue arrives
+- **WHEN** a member's entry has its milestones proven but no slot is free
+- **THEN** the member sits in its destination with the entry held waiting for a slot, visible with the hold marker and reason
+- **AND** the entry is released, once, when its turn in the queue arrives
 
 ### Requirement: Deterministic slot queue
-Held exits SHALL be released in first-in-first-out order by when each gate's last milestone was proven, then by member order. The host SHALL wake waiting members only up to the free slots, in the same reconciliation in which a slot frees.
+Held entries and waiting members SHALL be admitted in first-in-first-out order by when each gate's last milestone was proven, then by member order. A member that stopped occupying a slot and is resumed with no free slot SHALL join the end of the queue and its entry SHALL be held until its turn. The host SHALL admit waiting members only up to the free slots, in the same reconciliation in which a slot frees.
 
 #### Scenario: Queue order
-- **GIVEN** two held exits whose last milestones were proven at different times
+- **GIVEN** two held entries whose last milestones were proven at different times
 - **WHEN** a slot frees
 - **THEN** the member proven earlier is released and woken first
+
+#### Scenario: Resumed member returns to the queue
+- **GIVEN** a limit of four whose slot a paused member gave to another member
+- **WHEN** the paused member is resumed while no slot is free
+- **THEN** its entry is held waiting for a slot at the end of the queue and no running turn is interrupted
 
 ### Requirement: Stop with optional halt message
 Stop SHALL bar new wakes and releases. When `halt_in_flight` is set, Stop SHALL deliver its message to every in-progress member of the plan without interrupting a running turn or moving any card, and SHALL return only the affected members.
@@ -300,3 +329,42 @@ The planner drawer and the member drawer SHALL report, read-only, woken members 
 - **WHEN** the planner opens the overview
 - **THEN** the member reads as woken and not yet moved, with the wake time
 - **AND** at 390 and 1280 CSS pixels in light and dark themes there is no horizontal drawer overflow and live updates do not take focus
+
+### Requirement: Context required for every reachable stage
+Start SHALL be refused unless every member that is not finished and not in a terminal stage has a gate context of at most 300 characters for its current stage when that stage is an agent stage, and for every agent stage it can reach by configured routes. Stages that run a script or carry no instruction SHALL be exempt. The refusal SHALL name each missing member and stage.
+
+#### Scenario: Start refused without context
+- **GIVEN** a member in an agent stage with no context for that stage
+- **WHEN** the planner starts the plan
+- **THEN** Start is refused, nobody is woken, and the finding names the member and the stage
+
+#### Scenario: Short context accepted
+- **WHEN** a gate context is one sentence of at most 300 characters
+- **THEN** it is accepted and delivered once with the release of its entry or with the wake
+
+#### Scenario: Oversized context refused
+- **WHEN** a patch authors a context above 300 characters
+- **THEN** the patch is refused with the offending gate and nothing changes
+
+#### Scenario: Exempt stage
+- **GIVEN** a reachable stage that runs a script and has no instruction
+- **WHEN** the planner starts the plan
+- **THEN** no context is required for it
+
+### Requirement: A member is woken once per plan
+A member that already received a wake SHALL NOT receive another wake in a later activation, unless the planner reopens it. Stop followed by Start SHALL re-send nothing to a member that was already woken and keeps its place.
+
+#### Scenario: Stop and start again
+- **GIVEN** a member woken in the first activation that is still working
+- **WHEN** the planner stops the plan and starts it again
+- **THEN** that member receives no second start message and keeps its slot or place in the queue
+
+#### Scenario: Reopened member
+- **WHEN** the planner reopens a finished member
+- **THEN** it is eligible for a wake like any member that was never woken
+
+#### Scenario: Restart to change the limit
+- **GIVEN** every member of a stopped plan was already woken
+- **WHEN** the planner starts it again with a new limit
+- **THEN** Start succeeds, applies the new limit and message, and wakes nobody
+- **AND** a plan with nobody to wake and nobody already woken is still refused

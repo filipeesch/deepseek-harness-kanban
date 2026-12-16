@@ -30,6 +30,7 @@ import type { OperationDeps } from './hub-operations.js';
 import { ensureLocalStageIdentity } from './stage-identity.js';
 import { ownedStageTargets } from './coordination-route.js';
 import { hasOnwardRoute, ownsStageRouting, transitionAccess } from './transitions.js';
+import { stageKind } from './stage-kind.js';
 
 export type { CoordinationDecision, CoordinationFinding, CoordinationGateView, CoordinationMilestoneView, CoordinationPlanView, CoordinationValidation, CoordinationWakeAnalysis, CoordinationWakeMember } from './coordination-types.js';
 export type { CoordinationGate, CoordinationGateInput, CoordinationPlan, CoordinationPlanPatch } from '../shared/coordination.js';
@@ -52,9 +53,13 @@ export function resolveCoordinationStage(board: Pick<Board, 'workflow' | 'localS
  * an ambiguous historical column label never proves one.
  */
 export function reachedCoordinationStage(hub: Pick<HubState, 'coordination' | 'tasks' | 'boards'>, taskId: string, stageIdentity: string): boolean {
-  if ((hub.coordination?.entries ?? []).some(fact => fact.taskId === taskId && fact.stageIdentity === stageIdentity)) return true;
   const task = hub.tasks.find(value => value.id === taskId);
-  if (task === undefined) return false;
+  // Arriving in the column while the entry is still held proves nothing: the work the
+  // milestone stands for has not been released to the card yet.
+  // A resumed card waiting for a slot already had its entry released, so it keeps its proof.
+  const withheld = task?.heldEntry !== undefined && task.heldEntry.mode !== 'resume' ? task.heldEntry.entryId : undefined;
+  if ((hub.coordination?.entries ?? []).some(fact => fact.taskId === taskId && fact.stageIdentity === stageIdentity && fact.entryId !== withheld)) return true;
+  if (task === undefined || withheld !== undefined) return false;
   const board = hub.boards.find(value => value.id === task.boardId);
   return board === undefined ? false : currentStageIdentity(board, task.columnId) === stageIdentity;
 }
@@ -73,11 +78,25 @@ export function recordCoordinationEntry(hub: HubState, board: Pick<Board, 'workf
   return fact;
 }
 
+/**
+ * A placement the plan holds proves nothing: the entry fact the placement wrote is
+ * withdrawn until the entry is released, so no dependent gate opens on a card that has
+ * not yet received the work its milestone stands for.
+ */
+export function withholdEntryFact(hub: HubState, entryId: string): void {
+  const state = hub.coordination;
+  if (state === undefined) return;
+  state.entries = state.entries.filter(fact => fact.entryId !== entryId);
+}
+
 /** Seed the provable current placement of every task that already recorded a stage entry. */
 export function seedCoordinationEntries(hub: HubState): void {
   for (const board of hub.boards) {
     for (const task of hub.tasks.filter(value => value.boardId === board.id)) {
       if (task.stageEntry === undefined) continue;
+      // An entry the plan still holds has proven nothing yet: its fact is recorded at release,
+      // so a reload must not stamp it with the load time. A resumed card's entry was released.
+      if (task.heldEntry !== undefined && task.heldEntry.mode !== 'resume' && task.heldEntry.entryId === task.stageEntry.id) continue;
       recordCoordinationEntry(hub, board, task, task.updatedAt);
     }
   }
@@ -326,11 +345,14 @@ export function patchCoordinationPlan(hub: HubState, planId: string, patch: Coor
   invariant(members.length <= COORDINATION_LIMITS.membersPerPlan, 'PLAN_LIMIT', 'A plan can hold at most ' + COORDINATION_LIMITS.membersPerPlan + ' members.');
   for (const member of members) invariant(hub.tasks.some(task => task.id === member), 'INVALID_TARGET', 'A plan member must be a card of this Hub.');
   const finished: Record<string, string> = { ...(plan.finished ?? {}) };
+  const woken: Record<string, string> = { ...(plan.woken ?? {}) };
   const reopenedMembers: string[] = [];
   for (const memberId of reopen) {
     if (finished[memberId] !== undefined) {
       delete finished[memberId];
       reopenedMembers.push(memberId);
+      // A reopened member is eligible for a wake like one that was never woken.
+      delete woken[memberId];
     }
   }
   const revision = plan.revision + 1;
@@ -342,8 +364,10 @@ export function patchCoordinationPlan(hub: HubState, planId: string, patch: Coor
     revision,
     updatedAt: at,
     ...(Object.keys(finished).length === 0 ? {} : { finished }),
+    ...(Object.keys(woken).length === 0 ? {} : { woken }),
   };
   if (Object.keys(finished).length === 0) delete next.finished;
+  if (Object.keys(woken).length === 0) delete next.woken;
   if (active && plan.lastActive !== undefined) {
     next.lastActive = {
       ...plan.lastActive,
@@ -386,14 +410,16 @@ export function startCoordinationPlan(hub: HubState, planId: string, input: Coor
   invariant(Number.isSafeInteger(input.expectedRevision), 'REVISION_CONFLICT', 'Start requires the reviewed plan revision.');
   invariant(input.expectedRevision === plan.revision, 'REVISION_CONFLICT', 'The plan changed since the reviewed revision; read it again before starting it.');
   requireCard(hub, plan.ownerTaskId);
-  const message = requiredText(input.message, 'Start message', COORDINATION_LIMITS.messageLength);
+  const message = requiredText(input.message, 'Start message', COORDINATION_LIMITS.startMessageLength);
   const maxParallel = input.maxParallel === undefined ? COORDINATION_LIMITS.defaultMaxParallel : normalizeMaxParallel(input.maxParallel);
   const at = deps.now();
   const validation = validateCoordinationPlan(hub, plan, { maxParallel, nativeBusy: input.nativeBusy, activationAt: at });
   invariant(validation.ok, 'PLAN_INVALID', 'The plan cannot start: ' + (validation.ok ? '' : validation.findings.map(finding => finding.message).join(' ')));
   const activation: CoordinationActivation = { id: deps.id(), at, message, maxParallel };
   const analysis = wakeAnalysis(hub, plan, { maxParallel, activationId: activation.id, fresh: true, nativeBusy: input.nativeBusy, activationAt: at });
-  invariant(analysis.wakeable.length > 0, 'PLAN_INVALID', 'The plan cannot start: no member can be woken.');
+  // A restart after Stop wakes nobody new when every member was already woken: that is how a
+  // planner changes the limit. Start is refused only when nobody could ever be woken.
+  invariant(analysis.wakeable.length > 0 || analysis.members.some(member => member.alreadyWoken), 'PLAN_INVALID', 'The plan cannot start: no member can be woken.');
   const wakes: CoordinationWake[] = analysis.wakeable.map(member => ({
     taskId: member.taskId,
     at,
@@ -403,7 +429,7 @@ export function startCoordinationPlan(hub: HubState, planId: string, input: Coor
   }));
   plan.state = 'active';
   plan.lastActive = freezePlan(plan, at, activation, wakes);
-  for (const wake of wakes) for (const gateId of wake.gateIdsDelivered) recordGateDelivery(plan, wake.taskId, gateId, 'wake');
+  for (const wake of wakes) { recordMemberWoken(plan, wake.taskId, at); for (const gateId of wake.gateIdsDelivered) recordGateDelivery(plan, wake.taskId, gateId, 'wake'); }
   plan.updatedAt = at;
   hub.updatedAt = at;
   return plan;
@@ -543,6 +569,41 @@ export function structuralFindings(hub: HubState, plan: CoordinationPlan): Coord
   return findings;
 }
 
+/**
+ * The agent stages a member can be woken or released into that have no gate context:
+ * its current stage and every stage reachable from it through authored routes. A
+ * stage that runs a script or carries no instruction needs none, a finished member
+ * and a member in a terminal stage are never woken, and each gate context is the
+ * planner's only per-card instruction, so a missing one would leave the card with the
+ * generic Start message alone.
+ */
+export function missingContextFindings(hub: HubState, plan: CoordinationPlan): CoordinationFinding[] {
+  const findings: CoordinationFinding[] = [];
+  for (const memberId of plan.members) {
+    if (plan.finished?.[memberId] !== undefined) continue;
+    const task = hub.tasks.find(value => value.id === memberId);
+    const board = task === undefined ? undefined : hub.boards.find(value => value.id === task.boardId);
+    if (task === undefined || board === undefined) continue;
+    if (!hasOnwardRoute(board.workflow, task.columnId)) continue;
+    // Reachability is by stage id, not by stable identity: a stage the board never
+    // identified cannot carry a gate, so it must be reported rather than skipped.
+    const reachable = reachableColumnIds(board.workflow, task.columnId);
+    for (const column of board.workflow.columns) {
+      if (!reachable.has(column.id)) continue;
+      if (stageKind(column) !== 'agent-instruction') continue;
+      const identity = currentStageIdentity(board, column.id);
+      if (identity !== undefined && plan.gates.some(gate => gate.taskId === memberId && gate.stage.stageIdentity === identity && gate.unlockContext.trim().length > 0)) continue;
+      findings.push({
+        code: 'missing-context',
+        message: 'Member ' + task.title + ' (' + memberId + ') has no gate context for the stage ' + column.name + ' (' + column.id + ').',
+        taskId: memberId,
+        columnId: column.id,
+      });
+    }
+  }
+  return findings;
+}
+
 /** The stable identity key one card-and-stage entry uses in reachability. */
 function entryKey(taskId: string, stageIdentity: string): string {
   return taskId + '\u0000' + stageIdentity;
@@ -648,7 +709,7 @@ export function validateCoordinationPlan(hub: HubState, plan: CoordinationPlan, 
       // Validation previews the next Start; the clock matches the activation clock Start will pass.
       activationAt: options.activationAt ?? new Date().toISOString(),
     });
-    if (analysis.wakeable.length === 0) {
+    if (analysis.wakeable.length === 0 && !analysis.members.some(member => member.alreadyWoken)) {
       const reasons = analysis.members.length === 0
         ? 'the plan has no members'
         : analysis.members.map(member => member.taskId + ' (' + (member.reason ?? 'not wakeable') + ')').join(', ');
@@ -657,6 +718,7 @@ export function validateCoordinationPlan(hub: HubState, plan: CoordinationPlan, 
         message: 'No member of this plan can be woken: ' + reasons + '.',
       });
     }
+    activation.push(...missingContextFindings(hub, plan));
     const findings = [...structural, ...activation];
     return findings.length === 0 ? { ok: true, members: analysis.members } : { ok: false, findings, members: analysis.members };
   }
@@ -688,28 +750,84 @@ function memberInProgress(board: Board, task: Pick<HubTask, 'columnId' | 'pendin
   return pending !== undefined && active(pending);
 }
 
-/** Whether a pending transition is only waiting in the slot queue. */
-function slotHeldWaiting(task: Pick<HubTask, 'pendingTransition'>): boolean {
-  return task.pendingTransition?.coordination?.reason === 'waiting-for-slot';
+/** Whether a card is only waiting in the slot queue: a held entry, or a request retained before the upgrade. */
+function slotHeldWaiting(task: Pick<HubTask, 'pendingTransition' | 'heldEntry'>): boolean {
+  return task.heldEntry?.hold.reason === 'waiting-for-slot' || task.pendingTransition?.coordination?.reason === 'waiting-for-slot';
+}
+
+/**
+ * Whether a waiting card could take a free slot right now. A card that is paused, held by
+ * an agent or the person, or waiting for an answer is not released by the pass, so it must
+ * not keep the head of the queue while a slot stays free; it rejoins behind whoever took the
+ * slot when it clears, exactly as a resumed card does. An unknown native fact keeps it eligible.
+ */
+function slotWaiterEligible(task: Pick<HubTask, 'id' | 'autoMode'>, nativeBusy?: (taskId: string) => boolean): boolean {
+  if (task.autoMode?.hold !== undefined || task.autoMode?.pause !== undefined) return false;
+  return nativeBusy?.(task.id) !== true;
+}
+
+/** Whether entering one stage makes a card occupy a slot: any stage with an onward route other than the initial baseline. */
+function stageOccupiesSlot(board: Board, columnId: string): boolean {
+  return columnId !== board.workflow.initialColumnId && hasOnwardRoute(board.workflow, columnId);
+}
+
+/**
+ * The queue key of one waiting card: the later of the moment its gate's last milestone
+ * was proven and the moment it started waiting. A card held on milestones started waiting
+ * before they were proven, so it keeps the earlier-proven-first order; a card that asks
+ * to enter or is resumed after its milestones were proven goes behind everyone waiting.
+ */
+function waitingProvenAt(hub: HubState, plan: CoordinationPlan, task: HubTask, fallback: string): string {
+  const held = task.heldEntry;
+  if (held === undefined) return fallback;
+  const gate = held.hold.gateId === undefined ? undefined : plan.gates.find(value => value.id === held.hold.gateId);
+  let proven = '';
+  for (const prerequisite of gate?.prerequisites ?? []) {
+    const at = milestoneProvenAt(hub, prerequisite.taskId, prerequisite.stage.stageIdentity);
+    if (at > proven) proven = at;
+  }
+  return held.since > proven ? held.since : proven;
+}
+
+/**
+ * Whether one member is not working right now: finished, paused or held by the person
+ * or an agent, waiting for the person's answer, or retained by a gate or the slot
+ * queue. Such a member gives its slot back and rejoins the queue when it resumes.
+ * An unknown native fact never frees a slot: without the predicate the member counts.
+ */
+function memberIdle(plan: CoordinationPlan, task: Pick<HubTask, 'id' | 'autoMode' | 'pendingTransition' | 'heldEntry'>, nativeBusy?: (taskId: string) => boolean): boolean {
+  if (plan.finished?.[task.id] !== undefined) return true;
+  if (task.autoMode?.hold !== undefined || task.autoMode?.pause !== undefined) return true;
+  if (task.pendingTransition?.coordination !== undefined || task.heldEntry !== undefined) return true;
+  return nativeBusy?.(task.id) === true;
+}
+
+/**
+ * The one occupancy rule: a member occupies a slot while it is working in a stage that
+ * is not its board's initial stage and has an onward route, or has an admitted
+ * transition toward one. Start, validation, the wake pass, the slot hold, and both
+ * drawers all read this function, so they cannot disagree about who is running.
+ */
+export function memberOccupiesSlot(plan: CoordinationPlan, task: HubTask, board: Board, nativeBusy?: (taskId: string) => boolean): boolean {
+  if (memberIdle(plan, task, nativeBusy)) return false;
+  return memberInProgress(board, task);
 }
 
 /** How many members of one plan occupy a slot right now, excluding the slot queue itself. */
-export function coordinationInProgress(hub: Pick<HubState, 'tasks' | 'boards'>, plan: CoordinationPlan, ignoreTaskId?: string): number {
+export function coordinationInProgress(hub: Pick<HubState, 'tasks' | 'boards'>, plan: CoordinationPlan, ignoreTaskId?: string, nativeBusy?: (taskId: string) => boolean): number {
   let count = 0;
   for (const memberId of plan.members) {
     if (memberId === ignoreTaskId) continue;
-    if (plan.finished?.[memberId] !== undefined) continue;
     const task = hub.tasks.find(value => value.id === memberId);
     const board = task === undefined ? undefined : hub.boards.find(value => value.id === task.boardId);
     if (task === undefined || board === undefined) continue;
-    if (slotHeldWaiting(task)) continue;
-    if (memberInProgress(board, task)) count += 1;
+    if (memberOccupiesSlot(plan, task, board, nativeBusy)) count += 1;
   }
   return count;
 }
 
 /** The woken initial-stage members of one activation that still reserve a slot. */
-export function coordinationReservedSet(hub: Pick<HubState, 'tasks' | 'boards'>, plan: CoordinationPlan, activationId?: string, ignoreTaskId?: string): Set<string> {
+export function coordinationReservedSet(hub: Pick<HubState, 'tasks' | 'boards'>, plan: CoordinationPlan, activationId?: string, ignoreTaskId?: string, nativeBusy?: (taskId: string) => boolean): Set<string> {
   const reserved = new Set<string>();
   const activation = plan.lastActive?.activation;
   if (activation === undefined || (activationId !== undefined && activation.id !== activationId)) return reserved;
@@ -719,22 +837,25 @@ export function coordinationReservedSet(hub: Pick<HubState, 'tasks' | 'boards'>,
     const board = task === undefined ? undefined : hub.boards.find(value => value.id === task.boardId);
     if (task === undefined || board === undefined) continue;
     if (task.columnId !== board.workflow.initialColumnId) continue;
+    // A woken member that is paused, waiting for the person, or retained by a gate or
+    // the queue gives its reservation back; it contends again when it can move.
+    if (memberIdle(plan, task, nativeBusy)) continue;
     // Evaluating one member's own exit ignores its pending transition: it still holds
-    // whatever reservation the wake gave it until the exit actually places.
+    // the reservation the wake gave it until the exit actually places.
     if (wake.taskId === ignoreTaskId) {
       reserved.add(task.id);
       continue;
     }
-    if (memberInProgress(board, task) && !slotHeldWaiting(task)) continue;
+    if (memberInProgress(board, task)) continue;
     reserved.add(task.id);
   }
   return reserved;
 }
 
 /** The plan's slots in use out of its effective limit. */
-export function coordinationPlanSlots(hub: Pick<HubState, 'tasks' | 'boards'>, plan: CoordinationPlan): CoordinationSlots {
-  const used = coordinationInProgress(hub, plan);
-  const reserved = coordinationReservedSet(hub, plan, plan.lastActive?.activation?.id).size;
+export function coordinationPlanSlots(hub: Pick<HubState, 'tasks' | 'boards'>, plan: CoordinationPlan, nativeBusy?: (taskId: string) => boolean): CoordinationSlots {
+  const used = coordinationInProgress(hub, plan, undefined, nativeBusy);
+  const reserved = coordinationReservedSet(hub, plan, plan.lastActive?.activation?.id, undefined, nativeBusy).size;
   return { used: used + reserved, limit: effectiveMaxParallel(plan), ...(reserved === 0 ? {} : { reserved }) };
 }
 
@@ -768,6 +889,12 @@ export function deliveredGatesForMember(hub: Pick<HubState, 'coordination'>, pla
     for (const gateId of wake.gateIdsDelivered) if (!delivered.has(gateId)) delivered.set(gateId, 'wake');
   }
   return delivered;
+}
+
+/** Record that one member was woken by this plan; the first wake keeps its time. */
+function recordMemberWoken(plan: CoordinationPlan, taskId: string, at: string): void {
+  if (plan.woken?.[taskId] !== undefined) return;
+  plan.woken = { ...(plan.woken ?? {}), [taskId]: at };
 }
 
 /** Record one gate's first delivery in the plan ledger; a repeated record changes nothing. */
@@ -821,9 +948,11 @@ export function wakeAnalysis(hub: HubState, plan: CoordinationPlan, options: Wak
   const activation = plan.lastActive?.activation;
   const currentActivation = !options.fresh && activation !== undefined && (options.activationId === undefined || options.activationId === activation.id);
   const existingWakes = currentActivation ? plan.lastActive?.wakes ?? [] : [];
-  const alreadyWokenSet = new Set(existingWakes.map(wake => wake.taskId));
-  const reservedSet = currentActivation ? coordinationReservedSet(hub, plan, activation!.id, options.ignoreTaskId) : new Set<string>();
-  const inProgress = coordinationInProgress(hub, plan, options.ignoreTaskId);
+  // A member woken in an earlier activation of this plan keeps its place: Stop followed by
+  // Start sends it nothing, unless the planner reopened it (which clears the ledger entry).
+  const alreadyWokenSet = new Set([...existingWakes.map(wake => wake.taskId), ...Object.keys(plan.woken ?? {})]);
+  const reservedSet = currentActivation ? coordinationReservedSet(hub, plan, activation!.id, options.ignoreTaskId, options.nativeBusy) : new Set<string>();
+  const inProgress = coordinationInProgress(hub, plan, options.ignoreTaskId, options.nativeBusy);
   const activationAt = options.activationAt ?? activation?.at ?? plan.updatedAt;
   const activationId = options.activationId ?? activation?.id;
 
@@ -861,6 +990,9 @@ export function wakeAnalysis(hub: HubState, plan: CoordinationPlan, options: Wak
     const column = workflow.columns.find(value => value.id === task.columnId);
     state.initial = task.columnId === workflow.initialColumnId;
     if (plan.finished?.[memberId] !== undefined) { state.reason = 'finished'; continue; }
+    // A card whose entry the plan holds already has its instruction owed: it is waiting
+    // for its turn, not free to be woken with the generic message.
+    if (task.heldEntry !== undefined) { state.reason = slotHeldWaiting(task) ? 'no-slot' : 'gate-pending'; continue; }
     if (options.nativeBusy?.(memberId) === true) { state.reason = 'pending-user'; continue; }
     if (task.operation !== null && task.operation !== undefined) { state.reason = 'busy'; continue; }
     if (task.pendingTransition !== undefined) { state.reason = 'busy'; continue; }
@@ -874,7 +1006,18 @@ export function wakeAnalysis(hub: HubState, plan: CoordinationPlan, options: Wak
       continue;
     }
     state.inProgress = memberInProgress(board, { columnId: task.columnId });
+    // The stage the card is woken in carries the planner's context for it: the gate that
+    // guards that very stage. It is delivered with the wake, once, so the card knows what
+    // to do there without waiting for an entry that already happened.
+    const currentIdentity = currentStageIdentity(board, task.columnId);
+    // A planned creation whose first execution the plan retains has an entry into this very stage
+    // still to come: that release delivers the context, so the wake must not take it first.
+    const entryStillOwed = task.deferredFirstStart !== undefined && task.deferredFirstStart.columnId === task.columnId
+      && (task.deferredFirstStart.status === 'held' || task.deferredFirstStart.status === 'released');
+    const currentStageGates = currentIdentity === undefined || entryStillOwed ? [] : plan.gates.filter(gate => gate.taskId === memberId && gate.stage.stageIdentity === currentIdentity);
     if (!state.initial) {
+      const delivered = deliveredGatesForMember(hub, plan, memberId);
+      state.gateIds = currentStageGates.filter(gate => !delivered.has(gate.id) && gate.unlockContext.trim().length > 0).map(gate => gate.id);
       if (state.alreadyWoken) continue;
       state.wakeable = true;
       continue;
@@ -892,7 +1035,10 @@ export function wakeAnalysis(hub: HubState, plan: CoordinationPlan, options: Wak
     }
     if (gatePending) { state.reason = 'gate-pending'; continue; }
     const alreadyDelivered = deliveredGatesForMember(hub, plan, memberId);
-    state.gateIds = reachableGates.filter(gate => !alreadyDelivered.has(gate.id)).map(gate => gate.id);
+    // A card still in its first stage is woken there and never "enters" it, so the planner's
+    // context for that stage travels with the wake, followed by the context of what it can reach.
+    const wakeGates = [...currentStageGates.filter(gate => gate.unlockContext.trim().length > 0), ...reachableGates];
+    state.gateIds = [...new Set(wakeGates.map(gate => gate.id))].filter(gateId => !alreadyDelivered.has(gateId));
     state.provenAt = memberProvenAt(hub, plan, memberId, gates, activationAt, reachable);
     if (state.alreadyWoken) continue;
     initialCandidates.set(memberId, state);
@@ -911,10 +1057,9 @@ export function wakeAnalysis(hub: HubState, plan: CoordinationPlan, options: Wak
     const task = hub.tasks.find(value => value.id === memberId);
     const board = task === undefined ? undefined : hub.boards.find(value => value.id === task.boardId);
     if (task === undefined || board === undefined) continue;
-    if (task.columnId !== board.workflow.initialColumnId) continue;
-    if (!slotHeldWaiting(task)) continue;
+    if (!slotHeldWaiting(task) || !slotWaiterEligible(task, options.nativeBusy)) continue;
     const reachable = directReachableIdentities(board, task.columnId);
-    const provenAt = memberProvenAt(hub, plan, memberId, gates, activationAt, reachable);
+    const provenAt = waitingProvenAt(hub, plan, task, memberProvenAt(hub, plan, memberId, gates, activationAt, reachable));
     contenders.push({ state: { taskId: memberId, memberOrder, gateIds: [], wakeable: false, alreadyWoken: false, inProgress: false, initial: true, reason: 'no-slot' }, kind: 'exit', provenAt, memberOrder });
   }
   contenders.sort((left, right) => {
@@ -983,7 +1128,7 @@ export function recordCoordinationWakes(hub: HubState, planId: string, options: 
     ...plan.lastActive!,
     wakes: [...(plan.lastActive!.wakes ?? []), ...added],
   };
-  for (const wake of added) for (const gateId of wake.gateIdsDelivered) recordGateDelivery(plan, wake.taskId, gateId, 'wake');
+  for (const wake of added) { recordMemberWoken(plan, wake.taskId, at); for (const gateId of wake.gateIdsDelivered) recordGateDelivery(plan, wake.taskId, gateId, 'wake'); }
   plan.updatedAt = at;
   hub.updatedAt = at;
   return added;
@@ -1010,6 +1155,8 @@ export function dropCoordinationWake(hub: HubState, planId: string, activationId
   const dropped = wakes.find(value => value.taskId === taskId);
   if (dropped === undefined) return false;
   plan.lastActive = { ...plan.lastActive, wakes: wakes.filter(value => value.taskId !== taskId) };
+  // A wake that never reached a finished member must not keep it marked as woken.
+  if (plan.woken !== undefined) { delete plan.woken[taskId]; if (Object.keys(plan.woken).length === 0) delete plan.woken; }
   // A wake that never reached a finished member must not keep its paragraph marked delivered.
   const memberLedger = plan.delivered?.[taskId];
   if (memberLedger !== undefined) {
@@ -1045,6 +1192,19 @@ export function dropCoordinationHalt(hub: HubState, planId: string, stopId: stri
   return true;
 }
 
+/** Every stage id a card can still reach from one stage, itself included, through its authored routes. */
+function reachableColumnIds(workflow: Board['workflow'], fromColumnId: string): Set<string> {
+  const seen = new Set<string>();
+  const queue = [fromColumnId];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    if (seen.has(current)) continue;
+    seen.add(current);
+    for (const next of ownedStageTargets(workflow, current)) if (!seen.has(next)) queue.push(next);
+  }
+  return seen;
+}
+
 /** Every stable stage identity a card can still reach from one stage through its authored routes. */
 export function reachableStageIdentities(board: Pick<Board, 'workflow' | 'localStageIdentities'>, fromColumnId: string): Set<string> {
   const identities = new Set<string>();
@@ -1061,20 +1221,23 @@ export function reachableStageIdentities(board: Pick<Board, 'workflow' | 'localS
   return identities;
 }
 
-/** The slot hold one active plan imposes on one initial-stage exit, if any. */
-function slotHoldForPlan(hub: HubState, plan: CoordinationPlan, board: Board, task: HubTask, columnId: string): CoordinationHold | undefined {
+/**
+ * The slot hold one active plan imposes on one entry, if any. It applies to the entry
+ * into any stage that makes the card occupy a slot, whatever stage the card leaves.
+ */
+function slotHoldForPlan(hub: HubState, plan: CoordinationPlan, board: Board, task: HubTask, columnId: string, nativeBusy?: (taskId: string) => boolean): CoordinationHold | undefined {
   const activation = plan.lastActive?.activation;
   if (activation === undefined) return undefined;
   // A woken member consumes its own reservation when it moves; only other slots count.
-  const reserved = coordinationReservedSet(hub, plan, activation.id, task.id);
+  const reserved = coordinationReservedSet(hub, plan, activation.id, task.id, nativeBusy);
   if (reserved.has(task.id)) return undefined;
   const holdForSlot = (): CoordinationHold => ({
     planId: plan.id, planRevision: effectiveCoordinationRules(plan)?.revision ?? plan.revision,
     planState: 'active', missing: [], reason: 'waiting-for-slot', at: new Date().toISOString(),
   });
-  const free = Math.max(0, activation.maxParallel - coordinationInProgress(hub, plan, task.id) - reserved.size);
+  const free = Math.max(0, activation.maxParallel - coordinationInProgress(hub, plan, task.id, nativeBusy) - reserved.size);
   if (free <= 0) return holdForSlot();
-  const analysis = wakeAnalysis(hub, plan, { maxParallel: activation.maxParallel, activationId: activation.id, ignoreTaskId: task.id });
+  const analysis = wakeAnalysis(hub, plan, { maxParallel: activation.maxParallel, activationId: activation.id, ignoreTaskId: task.id, ...(nativeBusy === undefined ? {} : { nativeBusy }) });
   const contenders: Array<{ taskId: string; provenAt: string; memberOrder: number }> = [];
   for (const member of analysis.members) {
     if (member.taskId === task.id || member.alreadyWoken) continue;
@@ -1088,11 +1251,11 @@ function slotHoldForPlan(hub: HubState, plan: CoordinationPlan, board: Board, ta
     const other = hub.tasks.find(value => value.id === memberId);
     const otherBoard = other === undefined ? undefined : hub.boards.find(value => value.id === other.boardId);
     if (other === undefined || otherBoard === undefined) continue;
-    if (other.columnId !== otherBoard.workflow.initialColumnId || !slotHeldWaiting(other)) continue;
+    if (!slotHeldWaiting(other) || !slotWaiterEligible(other, nativeBusy)) continue;
     const reachable = directReachableIdentities(otherBoard, other.columnId);
     contenders.push({
       taskId: memberId,
-      provenAt: memberProvenAt(hub, plan, memberId, plan.gates, activation.at, reachable),
+      provenAt: waitingProvenAt(hub, plan, other, memberProvenAt(hub, plan, memberId, plan.gates, activation.at, reachable)),
       memberOrder,
     });
   }
@@ -1113,10 +1276,32 @@ function slotHoldForPlan(hub: HubState, plan: CoordinationPlan, board: Board, ta
 }
 
 /**
+ * A resumed card returns to the work it gave its slot up for. When its active plan has no
+ * free slot for it now, the card goes to the end of the queue: its current entry is held
+ * waiting for a slot and nothing running is interrupted. Returns the marker to write, or
+ * undefined when the card may continue at once.
+ */
+export function resumeHold(hub: HubState, taskId: string, at: string, nativeBusy?: (taskId: string) => boolean): { plan: CoordinationPlan; hold: CoordinationHold } | undefined {
+  const task = hub.tasks.find(value => value.id === taskId);
+  const board = task === undefined ? undefined : hub.boards.find(value => value.id === task.boardId);
+  if (task === undefined || board === undefined || task.stageEntry === undefined) return undefined;
+  if (task.heldEntry !== undefined || task.pendingTransition !== undefined) return undefined;
+  if (!stageOccupiesSlot(board, task.columnId)) return undefined;
+  for (const plan of hub.coordination?.plans ?? []) {
+    const activation = plan.lastActive?.activation;
+    if (plan.state !== 'active' || activation === undefined || !plan.members.includes(taskId) || plan.finished?.[taskId] !== undefined) continue;
+    const others = coordinationInProgress(hub, plan, taskId, nativeBusy) + coordinationReservedSet(hub, plan, activation.id, taskId, nativeBusy).size;
+    if (others < activation.maxParallel) continue;
+    return { plan, hold: { planId: plan.id, planRevision: effectiveCoordinationRules(plan)?.revision ?? plan.revision, planState: 'active', missing: [], reason: 'waiting-for-slot', at } };
+  }
+  return undefined;
+}
+
+/**
  * The decision one authorized entry faces before placement: no gate, a retained
  * request, or a release carrying the frozen paragraph of the governing revision.
  */
-export function evaluateCoordinationEntry(hub: HubState, board: Board, taskId: string, columnId: string): CoordinationDecision {
+export function evaluateCoordinationEntry(hub: HubState, board: Board, taskId: string, columnId: string, options: { readonly nativeBusy?: (taskId: string) => boolean; /** The card is already placed in the destination and its entry is held: evaluate its release. */ readonly placed?: boolean } = {}): CoordinationDecision {
   const task = hub.tasks.find(value => value.id === taskId);
   const governing = governingCoordinationGate(hub, board, taskId, columnId);
   let gateIssues: CoordinationFinding[] = [];
@@ -1136,8 +1321,10 @@ export function evaluateCoordinationEntry(hub: HubState, board: Board, taskId: s
       return { kind: 'hold', hold, gate, planId: plan.id, planRevision: revision, issues: gateIssues };
     }
   }
-  const fromInitial = task !== undefined && task.columnId === board.workflow.initialColumnId && columnId !== board.workflow.initialColumnId;
-  if (fromInitial && task !== undefined) {
+  // The limit applies to the entry into any stage that makes the card occupy a slot, so
+  // a card that moves between later stages is queued like one that leaves the first.
+  const occupying = task !== undefined && (task.columnId !== columnId || options.placed === true) && stageOccupiesSlot(board, columnId);
+  if (occupying && task !== undefined) {
     const candidates = [...(hub.coordination?.plans ?? [])]
       .filter(plan => plan.state === 'active' && plan.lastActive?.activation !== undefined && plan.members.includes(taskId))
       .sort((left, right) => left.id.localeCompare(right.id));
@@ -1150,7 +1337,7 @@ export function evaluateCoordinationEntry(hub: HubState, board: Board, taskId: s
     }
     for (const plan of candidates) {
       const gate = governing !== undefined && governing.plan.id === plan.id ? governing.gate : undefined;
-      const slotHold = slotHoldForPlan(hub, plan, board, task, columnId);
+      const slotHold = slotHoldForPlan(hub, plan, board, task, columnId, options.nativeBusy);
       if (slotHold !== undefined) {
         const hold: CoordinationHold = gate === undefined ? slotHold : { ...slotHold, gateId: gate.id };
         return {
@@ -1300,6 +1487,7 @@ export function coordinationPlanView(hub: HubState, plan: CoordinationPlan): Coo
 export function heldRequestAt(hub: HubState, gate: CoordinationGate): boolean {
   const task = hub.tasks.find(value => value.id === gate.taskId);
   if (task === undefined) return false;
+  if (task.heldEntry !== undefined) return task.heldEntry.hold.gateId === gate.id;
   if (task.pendingTransition?.coordination !== undefined) return task.pendingTransition.coordination.gateId === gate.id;
   if (task.scripted?.hold?.code === 'coordination-gate' && task.scripted.hold.coordination !== undefined) return task.scripted.hold.coordination.gateId === gate.id;
   if (task.deferredFirstStart?.status === 'held') return task.stageEntry?.stageIdentity === gate.stage.stageIdentity;

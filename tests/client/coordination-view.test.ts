@@ -323,6 +323,41 @@ describe('the entry gates of one card', () => {
   });
 });
 
+describe('the marker of a held entry in its destination', () => {
+  function placedTask(overrides: Partial<Task> = {}): Task {
+    return {
+      id: 'coord-b', title: 'Implement saved filters', columnId: 'propose',
+      heldEntry: { entryId: 'entry', columnId: 'propose', mode: 'move', since: '2026-11-20T09:00:00.000Z', hold: { planId: 'plan', gateId: 'gate-b', planRevision: 3, planState: 'active', missing: [{ prerequisiteId: 'p', taskId: 'coord-a', stageIdentity: 'propose-key' }], at: '2026-11-20T09:00:00.000Z' } },
+      ...overrides,
+    } as Task;
+  }
+  const held = gate({ gateId: 'gate-b', destinationStageId: 'propose', destinationStageName: 'Propose', held: true, milestones: [{ taskId: 'coord-a', title: 'Define filter contract', stageName: 'Ship', reached: false } as never] });
+  const gates = { 'coord-b': [held] } as never;
+
+  it('names the stage the card sits in and the milestone it waits for, without the retained-at-source wording', () => {
+    const label = coordinationHoldLabel({ task: placedTask(), coordination: { plans: [], gatesByTask: gates, releasesByTask: {} } });
+    expect(label).toBe('Held for Propose · Waiting for Define filter contract to enter Ship.');
+  });
+
+  it('reads a slot hold as waiting for a free slot, never as a milestone', () => {
+    const task = placedTask({ heldEntry: { ...placedTask().heldEntry!, hold: { ...placedTask().heldEntry!.hold, reason: 'waiting-for-slot', missing: [] } } });
+    expect(coordinationHoldLabel({ task, coordination: { plans: [], gatesByTask: gates, releasesByTask: {} } })).toBe('Held for Propose · Waiting for a free slot.');
+  });
+
+  it('shows no marker for a card whose entry was released, so a working card never reads as held', () => {
+    const released = placedTask(); delete (released as { heldEntry?: unknown }).heldEntry;
+    expect(coordinationHoldLabel({ task: released, coordination: { plans: [], gatesByTask: gates, releasesByTask: {} } })).toBeUndefined();
+    expect(coordinationHoldMarkers({ plans: [], gatesByTask: gates, releasesByTask: {} }, [released, placedTask({ id: 'coord-c' })], COLUMNS)).toEqual({
+      'coord-c': expect.stringContaining('Held for'),
+    });
+  });
+
+  it('keeps naming the stage when no gate view is loaded yet, using the board columns', () => {
+    const task = placedTask({ heldEntry: { ...placedTask().heldEntry!, hold: { ...placedTask().heldEntry!.hold, gateId: undefined } } });
+    expect(coordinationHoldLabel({ task, coordination: undefined, columns: COLUMNS })).toBe('Held for Propose · Waiting for its entry gate.');
+  });
+});
+
 describe('release outcome labels', () => {
   it('keeps the four outcomes distinct', () => {
     expect(releaseOutcomeLabel('pending')).toBe('Delivery pending');

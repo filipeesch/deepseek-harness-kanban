@@ -56,6 +56,8 @@ export function placeTaskIn(board: TaskPlacementBoard, task: HubTask, columnId: 
   // A recorded transition is an edge of one stage, so it stops applying the
   // moment the task leaves that stage. A same-stage reorder keeps it.
   if (sourceColumnId !== columnId && task.recordedTransition !== undefined) delete task.recordedTransition;
+  // A plan holds one entry; leaving that stage by any route retires the hold.
+  if (sourceColumnId !== columnId && task.heldEntry !== undefined) delete task.heldEntry;
   if (sourceColumnId !== columnId) {
     const superseded = task.scripted;
     if (superseded && !superseded.result && !['stopped', 'failed'].includes(superseded.phase)) {
