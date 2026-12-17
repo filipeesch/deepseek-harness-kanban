@@ -8,7 +8,7 @@ import { mergeSnapshotFrame, type MergedHostSnapshot } from './client/snapshot-m
 import { ConversationReadState } from './client/conversation-read-state.js';
 import type { KeyValueStorage } from './client/key-value-storage.js';
 import type { KanbanRemote } from './remote.js';
-import type { ClientApi, Command, HostSnapshot, KanbanSnapshot, Outcome, Problem, QuestionDraftContent, QuestionFeedFrame, QuestionPageVersion, QuestionRound, SharingCommand, SnapshotRequest, WorkflowExportRequest, WorkflowImportReadRequest } from './shared/types.js';
+import type { ClientApi, Command, HostSnapshot, KanbanSnapshot, Outcome, Problem, QuestionDraftContent, QuestionFeedFrame, QuestionPageVersion, QuestionRound, SharingCommand, SnapshotRequest, TransferPrepareRequest, WorkflowImportReadRequest } from './shared/types.js';
 import type { RevisionReason } from './shared/question-revision.js';
 import type { QuestionAnswerContent } from './remote.js';
 import { QuestionRoundCache, type QuestionRoundView } from './client/question-round-cache.js';
@@ -93,8 +93,10 @@ export class ClientBridge {
       mcpServers: async () => unwrap(await remote.kanban.mcpServers({})),
       // A host that predates the transfer surface exposes neither read, and the
       // Boards section then offers no transfer action instead of failing.
-      ...(remote.kanban.exportWorkflows === undefined ? {} : { exportWorkflows: async (request: WorkflowExportRequest) => unwrap(await remote.kanban.exportWorkflows!(request)) }),
-      ...(remote.kanban.readWorkflowImport === undefined ? {} : { readWorkflowImport: async (request: WorkflowImportReadRequest) => unwrap(await remote.kanban.readWorkflowImport!(request)) }),
+      ...(remote.kanban.prepareTransfer === undefined ? {} : { prepareTransfer: async (request: TransferPrepareRequest) => unwrap(await remote.kanban.prepareTransfer!(request)) }),
+      ...(remote.kanban.readTransfer === undefined ? {} : { readTransfer: async (request: WorkflowImportReadRequest) => unwrap(await remote.kanban.readTransfer!(request)) }),
+      ...(remote.kanban.discardTransfer === undefined ? {} : { discardTransfer: async (request: { uploadId: string }) => { unwrap(await remote.kanban.discardTransfer!(request)); } }),
+      ...(remote.kanban.transferProgress === undefined ? {} : { transferProgress: async (request: { id: string }) => unwrap(await remote.kanban.transferProgress!(request)) }),
       ...(remote.kanban.readTaskAttachment === undefined ? {} : { readTaskAttachment: async (request: { hubId?: string; taskId: string; attachmentId: string }) => unwrap(await remote.kanban.readTaskAttachment(request)) }),
       ...(remote.kanban.saveQuestionAttachment === undefined ? {} : { saveQuestionAttachment: async (request: { sessionId: string; name: string; data: string }) => unwrap(await remote.kanban.saveQuestionAttachment(request)) }),
       ...(remote.kanban.readQuestionAttachment === undefined ? {} : { readQuestionAttachment: async (request: { sessionId: string; id: string }) => unwrap(await remote.kanban.readQuestionAttachment(request)) }),

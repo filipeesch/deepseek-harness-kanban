@@ -54,37 +54,24 @@ async function next(iterator: AsyncGenerator<HostSnapshot>): Promise<HostSnapsho
   return result.value;
 }
 
-describe('workflow import wire contract', () => {
-  it('returns an import result that survives the real command codec', async () => {
+describe('hub transfer wire contract', () => {
+  it('reports the transfer as unavailable when the host composed no transfer service', async () => {
     const f = await fixture();
     const hubId = f.hubs.defaultHubId();
-    const board = f.hubs.requireHub(hubId).boards[0]!;
-    const workflow = ['name: Delivery', 'columns:', '  - id: todo', '    label: To do', '  - id: done', '    label: Done', ''].join(String.fromCharCode(10));
-    // A document that creates one board, so the command writes and reports.
-    const { encodeTransferDocument } = await import('../../src/host/workflow-transfer/archive.js');
-    const archive = encodeTransferDocument({
-      format: 'dsh-kanban-workflows', version: 1, origin: { hubName: 'Other Hub' },
-      boards: [{ name: 'Imported board', workflowYaml: workflow, presetMode: null, projectKeys: null, stageIdentities: null }],
-    }).toString('base64');
-    const outcome = await f.controller.command({ type: 'hub.workflows.import', hubId, archive, decisions: [] });
-    expect(outcome.ok).toBe(true);
-    if (!outcome.ok) return;
-    // The codec the transport actually applies must accept the response exactly as
-    // it was produced, including the import outcome the surface reads.
-    const parsed = SnapshotSchema.safeParse(outcome.value);
-    expect(parsed.success).toBe(true);
-    expect(outcome.value.workflowImport).toEqual({ hubId, outcomes: [{ name: 'Imported board', status: 'created', boardId: expect.any(String) }] });
-    expect(f.hubs.requireHub(hubId).boards.some(value => value.name === 'Imported board')).toBe(true);
-    expect(board).toBeDefined();
+    const outcome = await f.controller.command({ type: 'hub.transfer.import', hubId, uploadId: 'u-1', decisions: [], projects: [] });
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.error.code).toBe('TRANSFER_UNAVAILABLE');
   });
 
-  it('rejects a command the schema does not declare', async () => {
+  it('rejects a command the schema does not declare and accepts the declared one', async () => {
     const f = await fixture();
     const { CommandSchema } = await import('../../src/remote.js');
-    expect(CommandSchema.safeParse({ type: 'hub.workflows.import', hubId: 'hub', archive: '', decisions: [] }).success).toBe(false);
-    expect(CommandSchema.safeParse({ type: 'hub.workflows.import', hubId: 'hub', archive: 'AAEC', decisions: [{ name: 'x', settlement: 'rename' }] }).success).toBe(false);
-    expect(CommandSchema.safeParse({ type: 'hub.workflows.import', hubId: 'hub', archive: 'AAEC', decisions: [] }).success).toBe(true);
+    expect(CommandSchema.safeParse({ type: 'hub.workflows.import', hubId: 'hub', archive: 'AAEC', decisions: [] }).success).toBe(false);
+    expect(CommandSchema.safeParse({ type: 'hub.transfer.import', hubId: 'hub', uploadId: '', decisions: [], projects: [] }).success).toBe(false);
+    expect(CommandSchema.safeParse({ type: 'hub.transfer.import', hubId: 'hub', uploadId: 'u', decisions: [{ name: 'x', settlement: 'rename' }], projects: [] }).success).toBe(false);
+    expect(CommandSchema.safeParse({ type: 'hub.transfer.import', hubId: 'hub', uploadId: 'u', decisions: [], projects: [{ key: 'a', action: 'adopt' }] }).success).toBe(false);
+    expect(CommandSchema.safeParse({ type: 'hub.transfer.import', hubId: 'hub', uploadId: 'u', decisions: [{ name: 'x', settlement: 'copy', copyName: 'y' }], projects: [{ key: 'a', action: 'adopt', path: '/tmp/a' }, { key: 'b', action: 'ignore' }] }).success).toBe(true);
     void f;
   });
 });
-

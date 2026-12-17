@@ -2,12 +2,12 @@ import { monitorEventLoopDelay } from 'node:perf_hooks';
 
 /**
  * The plugin work kinds measured against the main-thread budget. `question-apply`,
- * `transcript-project`, and `digest-project` time one synchronous computation; `snapshot`, `process-sweep`,
+ * `transcript-project`, `digest-project`, `transfer-export`, and `transfer-import` time one synchronous computation (for a transfer, one bounded slice of a session log); `snapshot`, `process-sweep`,
  * and `facts-read` are wall-clock durations of whole operations that await other work
  * (storage, child processes, host services), so their breaches include waiting time and
  * are not proof of main-thread blockage. Event-loop delay catches blocking.
  */
-export const WORK_KINDS = ['question-apply', 'transcript-project', 'digest-project', 'snapshot', 'process-sweep', 'facts-read'] as const;
+export const WORK_KINDS = ['question-apply', 'transcript-project', 'digest-project', 'transfer-export', 'transfer-import', 'snapshot', 'process-sweep', 'facts-read'] as const;
 export type WorkKind = (typeof WORK_KINDS)[number];
 
 export const DEFAULT_WORK_BUDGET_MS = 50;

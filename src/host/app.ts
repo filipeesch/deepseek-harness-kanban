@@ -105,9 +105,10 @@ import { recordHeldMessageDiscard, recordScriptedHandoff } from '../domain/task-
 import { testStageScript, type ScriptTestInput, type ScriptTestResult } from './script-test.js';
 import { ConversationObservationIndex, createObservedFactsSource } from './conversation-observation.js';
 import { classifySessionFailure } from '../domain/session-observation.js';
-import { exportBoards } from './workflow-transfer/export.js';
-import { analyzeTransfer, boardOfWorkflow, importedScope, settlePlan } from './workflow-transfer/import.js';
-import type { WorkflowExportRequest, WorkflowExportResult, WorkflowImportDecision, WorkflowImportPlan, WorkflowImportReadRequest, WorkflowImportResult } from '../shared/types.js';
+import type { Readable } from 'node:stream';
+import type { TransferService } from './workflow-transfer/service.js';
+import type { TransferExportQuery, TransferUploadResult } from '../shared/transfer-routes.js';
+import type { TransferPrepareRequest, TransferPrepareResult, TransferProgress, TransferProjectDecision, WorkflowImportDecision, WorkflowImportPlan, WorkflowImportReadRequest, WorkflowImportResult } from '../shared/types.js';
 
 async function pathExists(value:string):Promise<boolean>{try{await lstat(value);return true;}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return false;throw error;}}
 function isEvent(value:unknown):value is {type:string;seq:number;data:unknown}{return Boolean(value&&typeof value==='object'&&'type'in value&&typeof value.type==='string'&&'seq'in value&&typeof value.seq==='number'&&Number.isSafeInteger(value.seq)&&'data'in value);}
@@ -424,47 +425,80 @@ export class KanbanApp {
  }
 
  /**
-  * Read one export of the chosen boards. Nothing is written, so an export never
-  * advances a revision and never publishes a board.
+  * Register one project from a folder chosen during an import.
+  *
+  * It goes through the same canonicalization and Git detection as the project dialog,
+  * and binds the native workspace afterwards so the project's first conversation finds it.
   */
- exportWorkflows(request:WorkflowExportRequest):WorkflowExportResult{
-  return exportBoards(this.hubs, {hubId:this.hubs.resolveHubId(request.hubId), boardIds:request.boardIds});
+ async registerImportedProject(hubId:string,input:ProjectInput):Promise<Project>{
+  const store=this.hubStore(hubId);
+  return store.saveProject(await this.project(input));
+ }
+ /** Bind the native workspace of one project; a host without workspaces has nothing to bind. */
+ async ensureImportedProjectWorkspace(hubId:string,projectId:string):Promise<void>{
+  if(this.workspaceCoordinator===undefined)return;
+  const project=this.hubs.requireHub(hubId).projects.find(value=>value.id===projectId);
+  if(project!==undefined)await this.workspaceCoordinator.ensureProject(hubId,project);
  }
  /**
-  * Read what one document would do to a Hub. Nothing is written, so a person can
-  * read the plan and settle its conflicts before applying anything.
+  * Create the checkout of an imported task on a branch the import restored.
+  *
+  * The path is derived the same way a new task's is, from the destination's worktree base
+  * path, and the coordinator owns the creation, so its safety checks, journal, and
+  * workspace registration apply unchanged.
   */
- readWorkflowImport(request:WorkflowImportReadRequest):WorkflowImportPlan{
-  return analyzeTransfer(this.hubs, {hubId:this.hubs.resolveHubId(request.hubId), archive:request.archive});
+ async createImportedWorktree(taskId:string,input:{branch:string;path?:string}):Promise<{path:string}>{
+  const located=this.locatedView(taskId);
+  const project=requireGitProject(located.project);
+  const target=input.path??defaultWorktreeDestination({gitRootPath:project.gitRootPath,basePath:this.hubs.settingsView().worktreeBasePath,branchName:input.branch});
+  invariant(target!=='','INVALID_WORKTREE_PATH','The branch name cannot be converted into a usable worktree path.');
+  await this.serial(()=>this.worktrees.request(taskId,{kind:'create',mode:'existing',path:target,branchName:input.branch}));
+  const settled=this.locatedTask(taskId).task;
+  if(settled.worktree?.status!=='ready')throw settled.operation?.error??new KanbanError('WORKTREE_NOT_READY','The worktree creation did not complete.');
+  return {path:settled.worktree.path};
  }
+ private transferService?:TransferService;
  /**
-  * Apply one settled import through the board writer. Each entry lands on its own,
-  * so the result is the only statement of which boards were written.
+  * Attach the transfer service after composition. The service needs this application's
+  * project, workspace, and worktree operations, so it is built after the application
+  * and attached here, the way the schedule runtime is.
   */
- async importWorkflows(request:{hubId:string;archive:string;decisions:readonly WorkflowImportDecision[]}):Promise<WorkflowImportResult>{
-  const hubId=this.hubs.resolveHubId(request.hubId);
-  const settled=settlePlan(this.hubs, {hubId, archive:request.archive, decisions:request.decisions});
-  const entries=settled.entries.map(entry=>{
-   const board=boardOfWorkflow(entry, settled.boards);
-   return {
-    name:entry.name,
-    destination:entry.destination,
-    targetBoardId:entry.targetBoardId,
-    copyName:entry.copyName,
-    workflowYaml:board.workflowYaml,
-    presetMode:board.presetMode,
-    projectScope:importedScope(board),
-    stageIdentities:board.stageIdentities,
-   };
-  });
-  const result=await this.boards.importBoards({hubId, entries});
+ attachTransfer(service:TransferService):()=>void{
+  this.transferService=service;
+  return ()=>{if(this.transferService===service)this.transferService=undefined;};
+ }
+ private requireTransfer():TransferService{
+  invariant(this.transferService!==undefined,'TRANSFER_UNAVAILABLE','Hub transfer is unavailable in this host.');
+  return this.transferService;
+ }
+ /** Validate an export selection and report what it would do. Nothing is written. */
+ prepareTransfer(request:TransferPrepareRequest):Promise<TransferPrepareResult>{
+  return this.requireTransfer().prepare({...request,hubId:this.hubs.resolveHubId(request.hubId)});
+ }
+ /** Open one export as a stream; the authenticated download route is its only caller. */
+ openTransferExport(query:TransferExportQuery):Promise<{fileName:string;stream:Readable}>{
+  return this.requireTransfer().openExport({...query,hubId:this.hubs.resolveHubId(query.hubId)});
+ }
+ /** Store one uploaded archive; the authenticated upload route is its only caller. */
+ storeTransferUpload(body:Readable,declaredBytes:number|undefined):Promise<TransferUploadResult>{
+  return this.requireTransfer().storeUpload(body,declaredBytes);
+ }
+ /** Read what one stored upload would do to a Hub. Nothing is written. */
+ readTransfer(request:WorkflowImportReadRequest):Promise<WorkflowImportPlan>{
+  return this.requireTransfer().read({hubId:this.hubs.resolveHubId(request.hubId),uploadId:request.uploadId});
+ }
+ /** Delete one stored upload the person will not apply. */
+ discardTransfer(request:{uploadId:string}):Promise<void>{return this.requireTransfer().discard(request.uploadId);}
+ /** The latest progress of one export or import. */
+ transferProgress(request:{id:string}):TransferProgress|null{return this.requireTransfer().progress(request.id);}
+ /**
+  * Apply one settled archive. Each board and task lands on its own, so the result is
+  * the only statement of what landed.
+  */
+ async importTransfer(request:{hubId:string;uploadId:string;decisions:readonly WorkflowImportDecision[];projects:readonly TransferProjectDecision[]}):Promise<WorkflowImportResult>{
+  const result=await this.requireTransfer().apply({...request,hubId:this.hubs.resolveHubId(request.hubId)});
   this.markChanged();
-  return {hubId:result.hubId, outcomes:result.outcomes.map(outcome=>({
-   name:outcome.name,
-   status:outcome.status,
-   ...(outcome.status==='created'||outcome.status==='replaced'?{boardId:outcome.boardId}:{}),
-   ...(outcome.status==='failed'?{reason:outcome.reason,code:outcome.code}:{}),
-  })), ...(result.cleanupFailure===undefined?{}:{cleanupFailure:result.cleanupFailure})};
+  return result;
  }
  /** Attach isolated execution after composition; task records remain the only authority. */
  attachScriptedRuntime(nativeRuntime:ScriptedRuntime):()=>Promise<void>{
@@ -2781,7 +2815,7 @@ export class KanbanApp {
     break;
    }
    case 'board.projects.save':await this.boards.saveProjectScope({hubId:command.hubId,boardId:command.boardId,...(command.projectKeys===undefined?{}:{projectKeys:command.projectKeys}),...(command.expectedRevision===undefined?{}:{expectedRevision:command.expectedRevision})},'never');break;
-   case 'hub.workflows.import':{importResult=await this.importWorkflows({hubId:command.hubId,archive:command.archive,decisions:command.decisions});break;}
+   case 'hub.transfer.import':{importResult=await this.importTransfer({hubId:command.hubId,uploadId:command.uploadId,decisions:command.decisions,projects:command.projects});break;}
    case 'project.save':{const store=this.hubStore(command.hubId);const state=this.hubs.requireHub(store.hubId);const existing=command.project.id===undefined?undefined:state.projects.find(project=>project.id===command.project.id);invariant(!existing?.operation,'PROJECT_BUSY','Resolve the recorded project relocation before saving the project.');const value=await store.saveProject(await this.project(command.project),command.expectedRevision);commandReceipt={kind:'project',id:value.id};break;}
    case 'project.relocate':{
     invariant(command.confirmed,'CONFIRMATION_REQUIRED','Confirm the project relocation and its migration impact.');

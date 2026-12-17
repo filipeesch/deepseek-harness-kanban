@@ -1,4 +1,7 @@
+import { createReadStream } from 'node:fs';
 import { mkdir, open, readFile, readdir, rm, stat, unlink } from 'node:fs/promises';
+import { pipeline } from 'node:stream/promises';
+import { Readable } from 'node:stream';
 import { join } from 'node:path';
 import { KanbanError } from '../../shared/errors.js';
 import type { TaskAttachment, TaskAttachmentOrigin } from '../../shared/types.js';
@@ -223,6 +226,63 @@ export class TaskAttachmentStore {
       return data;
     } finally {
       await handle.close().catch(() => undefined);
+    }
+  }
+
+  /**
+   * Open one attachment's bytes as a stream, so a transfer never holds a whole file
+   * in memory. The recorded length is checked against the file before any byte is
+   * read, and the stream is bounded to that length.
+   *
+   * @param taskId - owning task.
+   * @param attachment - the recorded metadata naming the object.
+   * @returns a stream of exactly the recorded bytes.
+   * @throws KanbanError when the object is missing, not a file, or has another length.
+   */
+  async openRead(taskId: string, attachment: Pick<TaskAttachment, 'id' | 'name' | 'bytes'>): Promise<Readable> {
+    const path = this.pathOf(taskId, attachment);
+    let info;
+    try { info = await stat(path); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      throw new KanbanError('ATTACHMENT_MISSING', 'The attachment "' + attachment.name + '" is not present on this host.', { name: attachment.name });
+    }
+    if (!info.isFile()) throw new KanbanError('ATTACHMENT_NOT_A_FILE', 'The attachment "' + attachment.name + '" is not a regular file.', { name: attachment.name });
+    if (info.size !== attachment.bytes) throw new KanbanError('ATTACHMENT_CORRUPT', 'The attachment "' + attachment.name + '" does not match its recorded length.', { name: attachment.name, expected: attachment.bytes, actual: info.size });
+    // An empty file has no byte range to read; an empty stream carries it.
+    if (attachment.bytes === 0) return Readable.from([]);
+    return createReadStream(path, { start: 0, end: attachment.bytes - 1 });
+  }
+
+  /**
+   * Store one file from a stream under an identity the caller already owns.
+   *
+   * The identity and the name are kept exactly, which is what lets an import keep the
+   * attachment records it carries. The object is created exclusively, so an existing
+   * object is never replaced, and a stream that fails or delivers another length than
+   * declared leaves nothing behind.
+   *
+   * @param taskId - owning task; its directory is created on first use.
+   * @param attachment - the record to store the bytes under.
+   * @param source - the bytes.
+   */
+  async storeStream(taskId: string, attachment: Pick<TaskAttachment, 'id' | 'name' | 'bytes'>, source: Readable): Promise<void> {
+    const problem = attachmentNameProblem(attachment.name);
+    if (problem !== undefined) throw new KanbanError('ATTACHMENT_NAME_INVALID', problem, { name: attachment.name });
+    await mkdir(taskDirectory(this.root, taskId), { recursive: true, mode: 0o700 });
+    const path = this.pathOf(taskId, attachment);
+    // Exclusive creation happens before anything else, so a failure to create means the
+    // object belongs to someone else and must be left exactly as it is.
+    const handle = await open(path, 'wx', 0o600);
+    const sink = handle.createWriteStream({ autoClose: true });
+    try {
+      await pipeline(source, sink);
+      const written = (await stat(path)).size;
+      if (written !== attachment.bytes) throw new KanbanError('ATTACHMENT_CORRUPT', 'The attachment "' + attachment.name + '" arrived with ' + String(written) + ' bytes instead of ' + String(attachment.bytes) + '.', { name: attachment.name, expected: attachment.bytes, actual: written });
+    } catch (error) {
+      // A partial object is indistinguishable from a complete one of another length.
+      await unlink(path).catch(() => undefined);
+      throw error;
     }
   }
 

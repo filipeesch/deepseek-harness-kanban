@@ -825,18 +825,22 @@ export type Command =
   | { type: 'schedule.delete'; hubId: string; scheduleId: string; confirmed: boolean; expectedRevision?: number }
   | { type: 'schedule.setEnabled'; hubId: string; scheduleId: string; enabled: boolean; expectedRevision?: number }
   | { type: 'schedule.runNow'; hubId: string; scheduleId: string }
-  /** Apply a settled workflow import; each entry is applied on its own and the result enumerates them. */
-  | { type: 'hub.workflows.import'; hubId: string; archive: string; decisions: WorkflowImportDecision[] };
+  /** Apply a settled archive import; each board and task is applied on its own and the result enumerates them. */
+  | { type: 'hub.transfer.import'; hubId: string; uploadId: string; decisions: WorkflowImportDecision[]; projects: TransferProjectDecision[] };
 export type Outcome<T> = { ok: true; value: T } | { ok: false; error: Problem };
 export interface ClientApi {
   scriptedReview?(request: { boardId: string; stageId: string; taskId?: string }): Promise<ScriptedStageReview>;
   scriptedVariables?(taskId: string): Promise<ScriptedVariablesView>;
   snapshot(request?: SnapshotRequest): Promise<KanbanSnapshot>;
   command(command: Command): Promise<KanbanSnapshot>;
-  /** Read one export without writing anything; absent on older hosts. */
-  exportWorkflows?(request: WorkflowExportRequest): Promise<WorkflowExportResult>;
-  /** Read what one document would do to a Hub without writing anything; absent on older hosts. */
-  readWorkflowImport?(request: WorkflowImportReadRequest): Promise<WorkflowImportPlan>;
+  /** Validate an export selection and report what it would do, without writing anything; absent on older hosts. */
+  prepareTransfer?(request: TransferPrepareRequest): Promise<TransferPrepareResult>;
+  /** Read what one uploaded archive would do to a Hub without writing anything; absent on older hosts. */
+  readTransfer?(request: WorkflowImportReadRequest): Promise<WorkflowImportPlan>;
+  /** Delete one uploaded archive the person will not apply. */
+  discardTransfer?(request: { uploadId: string }): Promise<void>;
+  /** The latest progress of one export or import; null when it is unknown or finished long ago. */
+  transferProgress?(request: { id: string }): Promise<TransferProgress | null>;
   sharing(command: SharingCommand): Promise<KanbanSnapshot>;
   localDrive(request: LocalDriveRequest): Promise<LocalDriveResult>;
   branches(taskId: string): Promise<string[]>;
@@ -860,11 +864,41 @@ export interface ClientApi {
   sessionRepair?(sessionId: string): Promise<SessionRepairResult>;
   subscribe(listener: (snapshot: KanbanSnapshot) => void): () => void;
 }
-/** One board an export reports as carrying content the document cannot transport. */
+/** One board an export reports as carrying content the archive cannot transport. */
 export interface WorkflowExportAdvisory { boardName: string; reason: 'external-script-source'; detail: string }
-/** One finished export: the exact compressed bytes, its suggested name, and its advisories. */
-export interface WorkflowExportResult { archive: string; fileName: string; boardCount: number; advisories: readonly WorkflowExportAdvisory[] }
-export interface WorkflowExportRequest { hubId?: string; boardIds: string[] }
+
+/** What one exported board carries: its configuration alone, or the configuration with every task and its data. */
+export type TransferLevel = 'config' | 'tasks';
+export const TRANSFER_LEVELS: readonly TransferLevel[] = ['config', 'tasks'];
+/** One chosen board and the level it is exported at. */
+export interface TransferBoardSelection { boardId: string; level: TransferLevel }
+/** The heavy data a board exported with tasks may leave out. Task fields, notes, and history always travel. */
+export interface TransferCategories { conversations: boolean; attachments: boolean; code: boolean }
+export const ALL_TRANSFER_CATEGORIES: TransferCategories = { conversations: true, attachments: true, code: true };
+export interface TransferPrepareRequest { hubId?: string; boards: TransferBoardSelection[]; categories: TransferCategories }
+
+/** Why a task blocks an export: the one definition of "active" the gate and the revalidation share. */
+export type TransferActiveReason = 'turn' | 'subagent' | 'job' | 'checkout-operation' | 'pending-transition' | 'scripted' | 'first-start' | 'held-message' | 'held-entry';
+export interface TransferActiveTask { taskId: string; title: string; boardName: string; reasons: readonly TransferActiveReason[] }
+/** A task whose checkout has uncommitted changes; they are not exported. */
+export interface TransferDirtyTask { taskId: string; title: string; boardName: string }
+/** An approximate size per category, in bytes; the archive may be smaller after compression. */
+export interface TransferEstimate { configuration: number; tasks: number; conversations: number; attachments: number; code: number }
+/** A Coordination Plan the export leaves out and the board that prevents carrying it. */
+export interface TransferOmittedPlan { planId: string; ownerTitle: string; missingBoardName: string }
+export interface TransferPreparedBoard { boardId: string; name: string; level: TransferLevel; taskCount: number }
+/** Everything the export surface shows before the person confirms; it writes nothing. */
+export interface TransferPrepareResult {
+  hubId: string;
+  boards: readonly TransferPreparedBoard[];
+  active: readonly TransferActiveTask[];
+  dirty: readonly TransferDirtyTask[];
+  estimate: TransferEstimate;
+  omittedPlans: readonly TransferOmittedPlan[];
+  advisories: readonly WorkflowExportAdvisory[];
+  /** The name the browser saves the archive under. */
+  fileName: string;
+}
 
 /** How one imported entry would land in the destination Hub. */
 export type WorkflowImportDestination = 'create' | 'replace' | 'copy' | 'skip' | 'blocked';
@@ -885,18 +919,76 @@ export interface WorkflowImportEntry {
   blockReason: 'invalid-workflow' | 'name-conflict' | 'stale-plan' | null;
   detail: string | null;
   externalScriptSources: readonly string[];
+  /** The level the board was exported at. */
+  level: TransferLevel;
+  /** What the archive brings for this board; all zero for a configuration-only board. */
+  taskCount: number;
+  conversationCount: number;
+  branchCount: number;
 }
-/** What one document would do to one Hub. */
-export interface WorkflowImportPlan { hubId: string; origin: string; entries: readonly WorkflowImportEntry[] }
-export interface WorkflowImportReadRequest { hubId?: string; archive: string }
+/** One project the archive's tasks belong to, and what the destination Hub answers for it. */
+export interface TransferProjectCandidate {
+  /** The project's identity in the archive. */
+  key: string;
+  name: string;
+  taskCount: number;
+  scheduleCount: number;
+  /** The destination project this identity links to automatically; null when none holds it. */
+  match: { projectId: string; name: string } | null;
+}
+export type TransferProjectDecision =
+  | { key: string; action: 'adopt'; path: string }
+  | { key: string; action: 'ignore' };
+/** What one archive would do to one Hub. */
+export interface WorkflowImportPlan {
+  hubId: string;
+  origin: string;
+  /** The upload this plan was read from. */
+  uploadId: string;
+  entries: readonly WorkflowImportEntry[];
+  projects: readonly TransferProjectCandidate[];
+  scheduleCount: number;
+  planCount: number;
+  /** Plans the archive omitted at export, with the board that prevented them. */
+  omittedPlans: readonly TransferOmittedPlan[];
+}
+export interface WorkflowImportReadRequest { hubId?: string; uploadId: string }
 /** The settlement one conflicting entry applies with. */
 export type WorkflowImportSettlement = 'replace' | 'copy' | 'skip';
 export interface WorkflowImportDecision { name: string; settlement: WorkflowImportSettlement; copyName?: string; /** The board the person saw this entry targeting. */ targetBoardId?: string | null }
-export interface WorkflowImportApplyRequest { hubId?: string; archive: string; decisions: WorkflowImportDecision[] }
-/** One entry as applying it ended. */
+export interface WorkflowImportApplyRequest { hubId?: string; uploadId: string; decisions: WorkflowImportDecision[]; projects: TransferProjectDecision[] }
+/** One board as applying it ended. */
 export interface WorkflowImportOutcome { name: string; status: 'created' | 'replaced' | 'skipped' | 'failed'; boardId?: string; reason?: string; code?: string }
+/** What happened to one task's branch and checkout. */
+export type TransferBranchStatus = 'created' | 'reused' | 'none' | 'kept' | 'failed';
+export interface TransferTaskOutcome {
+  taskId: string;
+  title: string;
+  boardName: string;
+  status: 'imported' | 'skipped' | 'failed';
+  reason?: string;
+  code?: string;
+  conversations: number;
+  branch?: { status: TransferBranchStatus; name?: string; reason?: string };
+  /** Whether a worktree was created for the task. */
+  worktree: boolean;
+}
+/** A schedule or a Coordination Plan as applying it ended. */
+export interface TransferItemOutcome { id: string; title: string; status: 'imported' | 'skipped' | 'failed'; reason?: string }
 /** The result of one applied import. */
-export interface WorkflowImportResult { hubId: string; outcomes: WorkflowImportOutcome[]; /** A cleanup the apply could not finish after its boards landed. */ cleanupFailure?: Problem }
+export interface WorkflowImportResult {
+  hubId: string;
+  outcomes: WorkflowImportOutcome[];
+  tasks: TransferTaskOutcome[];
+  schedules: TransferItemOutcome[];
+  plans: TransferItemOutcome[];
+  /** Projects registered from a folder the person chose. */
+  adoptedProjects: Array<{ key: string; projectId: string; name: string }>;
+  /** A cleanup the apply could not finish after its boards landed. */
+  cleanupFailure?: Problem;
+}
+/** Where one long transfer stands; `done` and `total` count entries and are monotonic. */
+export interface TransferProgress { phase: 'preparing' | 'reading' | 'writing' | 'applying' | 'finished' | 'failed'; done: number; total: number; message?: string }
 export interface QuestionOption { title: string; description: string }
 export interface QuestionPage {
   question: string; type: 'exclusive' | 'non_exclusive' | 'freetext'; context?: string;
