@@ -1,9 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { HubRepository } from '../../src/host/hub-repository.js';
 import { BoardAdministration } from '../../src/host/board-administration.js';
-import { TRANSFER_FORMAT, TRANSFER_VERSION, type TransferDocument } from '../../src/domain/workflow-transfer/document.js';
-import { encodeTransferDocument } from '../../src/host/workflow-transfer/archive.js';
-import { analyzeTransfer, importedScope, settlePlan } from '../../src/host/workflow-transfer/import.js';
 import { MemoryHubStorage } from '../host/helpers.js';
 import { operationDeps, sampleHub, MemoryHubStorage as DomainStorage } from './hub-helpers.js';
 
@@ -98,18 +95,8 @@ describe('HubRepository read-only task views', () => {
 
     const service = new BoardAdministration({ hubs });
     const hubId = hubs.defaultHubId();
-    const value: TransferDocument = {
-      format: TRANSFER_FORMAT, version: TRANSFER_VERSION, origin: { hubName: 'Other Hub' },
-      boards: [{ name: 'Imported', workflowYaml: 'name: Imported\ncolumns:\n  - id: todo\n    label: Todo\n', presetMode: null, projectKeys: null, stageIdentities: null }],
-    };
-    const archive = encodeTransferDocument(value).toString('base64');
-    const analyzed = analyzeTransfer(hubs, { hubId, archive });
-    const entry = analyzed.entries.find(candidate => candidate.name === 'Imported')!;
-    const settled = settlePlan(hubs, { hubId, archive, decisions: [] });
-    const entries = settled.entries.map(settledEntry => ({
-      name: settledEntry.name, destination: settledEntry.destination, targetBoardId: settledEntry.targetBoardId, copyName: settledEntry.copyName ?? null,
-      workflowYaml: value.boards[0]!.workflowYaml, presetMode: null, projectScope: importedScope(value.boards[0]!), stageIdentities: null,
-    }));
+    const workflowYaml = 'name: Imported\ncolumns:\n  - id: todo\n    label: Todo\n';
+    const entries = [{ name: 'Imported', destination: 'create' as const, targetBoardId: null, copyName: null, workflowYaml, presetMode: null, projectScope: undefined, stageIdentities: null }];
     const beforeImport = hubs.revision();
     await service.importBoards({ hubId, entries });
     expect(hubs.revision()).toBeGreaterThan(beforeImport);

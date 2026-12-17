@@ -56,6 +56,10 @@ Files of another task are untouched, and a delivered answer keeps the copy its c
 
 A stored file that cannot be deleted is reported instead of being left behind silently, and deletion still completes.
 
+## Moving files to another installation
+
+**Export hub** can carry a task's files with the task, and **Import hub** stores them back under the same names; leave **Attachments** out of the export to skip them. [Workflows](workflows.md) describes the transfer.
+
 ## Where files live, and why two places exist
 
 Task files live in a directory the plugin owns inside the DSH profile, outside the project and outside any worktree.

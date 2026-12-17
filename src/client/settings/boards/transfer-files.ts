@@ -1,61 +1,119 @@
 import { KanbanError } from '../../../shared/errors.js';
+import { TRANSFER_IMPORT_ROUTE, type TransferUploadResult } from '../../../shared/transfer-routes.js';
+import { asProblem } from '../../problem.js';
 
 /**
- * The browser's file transfer surface, behind one port.
+ * The browser's archive transfer surface, behind one port.
  *
- * The dialogs hand a download or ask for a file through this interface, so a
- * test supplies a fake instead of reaching global `URL`, `Blob`, or
- * `FileReader`. This follows the same rule as the folder picker: a host
- * capability the client cannot assume is a port, not a direct call.
+ * The dialogs start a download, ask for a file, and upload it through this
+ * interface, so a test supplies a fake instead of reaching `document`,
+ * `XMLHttpRequest`, or a real file chooser. This follows the same rule as the
+ * folder picker: a host capability the client cannot assume is a port, not a
+ * direct call. Nothing here reads a file into memory: the browser streams the
+ * download to disk itself, and the upload hands the chosen file to the request.
  */
-export interface WorkflowFilePort {
-  /** Offer one document for download under the given name. */
-  download(input: { readonly fileName: string; readonly bytes: Uint8Array }): void;
-  /** Ask the person for one file, resolving null when they cancel. */
-  choose(): Promise<{ readonly fileName: string; readonly bytes: Uint8Array } | null>;
+
+/** The part of a chosen file the dialogs read; the browser adapter returns the real `File`. */
+export interface TransferFile { readonly name: string; readonly size: number }
+
+/** How many bytes of the upload have left the browser. */
+export interface TransferUploadProgress { readonly sent: number; readonly total: number }
+
+export interface TransferFilePort {
+  /** Hand one authenticated download URL to the browser, which saves it under the given name. */
+  startDownload(url: string, fileName: string): void;
+  /** Ask the person for one archive, resolving null when they cancel. */
+  chooseFile(): Promise<TransferFile | null>;
+  /** Stream one chosen file to the host and resolve with the upload it created. */
+  upload(file: TransferFile, onProgress: (progress: TransferUploadProgress) => void): Promise<TransferUploadResult>;
 }
 
-/** The MIME type a compressed transfer document carries. */
-export const TRANSFER_MEDIA_TYPE = 'application/gzip';
+/** The MIME type a transfer archive carries. */
+export const TRANSFER_MEDIA_TYPE = 'application/zip';
 
-/** The largest document the import surface accepts, refused before a byte is read. */
-export const TRANSFER_MAX_COMPRESSED_BYTES = 4 * 1024 * 1024;
+/** The part of `XMLHttpRequest` the upload uses, so a test can supply a fake request. */
+export interface UploadRequest {
+  open(method: string, url: string): void;
+  setRequestHeader(name: string, value: string): void;
+  send(body: Blob): void;
+  upload: { onprogress: ((event: { loaded: number; total: number; lengthComputable: boolean }) => void) | null };
+  onload: (() => void) | null;
+  onerror: (() => void) | null;
+  onabort: (() => void) | null;
+  readonly status: number;
+  readonly responseText: string;
+}
+
+export interface BrowserTransferDependencies {
+  /** Creates one upload request; absent uses `XMLHttpRequest`. */
+  createRequest?: () => UploadRequest;
+}
+
+/**
+ * Read one upload answer: the created upload, or the refusal the host wrote.
+ *
+ * A refusal keeps the host's code and message verbatim, because a person acts on
+ * the exact text (for example the previous-format message).
+ */
+export function parseUploadResponse(status: number, text: string): TransferUploadResult {
+  let body: unknown;
+  try { body = JSON.parse(text); } catch { body = undefined; }
+  if (status >= 200 && status < 300 && body !== null && typeof body === 'object') {
+    const value = body as { uploadId?: unknown; bytes?: unknown };
+    if (typeof value.uploadId === 'string' && value.uploadId !== '' && typeof value.bytes === 'number') return { uploadId: value.uploadId, bytes: value.bytes };
+  }
+  if (body !== null && typeof body === 'object') {
+    const problem = asProblem(body);
+    if (problem.code !== 'CLIENT_ERROR' || (body as { message?: unknown }).message !== undefined) throw new KanbanError(problem.code, problem.message, problem.details);
+  }
+  throw new KanbanError('TRANSFER_UPLOAD_FAILED', 'The host answered the upload with status ' + String(status) + ' and no readable result.', { status });
+}
+
+/** A fresh identifier naming the progress record of one export. */
+export function newTransferProgressId(): string {
+  const random = globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2) + Date.now().toString(36);
+  return 'export-' + random;
+}
 
 /**
  * The real browser adapter.
  *
- * A Blob URL plus a synthetic anchor is the only download a web page can offer
- * without a server route, and a hidden file input is the only file selection.
- * Both are created, used, and released here so no caller touches a DOM global.
+ * A synthetic anchor lets the browser stream the authenticated download to disk,
+ * a hidden file input is the only file selection a page has, and one request
+ * carries the chosen file as its body so the upload reports progress and never
+ * holds the file in memory. All of it is created, used, and released here.
  */
-export function createBrowserFilePort(): WorkflowFilePort {
+export function createBrowserTransferPort(dependencies: BrowserTransferDependencies = {}): TransferFilePort {
+  const createRequest = dependencies.createRequest ?? ((): UploadRequest => new XMLHttpRequest() as unknown as UploadRequest);
   return {
-    download(input) {
-      const blob = new Blob([new Uint8Array(input.bytes).slice().buffer], { type: TRANSFER_MEDIA_TYPE });
-      const url = URL.createObjectURL(blob);
-      try {
-        const anchor = document.createElement('a');
-        anchor.href = url;
-        anchor.download = input.fileName;
-        anchor.rel = 'noopener';
-        anchor.style.display = 'none';
-        document.body.appendChild(anchor);
-        anchor.click();
-        anchor.remove();
-      } finally {
-        // The download reads the URL asynchronously, so the release waits one turn.
-        setTimeout(() => URL.revokeObjectURL(url), 0);
-      }
+    startDownload(url, fileName) {
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = fileName;
+      anchor.rel = 'noopener';
+      anchor.style.display = 'none';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
     },
-    async choose() {
-      const file = await pickFile();
-      if (file === null) return null;
-      // The size is checked before the bytes are read, so an oversized choice costs a
-      // stat and one message instead of an allocation the host would then refuse.
-      if (file.size > TRANSFER_MAX_COMPRESSED_BYTES) {
-        throw new KanbanError('TRANSFER_TOO_LARGE', 'The chosen file is ' + describeSize(file.size) + ', larger than the ' + describeSize(TRANSFER_MAX_COMPRESSED_BYTES) + ' a workflow export may occupy.', { size: file.size, limit: TRANSFER_MAX_COMPRESSED_BYTES });
-      }
-      return { fileName: file.name, bytes: new Uint8Array(await file.arrayBuffer()) };
+    async chooseFile() {
+      return pickFile();
+    },
+    upload(file, onProgress) {
+      if (!(file instanceof Blob)) return Promise.reject(new KanbanError('TRANSFER_FILE_UNREADABLE', 'The chosen file cannot be read by this browser.'));
+      return new Promise<TransferUploadResult>((resolve, reject) => {
+        const request = createRequest();
+        request.open('POST', TRANSFER_IMPORT_ROUTE);
+        request.setRequestHeader('Content-Type', 'application/octet-stream');
+        request.upload.onprogress = event => { if (event.lengthComputable) onProgress({ sent: event.loaded, total: event.total }); };
+        request.onload = () => {
+          try { resolve(parseUploadResponse(request.status, request.responseText)); }
+          catch (failure) { reject(failure); }
+        };
+        request.onerror = () => reject(new KanbanError('TRANSFER_UPLOAD_FAILED', 'The upload could not reach the host. Check the connection and choose the file again.'));
+        request.onabort = () => reject(new KanbanError('TRANSFER_UPLOAD_FAILED', 'The upload was interrupted.'));
+        request.send(file);
+      });
     },
   };
 }
@@ -64,7 +122,7 @@ function pickFile(): Promise<File | null> {
   return new Promise((resolve, reject) => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.gz,.json,' + TRANSFER_MEDIA_TYPE + ',application/json';
+    input.accept = '.zip,' + TRANSFER_MEDIA_TYPE;
     input.style.display = 'none';
     input.addEventListener('change', () => {
       const file = input.files?.[0] ?? null;
@@ -78,29 +136,4 @@ function pickFile(): Promise<File | null> {
     try { input.click(); }
     catch (error) { input.remove(); reject(new KanbanError('TRANSFER_FILE_PICKER_FAILED', 'This browser could not open a file chooser.', { cause: error instanceof Error ? error.message : String(error) })); }
   });
-}
-
-/** A byte count as a person reads it; the import copy uses the same shape as the host. */
-export function describeSize(bytes: number): string {
-  if (bytes < 1024) return String(bytes) + ' bytes';
-  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
-  return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
-}
-
-/** One byte array as the base64 text the protocol carries. */
-export function toBase64(bytes: Uint8Array): string {
-  let binary = '';
-  // A spread of the whole array overflows the argument limit on a large document,
-  // so the bytes are folded in bounded blocks.
-  const block = 8192;
-  for (let index = 0; index < bytes.length; index += block) binary += String.fromCharCode(...bytes.subarray(index, index + block));
-  return btoa(binary);
-}
-
-/** Base64 text back into the bytes a download carries. */
-export function fromBase64(text: string): Uint8Array {
-  const binary = atob(text);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
-  return bytes;
 }

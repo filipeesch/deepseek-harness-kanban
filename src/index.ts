@@ -4,6 +4,9 @@ import { isAbsolute, join } from 'node:path';
 import { createScriptedLease, createScriptedRuntime } from './host/scripted/index.js';
 import type {} from '@deepseek-ai/dsh-client-connection';
 import { registerTaskAttachmentRoute } from './host/task-attachments/route.js';
+import { createTransferService } from './host/workflow-transfer/compose.js';
+import { createPersistenceAdapter, type PersistenceService } from './host/workflow-transfer/persistence-adapter.js';
+import { registerTransferRoutes } from './host/workflow-transfer/route.js';
 import type {} from '@deepseek-ai/dsh-typert-registry';
 import type {} from '@deepseek-ai/dsh-agent';
 import type {} from '@deepseek-ai/dsh-subagent';
@@ -445,9 +448,9 @@ export async function apply(ctx:Context):Promise<void>{
   runtime:()=>scheduleRuns.runtimeByHub(),
   modelCatalog:refresh=>sessionModels.catalog(refresh),
  });
- let offTools:(()=>void)|undefined;let offWire:(()=>void)|undefined;let offDownload:(()=>Promise<void>)|undefined;let offGuards:(()=>void)|undefined;let offContext:(()=>void)|undefined;let offStageNotice:(()=>void)|undefined;let offStageUpdate:(()=>void)|undefined;let offQuestionNotice:(()=>void)|undefined;let offHandoff:(()=>void)|undefined;let offHeldBatch:(()=>void)|undefined;let offSignals:(()=>void)|undefined;let offAdoption:(()=>void)|undefined;let offScheduleStatus:(()=>void)|undefined;let offBoardPolicy:(()=>void)|undefined;let offHubSkills:(()=>void)|undefined;
+ let offTools:(()=>void)|undefined;let offWire:(()=>void)|undefined;let offDownload:(()=>Promise<void>)|undefined;let offTransfer:(()=>void)|undefined;let offGuards:(()=>void)|undefined;let offContext:(()=>void)|undefined;let offStageNotice:(()=>void)|undefined;let offStageUpdate:(()=>void)|undefined;let offQuestionNotice:(()=>void)|undefined;let offHandoff:(()=>void)|undefined;let offHeldBatch:(()=>void)|undefined;let offSignals:(()=>void)|undefined;let offAdoption:(()=>void)|undefined;let offScheduleStatus:(()=>void)|undefined;let offBoardPolicy:(()=>void)|undefined;let offHubSkills:(()=>void)|undefined;
  ctx.effect(()=>async()=>{
-  lifetime.abort();offBoardPolicy?.();offHubSkills?.();offHubSkillWorkspace();await hubSkills.dispose();boardToolPolicy.dispose();offTools?.();offWire?.();void offDownload?.();offGuards?.();offContext?.();offStageNotice?.();offStageUpdate?.();offQuestionNotice?.();offHandoff?.();offHeldBatch?.();offSignals?.();offAdoption?.();offScheduleStatus?.();offSchedules();
+  lifetime.abort();offBoardPolicy?.();offHubSkills?.();offHubSkillWorkspace();await hubSkills.dispose();boardToolPolicy.dispose();offTools?.();offWire?.();void offDownload?.();offTransfer?.();offGuards?.();offContext?.();offStageNotice?.();offStageUpdate?.();offQuestionNotice?.();offHandoff?.();offHeldBatch?.();offSignals?.();offAdoption?.();offScheduleStatus?.();offSchedules();
   scheduleCoordinator.dispose();
   try{await scheduleCoordinator.settle();}finally{
    scheduleWatcher.dispose();
@@ -473,6 +476,43 @@ export async function apply(ctx:Context):Promise<void>{
  // A download is a browser-native response, not a JSON payload, so it gets an exact
  // authenticated route instead of a Remote method.
  try{offDownload=registerTaskAttachmentRoute(ctx,app,report);}catch(error){report(error);}
+ // Hub export and import need the private directory (uploads and scratch files) and the
+ // attachment stores; a host without a profile directory simply offers no transfer.
+ if(profile&&isAbsolute(profile.dir)){
+  try{
+   const transferStores={taskAttachments:new TaskAttachmentStore(join(profile.dir,'kanban-private','attachments')),answerAttachments:new TaskAttachmentStore(join(profile.dir,'kanban-private','answer-files'))};
+   const persistence=createPersistenceAdapter(()=>ctx.get('sessionPersistence') as PersistenceService|undefined);
+   const service=createTransferService({
+    hubs,boards:app.boards,persistence,
+    lineageOf:async roots=>{
+     const lineage=(await native.sessions.topology()).lineage;
+     const wanted=new Set(roots);const found:Array<{sessionId:string;parentSessionId:string|null}>=[];
+     let grew=true;
+     while(grew){grew=false;for(const item of lineage){if(item.parentSessionId!==undefined&&wanted.has(item.parentSessionId)&&!wanted.has(item.sessionId)){wanted.add(item.sessionId);found.push({sessionId:item.sessionId,parentSessionId:item.parentSessionId});grew=true;}}}
+     return found;
+    },
+    sessions:native.sessions,executor:native.executor,
+    ...transferStores,
+    questions:{storage:questions.storage,drafts:questions.drafts,revisions:questions.revisions},
+    revisionStore,
+    registerProject:(hubId,input)=>app.registerImportedProject(hubId,input),
+    ensureProjectWorkspace:(hubId,projectId)=>app.ensureImportedProjectWorkspace(hubId,projectId),
+    createWorktree:(taskId,input)=>app.createImportedWorktree(taskId,input),
+    setDirectory:(sessionId,directory)=>native.sessions.setDirectory(sessionId,directory),
+    attachSessions:async(workspaceId,sessionIds)=>{
+     const workspace=ctx.workspaceRegistry.get(workspaceId as never);
+     if(workspace===undefined)return;
+     for(const sessionId of sessionIds)await workspace.attachSession(SessionId(sessionId));
+    },
+    isDirty:(project,pathValue,sessionIds)=>new GitAdapter(native.executor).localChanges(project,pathValue,sessionIds),
+    privateDirectory:join(profile.dir,'kanban-private'),
+    timer:app.workMetrics,
+    report,
+   });
+   offTransfer=app.attachTransfer(service);
+   registerTransferRoutes(ctx,app,report);
+  }catch(error){report(error);}
+ }
  exposeRootContext(ctx);
  ctx.plugin(KanbanController,app);
  // The plan authority anchors on the directory the conversation was created in,

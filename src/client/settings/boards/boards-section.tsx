@@ -7,7 +7,7 @@ import { ErrorNotice, type RunCommand } from '../../ui.js';
 import { BoardConfigurationOverlay } from './board-overlay.js';
 import { ExportBoardsDialog } from './export-dialogs.js';
 import { ImportBoardsDialog } from './import-dialogs.js';
-import { createBrowserFilePort, type WorkflowFilePort } from './transfer-files.js';
+import { createBrowserTransferPort, type TransferFilePort } from './transfer-files.js';
 
 /**
  * The Hub's boards as a management list: each row edits or deletes its board, and
@@ -26,7 +26,7 @@ export function BoardsSection({ hub, settings, run, api, sharing, nativeSeat, on
   nativeSeat?: NativeSeat;
   onCreated?: (id: string) => void;
   /** The browser transfer surface; absent uses the real one. */
-  files?: WorkflowFilePort;
+  files?: TransferFilePort;
   onImported?: (snapshot: KanbanSnapshot) => void;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
@@ -38,8 +38,8 @@ export function BoardsSection({ hub, settings, run, api, sharing, nativeSeat, on
   const [error, setError] = useState<Problem | null>(null);
   // One port per mounted section: the real adapter creates and releases its own
   // DOM nodes, so nothing here reaches a browser global directly.
-  const [transferFiles] = useState<WorkflowFilePort>(() => files ?? createBrowserFilePort());
-  const transferAvailable = api?.exportWorkflows !== undefined || api?.readWorkflowImport !== undefined;
+  const [transferFiles] = useState<TransferFilePort>(() => files ?? createBrowserTransferPort());
+  const transferAvailable = api?.prepareTransfer !== undefined || api?.readTransfer !== undefined;
   async function remove(boardId: string, scope?: 'local' | 'team'): Promise<void> {
     setPending(true); setError(null);
     try {
@@ -52,12 +52,12 @@ export function BoardsSection({ hub, settings, run, api, sharing, nativeSeat, on
     <div className="kb-row">
       <h3>Boards</h3>
       <div className="kb-actions">
-        {api?.exportWorkflows !== undefined && <button type="button" className="kb-button" disabled={hub.boards.length === 0} onClick={() => setExporting(true)}>Export workflows</button>}
-        {api?.readWorkflowImport !== undefined && <button type="button" className="kb-button" onClick={() => setImporting(true)}>Import workflows</button>}
+        {api?.prepareTransfer !== undefined && <button type="button" className="kb-button" disabled={hub.boards.length === 0} onClick={() => setExporting(true)}>Export hub</button>}
+        {api?.readTransfer !== undefined && <button type="button" className="kb-button" onClick={() => setImporting(true)}>Import hub</button>}
         <button type="button" className="kb-button" onClick={() => setCreating(true)}>New board</button>
       </div>
     </div>
-    <p className="kb-hint">Each row edits or deletes its board. A board's name, workflow, defaults, project scope, and deletion are configured in the board itself.{transferAvailable ? ' Export downloads a chosen set of boards as one document; Import applies such a document to this Hub.' : ''}</p>
+    <p className="kb-hint">Each row edits or deletes its board. A board's name, workflow, defaults, project scope, and deletion are configured in the board itself.{transferAvailable ? ' Export downloads a chosen set of boards, with their tasks if you choose, as one ZIP archive; Import applies such an archive to this Hub.' : ''}</p>
     <ul className="kb-project-list kb-board-list">{hub.boards.map(board => {
       // A bound board can be removed only here or for the team; an unbound one needs no scope.
       const bound = sharing?.boards.find(value => value.boardId === board.id)?.bound === true;

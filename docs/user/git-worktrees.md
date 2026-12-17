@@ -47,6 +47,10 @@ Existing conversations keep their creation-time workspace when the effective dir
 
 Policy preflight plus native confinement can honestly deny out-of-root or read-only operations, including access to monorepo Git metadata. Execution guards revalidate existing canonical context after native recovery and before model use. [Boundaries](../operations/boundaries.md) states those limits.
 
+## Worktrees of an imported task
+
+An import recreates a task's branch from the bundle the export carried and then its worktree under the base path in **Configuration → General**. A branch that already exists at another commit is never moved: the task is imported without a worktree and the result says why. Uncommitted changes of the source checkout are not exported. [Workflows](workflows.md) describes the transfer.
+
 ## Removing a worktree or deleting a task
 
 **Remove worktree** retains the card and its conversations: it returns every retained chat to the base project, then removes only the eligible bound checkout. The card, notes, native chats and histories, and the branch stay.
