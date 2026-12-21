@@ -45,7 +45,7 @@ A task's own direct and nested native subagent descendants belong to its lineage
 
 Existing conversations keep their creation-time workspace when the effective directory changes; relative image references in those conversations can continue to resolve against that creation-time header, which is an accepted limitation. Successful native `workingDirectory` changes preserve session IDs, histories, and immutable header cwd. Native workspace grouping, Files, and the sandbox root remain tied to the original location. The effective cwd is shown in Git details, not as workspace migration or authorization.
 
-Policy preflight plus native confinement can honestly deny out-of-root or read-only operations, including access to monorepo Git metadata. Execution guards revalidate existing canonical context after native recovery and before model use. [Boundaries](../operations/boundaries.md) states those limits.
+Creating, removing, and repairing a worktree run without process confinement, whoever starts them, so Kanban runs them with Git hooks, fsmonitor, and repository-defined filters turned off. A filter defined only in the repository's own configuration, such as Git LFS installed with `git lfs install --local`, does not run for those actions; install it in your global Git configuration, or run `git lfs pull` in the new checkout. Policy preflight plus native confinement can honestly deny other out-of-root or read-only Git operations, including access to monorepo Git metadata. Execution guards revalidate existing canonical context after native recovery and before model use. [Boundaries](../operations/boundaries.md) states those limits.
 
 ## Worktrees of an imported task
 

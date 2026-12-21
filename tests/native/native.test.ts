@@ -5,6 +5,7 @@ import { Session, SessionId, SessionLogOffset, SessionSeq, SESSION_FORMAT_VERSIO
 import type { SandboxExecutionPolicy, ConfinedArgv } from '@deepseek-ai/dsh-sandbox';
 import { mkdtemp, mkdir, rm, symlink } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
+import { devNull } from 'node:os';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import type { spawn } from 'node:child_process';
@@ -144,7 +145,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   // Verify the resolved deletion target is our own test fixture, never a project/Git root.
-  if (!root.startsWith(fixturesRoot + '/.fixture-')) throw new Error('Unsafe test cleanup target');
+  if (!root.startsWith(join(fixturesRoot, '.fixture-'))) throw new Error('Unsafe test cleanup target');
   await rm(root, { recursive: true, force: true });
   vi.restoreAllMocks();
 });
@@ -689,14 +690,14 @@ describe('native conversations', () => {
 describe('all-session policy preflight', () => {
   it('denies writes in read-only mode and never substitutes the project as a writable root', async () => {
     const f = fixture(); f.policies.set('a', { mode: 'read-only', workspaceRoot: root });
-    await expect(f.executor.assertPolicy(project, [root], ['a'], true)).rejects.toMatchObject({ code: 'SANDBOX_DENIED' });
-    await expect(f.executor.assertPolicy(project, [root], ['a'], false)).resolves.toBeUndefined();
+    await expect(f.executor.assertPolicy(project, [root], ['a'], 'write')).rejects.toMatchObject({ code: 'SANDBOX_DENIED' });
+    await expect(f.executor.assertPolicy(project, [root], ['a'], 'read')).resolves.toBeUndefined();
     expect(f.confine).not.toHaveBeenCalled();
   });
   it('checks every session and the Git metadata outside a monorepo subproject', async () => {
     const f = fixture(); const sub = join(root, 'subproject'); await mkdir(sub);
     f.policies.set('a', { mode: 'workspace-write', workspaceRoot: sub });
-    await expect(f.executor.assertPolicy(project, [sub, join(root, '.git')], ['a'], true)).rejects.toMatchObject({ code: 'SANDBOX_DENIED' });
+    await expect(f.executor.assertPolicy(project, [sub, join(root, '.git')], ['a'], 'write')).rejects.toMatchObject({ code: 'SANDBOX_DENIED' });
     expect(f.resolvePolicy.mock.calls[0]?.[0]).toEqual({ session: f.session });
     expect(f.resolveAgent).not.toHaveBeenCalled();
   });
@@ -704,39 +705,72 @@ describe('all-session policy preflight', () => {
     const f = fixture(); const allowed = join(root, 'allowed'); const outside = join(root, 'outside');
     await mkdir(allowed); await mkdir(outside); await symlink(outside, join(allowed, 'escape'));
     f.policies.set('a', { mode: 'workspace-write', workspaceRoot: allowed });
-    await expect(f.executor.assertPolicy(project, [join(allowed, 'safe', 'new')], ['a'], true)).resolves.toBeUndefined();
-    await expect(f.executor.assertPolicy(project, [join(allowed, 'escape', 'new')], ['a'], true)).rejects.toMatchObject({ code: 'SANDBOX_DENIED' });
-    await expect(f.executor.assertPolicy(project, [allowed + '-sibling'], ['a'], true)).rejects.toMatchObject({ code: 'SANDBOX_DENIED' });
+    await expect(f.executor.assertPolicy(project, [join(allowed, 'safe', 'new')], ['a'], 'write')).resolves.toBeUndefined();
+    await expect(f.executor.assertPolicy(project, [join(allowed, 'escape', 'new')], ['a'], 'write')).rejects.toMatchObject({ code: 'SANDBOX_DENIED' });
+    await expect(f.executor.assertPolicy(project, [allowed + '-sibling'], ['a'], 'write')).rejects.toMatchObject({ code: 'SANDBOX_DENIED' });
     await symlink(join(outside, 'missing'), join(allowed, 'dangling'));
-    await expect(f.executor.assertPolicy(project, [join(allowed, 'dangling', 'new')], ['a'], true)).rejects.toMatchObject({ code: 'INVALID_PATH' });
+    await expect(f.executor.assertPolicy(project, [join(allowed, 'dangling', 'new')], ['a'], 'write')).rejects.toMatchObject({ code: 'INVALID_PATH' });
   });
   it('requires every participating session to allow every effect path', async () => {
     const f = fixture();
     const b = Session.create(SessionId('b'), [], { ...f.session.header, id: SessionId('b') });
     f.live.set('b', b); f.policies.set('b', { mode: 'read-only', workspaceRoot: root });
-    await expect(f.executor.assertPolicy(project, [join(root, 'tree')], ['a', 'b'], true)).rejects.toMatchObject({ code: 'SANDBOX_DENIED' });
+    await expect(f.executor.assertPolicy(project, [join(root, 'tree')], ['a', 'b'], 'write')).rejects.toMatchObject({ code: 'SANDBOX_DENIED' });
     expect(f.resolvePolicy).toHaveBeenCalledTimes(2);
     expect(f.resolvePolicy.mock.calls.map(([request]) => request?.session?.id)).toEqual(['a', 'b']);
   });
   it('resolves a cold session policy without resuming an Agent or inventing a grant', async () => {
     const f = fixture(); f.live.clear();
-    await f.executor.assertPolicy(project, [root], ['a'], true);
+    await f.executor.assertPolicy(project, [root], ['a'], 'write');
     const cold = f.resolvePolicy.mock.calls[0]?.[0]?.session;
     expect(cold).toBeInstanceOf(Session); expect(cold?.header.cwd).toBe(root); expect(cold).not.toBe(f.session);
     expect(f.resolveAgent).not.toHaveBeenCalled(); expect(f.create).not.toHaveBeenCalled();
     expect(f.history.read).toHaveBeenCalledWith('a', { signal: undefined });
   });
-  it('uses the project root for agentless reads and full access for agentless worktree writes', async () => {
+  it('uses the project root for agentless reads and full access for agentless worktree actions', async () => {
     const f = fixture();
-    await expect(f.executor.assertPolicy(project, [root], [], false)).resolves.toBeUndefined();
-    await expect(f.executor.assertPolicy(project, [join(root, 'outside-tree')], [], true)).resolves.toBeUndefined();
+    await expect(f.executor.assertPolicy(project, [root], [], 'read')).resolves.toBeUndefined();
+    await expect(f.executor.assertPolicy(project, [join(root, 'outside-tree')], [], 'worktree')).resolves.toBeUndefined();
     expect(f.resolvePolicy).toHaveBeenCalledWith();
-    await f.executor.run(project, ['worktree', 'add', '--', join(root, 'outside-tree')], [], undefined, true);
+    await f.executor.run(project, ['worktree', 'add', '--', join(root, 'outside-tree')], [], undefined, 'worktree');
     expect(f.confine).not.toHaveBeenCalled();
     spawnMock.mockClear();
     delete f.services.sandboxPolicy;
     await expect(f.executor.run(project, ['status'], [])).rejects.toMatchObject({ code: 'SANDBOX_POLICY_UNAVAILABLE' });
     expect(spawnMock).not.toHaveBeenCalled();
+  });
+  it('confines agentless reads under the project root rather than granting full access', async () => {
+    const f = fixture(); f.fallback.mode = 'workspace-write';
+    await f.executor.run(project, ['rev-parse', '--show-toplevel'], []);
+    expect(f.confine).toHaveBeenCalledWith(['git', 'rev-parse', '--show-toplevel'], expect.objectContaining({ mode: 'workspace-write', workspaceRoot: root }), expect.any(AbortSignal));
+  });
+  it('runs a worktree mutation unconfined for a confined conversation, keeping path canonicalization', async () => {
+    const f = fixture(); const allowed = join(root, 'allowed'); await mkdir(allowed);
+    f.policies.set('a', { mode: 'workspace-write', workspaceRoot: allowed, sessionId: 'a' as never });
+    const outside = join(root, 'outside-tree');
+    await expect(f.executor.assertPolicy(project, [outside], ['a'], 'write')).rejects.toMatchObject({ code: 'SANDBOX_DENIED' });
+    await expect(f.executor.assertPolicy(project, [outside], ['a'], 'worktree')).resolves.toBeUndefined();
+    await f.executor.run(project, ['worktree', 'add', '--', outside], ['a'], undefined, 'worktree');
+    expect(f.confine).not.toHaveBeenCalled();
+    // The repository's filter configuration is read first, then hooks and fsmonitor are disabled.
+    expect(spawnMock.mock.calls[0]?.slice(0, 2)).toEqual(['git', ['-C', root, 'config', '--show-scope', '-z', '--get-regexp', '^filter\\.']]);
+    expect(spawnMock.mock.calls[1]?.slice(0, 2)).toEqual(['git', ['-c', 'core.hooksPath=' + devNull, '-c', 'core.fsmonitor=false', 'worktree', 'add', '--', outside]]);
+  });
+  it('still validates worktree mutation paths on every platform', async () => {
+    const f = fixture();
+    await expect(f.executor.assertPolicy(project, ['relative-tree'], ['a'], 'worktree')).rejects.toMatchObject({ code: 'INVALID_PATH' });
+    await expect(f.executor.assertPolicy(project, [join(root, 'bad\0tree')], ['a'], 'worktree')).rejects.toMatchObject({ code: 'INVALID_PATH' });
+  });
+  it('still canonicalizes worktree mutation paths, refusing a dangling symlink', async (context) => {
+    const f = fixture(); const dangling = join(root, 'dangling');
+    // Creating a symlink needs a privilege Windows grants only in developer mode.
+    if (!await symlink(join(root, 'missing'), dangling).then(() => true, () => false)) return context.skip();
+    await expect(f.executor.assertPolicy(project, [join(dangling, 'new')], ['a'], 'worktree')).rejects.toMatchObject({ code: 'INVALID_PATH' });
+  });
+  it('keeps a plain write from a read-only conversation confined', async () => {
+    const f = fixture(); f.policies.set('a', { mode: 'read-only', workspaceRoot: root });
+    await f.executor.run(project, ['update-ref', 'refs/heads/x', 'HEAD'], ['a'], undefined, 'write');
+    expect(f.confine.mock.calls[0]?.[1].mode).toBe('read-only');
   });
 });
 
@@ -766,10 +800,16 @@ describe('confined exact-argv Git execution', () => {
     await expect(f.executor.run(project, ['status'], ['a', 'b'])).rejects.toMatchObject({ code: 'SANDBOX_POLICY_CONFLICT' });
     expect(spawnMock).toHaveBeenCalledOnce();
   });
-  it.each(['missing', 'partial', 'throw'])('fails closed on a %s confinement backend', async (kind) => {
+  it('runs plugin-built Git under a partially enforcing backend, still through the wrapped argv', async () => {
+    const f = fixture(); f.wrapped.enforcement = 'partial';
+    await f.executor.run(project, ['status'], ['a']);
+    expect(f.confine).toHaveBeenCalledOnce();
+    expect(spawnMock.mock.calls[0]?.[0]).toBe('native-runner');
+  });
+  it.each(['missing', 'unknown', 'throw'])('fails closed on a %s confinement backend', async (kind) => {
     const f = fixture();
     if (kind === 'missing') delete f.services.sandbox;
-    if (kind === 'partial') f.wrapped.enforcement = 'partial';
+    if (kind === 'unknown') (f.wrapped as { enforcement: string }).enforcement = 'none';
     if (kind === 'throw') f.confine.mockRejectedValue(new Error('provider unavailable'));
     await expect(f.executor.run(project, ['status'], ['a'])).rejects.toThrow();
     expect(spawnMock).not.toHaveBeenCalled();
@@ -779,10 +819,19 @@ describe('confined exact-argv Git execution', () => {
     let permitted = true;
     f.confine.mockImplementationOnce(async () => { permitted = false; return f.wrapped; });
     const admit = vi.fn(async () => { if (!permitted) throw new Error('revoked'); });
-    await expect(f.executor.run(project, ['worktree', 'add', 'tree'], ['a'], undefined, true, 'write', admit)).rejects.toThrow('revoked');
+    await expect(f.executor.run(project, ['commit', '-m', 'x'], ['a'], undefined, 'write', 'write', admit)).rejects.toThrow('revoked');
     expect(f.confine).toHaveBeenCalledOnce();
     expect(admit).toHaveBeenCalledOnce();
     expect(spawnMock).not.toHaveBeenCalled();
+  });
+  it('reauthorizes an unconfined worktree action before spawning without spawning on denial', async () => {
+    const f = fixture();
+    const admit = vi.fn(async () => { throw new Error('revoked'); });
+    await expect(f.executor.run(project, ['worktree', 'add', '--', join(root, 'tree')], ['a'], undefined, 'worktree', 'write', admit)).rejects.toThrow('revoked');
+    expect(f.confine).not.toHaveBeenCalled();
+    expect(admit).toHaveBeenCalledOnce();
+    // Only the configuration read ran; the worktree command never spawned.
+    expect(spawnMock.mock.calls.map(call => call[1])).toEqual([['-C', root, 'config', '--show-scope', '-z', '--get-regexp', '^filter\\.']]);
   });
 
   it('classifies runner failure before denial and never retries unrestricted', async () => {

@@ -43,14 +43,14 @@ export class WorktreeWriter {
     if (!validBranchName(request.branchName)) throw new KanbanError('INVALID_BRANCH', 'A valid branch name is required.');
     await commands.run(['-C', repo.root, 'check-ref-format', 'refs/heads/' + request.branchName], { signal });
     await this.requireLocalBranch(repo, commands, request, signal);
-    await this.executor.assertPolicy(repo.project, [repo.commonDirectory, target], sessionIds, true);
+    await this.executor.assertPolicy(repo.project, [repo.commonDirectory, target], sessionIds, 'worktree');
     if (request.mode === 'new') {
       const source = request.sourceBranch ?? repo.project.defaultBranch ?? 'HEAD';
       if (!source || /[\0\r\n]/.test(source)) throw new KanbanError('INVALID_BRANCH', 'A valid source branch is required.');
       const commit = options.sourceCommit ?? (await commands.run(['-C', repo.root, 'rev-parse', '--verify', '--end-of-options', source + '^{commit}'], { signal })).trim();
-      await commands.run(['-C', repo.root, 'worktree', 'add', '-b', request.branchName, '--', target, commit], { signal, write: true, deadline: 'write', ...(options.beforeWrite === undefined ? {} : { admit: options.beforeWrite }) });
+      await commands.run(['-C', repo.root, 'worktree', 'add', '-b', request.branchName, '--', target, commit], { signal, access: 'worktree', deadline: 'write', ...(options.beforeWrite === undefined ? {} : { admit: options.beforeWrite }) });
     } else {
-      await commands.run(['-C', repo.root, 'worktree', 'add', '--', target, request.branchName], { signal, write: true, deadline: 'write', ...(options.beforeWrite === undefined ? {} : { admit: options.beforeWrite }) });
+      await commands.run(['-C', repo.root, 'worktree', 'add', '--', target, request.branchName], { signal, access: 'worktree', deadline: 'write', ...(options.beforeWrite === undefined ? {} : { admit: options.beforeWrite }) });
     }
     repo.invalidate();
     // The add command created exactly this checkout; its branch is the only fact
@@ -64,8 +64,8 @@ export class WorktreeWriter {
     const commands = this.commands(repo, sessionIds);
     const target = await resolveCanonicalPath(value, true);
     assertWorktreeTarget(repo, target);
-    await this.executor.assertPolicy(repo.project, [repo.commonDirectory], sessionIds, true);
-    await commands.run(['-C', repo.root, 'worktree', 'remove', '--', target], { signal, write: true, deadline: 'write' });
+    await this.executor.assertPolicy(repo.project, [repo.commonDirectory], sessionIds, 'worktree');
+    await commands.run(['-C', repo.root, 'worktree', 'remove', '--', target], { signal, access: 'worktree', deadline: 'write' });
     repo.invalidate();
   }
 
@@ -113,11 +113,11 @@ export class WorktreeWriter {
     if (present && !discardChanges && options.verifiedClean !== true && await this.reader.localChanges(repo, target, sessionIds, signal)) {
       throw new KanbanError('DISCARD_REQUIRED', 'Explicit confirmation is required to discard local worktree changes.', { path: target });
     }
-    await this.executor.assertPolicy(repo.project, [repo.commonDirectory, target], sessionIds, true);
+    await this.executor.assertPolicy(repo.project, [repo.commonDirectory, target], sessionIds, 'worktree');
     const args = ['-C', repo.root, 'worktree', 'remove'];
     if (discardChanges) args.push('--force');
     args.push('--', target);
-    await commands.run(args, { signal, write: true, deadline: 'write' });
+    await commands.run(args, { signal, access: 'worktree', deadline: 'write' });
     repo.invalidate();
     if (await entryExists(target)) throw new KanbanError('WORKTREE_REMOVE_INCOMPLETE', 'Git reported removal but the worktree directory still exists.', { path: target });
   }
@@ -131,8 +131,8 @@ export class WorktreeWriter {
     }
     // A checkout that no longer exists cannot be repaired; its binding records the error instead.
     if (existing.length === 0) return;
-    await this.executor.assertPolicy(repo.project, [repo.commonDirectory, ...existing], sessionIds, true);
-    await commands.run(['-C', repo.root, 'worktree', 'repair', ...existing], { signal, write: true, deadline: 'write' });
+    await this.executor.assertPolicy(repo.project, [repo.commonDirectory, ...existing], sessionIds, 'worktree');
+    await commands.run(['-C', repo.root, 'worktree', 'repair', ...existing], { signal, access: 'worktree', deadline: 'write' });
     repo.invalidate();
   }
 }

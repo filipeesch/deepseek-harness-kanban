@@ -81,11 +81,22 @@ describe('WorktreeCoordinator', () => {
 
   it('surfaces a policy denial without pretending directory changes grant access', async () => {
     const f = await setup(); const target = path.join(f.tree, 'packages/api');
-    f.executor.deny = (paths, write) => write && paths.includes(target);
+    f.executor.deny = (paths, access) => access !== 'read' && paths.includes(target);
     await expect(create(f)).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' });
     expect(f.store.snapshot().tasks[0]!.operation?.phase).toBe('failed'); expect(f.sessions.setCalls).toEqual([]);
     expect(f.store.snapshot().tasks[0]!.effectiveCwd).toBe(f.project.projectPath);
     f.executor.deny = undefined; await f.coordinator.retry('task'); expect(adds(f.executor)).toBe(1);
+  });
+
+  it('adopts a worktree that no conversation policy may write, treating the move as part of the worktree action', async () => {
+    const f = await setup(); const target = path.join(f.tree, 'packages/api');
+    // A confined conversation's writable roots exclude the new checkout: only an ordinary write is denied.
+    f.executor.deny = (paths, access) => access === 'write' && paths.includes(target);
+    await create(f);
+    const task = f.store.snapshot().tasks[0]!;
+    expect(task.operation).toBeNull(); expect(task.effectiveCwd).toBe(target);
+    expect(f.executor.policies.filter(call => call.paths.includes(target)).map(call => call.access)).toEqual(expect.arrayContaining(['worktree']));
+    expect(f.executor.policies.some(call => call.access === 'write')).toBe(false);
   });
 
   it('returns every retained conversation to base before worktree-only removal', async () => {

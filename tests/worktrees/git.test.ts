@@ -13,17 +13,19 @@ describe('GitAdapter through the injected executor', () => {
     expect(tree.branch).toBe('feature'); expect(tree.dirty).toBe(false);
     expect(await adapter.projectDirectory(f.project, tree.path)).toBe(path.join(f.tree, 'packages/api'));
     expect(await adapter.projectDirectory(f.project)).toBe(f.project.projectPath);
-    expect(executor.policies.some(call => call.write && call.paths.includes(tree.commonDirectory) && call.ids.join() === 'a,b')).toBe(true);
+    expect(executor.policies.some(call => call.access === 'worktree' && call.paths.includes(tree.commonDirectory) && call.ids.join() === 'a,b')).toBe(true);
   });
 
-  it('marks worktree mutations as writes for an agentless policy', async () => {
+  it('marks worktree mutations as worktree access for an agentless policy', async () => {
     const f = await fixture(); const executor = new LocalExecutor(); const adapter = new GitAdapter(executor);
     const tree = await adapter.create(f.project, { mode: 'new', path: f.tree, branchName: 'agentless-write' }, []);
     const add = executor.calls.findIndex(args => args.includes('worktree') && args.includes('add'));
-    expect(add).toBeGreaterThanOrEqual(0); expect(executor.writes[add]).toBe(true);
+    expect(add).toBeGreaterThanOrEqual(0);
     await adapter.remove(f.project, tree.path, false, []);
     const remove = executor.calls.findIndex(args => args.includes('worktree') && args.includes('remove'));
-    expect(remove).toBeGreaterThan(add); expect(executor.writes[remove]).toBe(true);
+    expect(remove).toBeGreaterThan(add);
+    expect([executor.accesses[add], executor.accesses[remove]]).toEqual(['worktree', 'worktree']);
+    expect(executor.accesses.filter((_access, index) => index !== add && index !== remove).every(access => access === 'read')).toBe(true);
   });
 
   it('creates a checkout for an existing branch without deleting that branch on removal', async () => {
@@ -107,7 +109,7 @@ describe('GitAdapter through the injected executor', () => {
 
   it('surfaces policy denial before any Git write and never retries unrestricted', async () => {
     const f = await fixture(); const executor = new LocalExecutor(); const adapter = new GitAdapter(executor);
-    executor.deny = (_paths, write) => write;
+    executor.deny = (_paths, access) => access !== 'read';
     await expect(adapter.create(f.project, { mode: 'new', path: f.tree, branchName: 'denied' }, ['a'])).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' });
     expect(executor.calls.some(args => args.includes('add'))).toBe(false);
     expect((await git(f.project.gitRootPath, ['show-ref', '--verify', '--quiet', 'refs/heads/denied'])).exitCode).toBe(1);
@@ -192,8 +194,9 @@ describe('GitAdapter worktree repair', () => {
     executor.calls.length = 0; executor.policies.length = 0;
     await adapter.repair(f.project, [f.tree, path.join(f.root, 'missing-checkout')], ['a']);
     expect(executor.calls.at(-1)).toEqual(['-C', f.project.gitRootPath, 'worktree', 'repair', f.tree]);
-    expect(executor.policies.some(call => call.write && call.paths.includes(f.tree) && call.paths.includes(path.join(f.project.gitRootPath, '.git')))).toBe(true);
-    expect(executor.writes.at(-1)).toBe(true);
+    expect(executor.policies.some(call => call.access === 'worktree' && call.paths.includes(f.tree) && call.paths.includes(path.join(f.project.gitRootPath, '.git')))).toBe(true);
+    expect(executor.accesses.at(-1)).toBe('worktree');
+    expect(executor.policies.filter(call => call.access !== 'read').every(call => call.access === 'worktree')).toBe(true);
   });
 
   it('skips an absent checkout without invoking Git', async () => {
@@ -206,7 +209,7 @@ describe('GitAdapter worktree repair', () => {
     const f = await fixture(); const executor = new LocalExecutor(); const adapter = new GitAdapter(executor);
     await adapter.create(f.project, { mode: 'new', path: f.tree, branchName: 'denied-repair' }, []);
     executor.calls.length = 0;
-    executor.deny = (_paths, write) => write;
+    executor.deny = (_paths, access) => access !== 'read';
     await expect(adapter.repair(f.project, [f.tree], [])).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' });
     expect(executor.calls.some(args => args.includes('repair'))).toBe(false);
   });

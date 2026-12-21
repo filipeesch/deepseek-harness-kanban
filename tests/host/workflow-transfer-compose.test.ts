@@ -29,8 +29,8 @@ describe('git runner', () => {
     const runner = projectGitRunner(executor, project, ['s1']);
     await runner(['rev-parse', 'HEAD']);
     await runner(['bundle', 'create', '/tmp/x', 'refs/heads/f']);
-    expect(run).toHaveBeenNthCalledWith(1, project, ['rev-parse', 'HEAD'], ['s1'], undefined, false, 'read');
-    expect(run).toHaveBeenNthCalledWith(2, project, ['bundle', 'create', '/tmp/x', 'refs/heads/f'], ['s1'], undefined, true, 'tree');
+    expect(run).toHaveBeenNthCalledWith(1, project, ['rev-parse', 'HEAD'], ['s1'], undefined, 'read', 'read');
+    expect(run).toHaveBeenNthCalledWith(2, project, ['bundle', 'create', '/tmp/x', 'refs/heads/f'], ['s1'], undefined, 'write', 'tree');
   });
 });
 
